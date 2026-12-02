@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<salt-grain>
+ <name>agent_for_klayout</name>
+ <version>0.1.0</version>
+ <api-version/>
+ <title>Agent Channel for KLayout</title>
+ <doc>KLayout dock that speaks ACP to a local Agent (agy / stub) and lets the designer allow klink tool calls next to the canvas. Does not fork KLayout C++ and does not replace klink.</doc>
+ <doc-url/>
+ <author>luo-songtao</author>
+ <author-contact/>
+ <license>MIT</license>
+ <hidden>false</hidden>
+ <disabled>false</disabled>
+ <url/>
+</salt-grain>

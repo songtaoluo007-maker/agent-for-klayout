@@ -1,0 +1,169 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"></head>
+<body>
+<style>
+  :root { font-family: var(--font-sans); color: var(--foreground); }
+  * { box-sizing: border-box; }
+  .wrap { display: flex; flex-direction: column; gap: 20px; }
+  .card {
+    background: var(--card);
+    color: var(--card-foreground);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 16px;
+  }
+  h2 { margin: 0 0 10px; font-size: 15px; font-weight: 650; }
+  p.note { margin: 0 0 12px; font-size: 12px; color: var(--muted-foreground); line-height: 1.55; }
+  .layers { display: flex; flex-direction: column; gap: 8px; }
+  .row { display: grid; grid-template-columns: 92px 1fr; gap: 10px; align-items: stretch; }
+  .tag {
+    display: flex; align-items: center; justify-content: center;
+    font-size: 11px; font-weight: 650; letter-spacing: .02em;
+    border-radius: 8px; padding: 8px;
+  }
+  .t1 { background: var(--primary); color: var(--primary-foreground); }
+  .t2 { background: var(--accent-surface); color: var(--accent-foreground); }
+  .t3 { background: var(--info-surface); color: var(--info-foreground); }
+  .t4 { background: var(--secondary); color: var(--secondary-foreground); }
+  .box {
+    border: 1px dashed var(--border); border-radius: 8px; padding: 10px 12px;
+    font-size: 12px; line-height: 1.5;
+  }
+  .box b { font-weight: 650; }
+  .arrow { text-align: center; font-size: 11px; color: var(--muted-foreground); padding: 2px 0; }
+  .grid3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
+  .pill {
+    border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px;
+    font-size: 11px; background: var(--secondary);
+  }
+  .pill strong { display: block; margin-bottom: 2px; font-size: 12px; }
+  .ui {
+    display: grid; grid-template-columns: 118px 1fr 220px;
+    border: 1px solid var(--border); border-radius: var(--radius);
+    overflow: hidden; min-height: 420px; background: var(--background);
+  }
+  .col { padding: 10px; font-size: 11px; }
+  .left { background: var(--muted); border-right: 1px solid var(--border); }
+  .mid { background: var(--background); }
+  .right { background: var(--card); border-left: 1px solid var(--border); display: flex; flex-direction: column; gap: 8px; }
+  .ttl { font-weight: 700; font-size: 12px; margin-bottom: 8px; }
+  .menu { color: var(--muted-foreground); margin-bottom: 8px; }
+  .canvas {
+    height: 250px; border-radius: 8px; border: 1px solid var(--border);
+    background:
+      linear-gradient(90deg, color-mix(in srgb, var(--border) 55%, transparent) 1px, transparent 1px),
+      linear-gradient(var(--border) 1px, transparent 1px);
+    background-size: 18px 18px;
+    position: relative;
+  }
+  .shape {
+    position: absolute; border: 2px solid var(--chart-1);
+    background: color-mix(in srgb, var(--chart-1) 18%, transparent);
+  }
+  .s1 { left: 28%; top: 38%; width: 34%; height: 18%; }
+  .s2 { left: 46%; top: 38%; width: 22%; height: 18%; border-color: var(--chart-2); background: color-mix(in srgb, var(--chart-2) 22%, transparent); }
+  .chip { display: inline-block; padding: 2px 6px; border-radius: 999px; background: var(--secondary); font-size: 10px; margin: 0 4px 4px 0; }
+  .bar { display: flex; gap: 6px; align-items: center; margin-bottom: 8px; }
+  select, .fake-sel {
+    flex: 1; font: inherit; font-size: 11px; padding: 5px 8px;
+    border: 1px solid var(--border); border-radius: 6px; background: var(--background); color: var(--foreground);
+  }
+  .log { flex: 1; display: flex; flex-direction: column; gap: 6px; min-height: 220px; }
+  .msg { border-radius: 8px; padding: 7px 8px; line-height: 1.45; }
+  .me { background: var(--primary); color: var(--primary-foreground); align-self: flex-end; max-width: 92%; }
+  .ag { background: var(--muted); align-self: flex-start; max-width: 96%; }
+  .tool { background: var(--info-surface); color: var(--info-foreground); font-family: var(--font-mono); font-size: 10px; }
+  .ask { background: var(--warning-surface); color: var(--warning-foreground); }
+  .btns { display: flex; gap: 6px; }
+  .btn {
+    flex: 1; text-align: center; padding: 5px 0; border-radius: 6px; font-size: 11px; font-weight: 650;
+    border: 1px solid var(--border); background: var(--secondary);
+  }
+  .ok { background: var(--success); color: var(--success-foreground); border-color: transparent; }
+  .composer { display: flex; gap: 6px; }
+  .composer .inp {
+    flex: 1; border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px;
+    background: var(--background); color: var(--muted-foreground);
+  }
+  .send { padding: 6px 10px; border-radius: 6px; background: var(--primary); color: var(--primary-foreground); font-weight: 650; font-size: 11px; }
+  .status { font-size: 10px; color: var(--muted-foreground); }
+</style>
+<div class="wrap">
+  <div class="card">
+    <h2>初版分层：KLayout 只当 ACP 客户端</h2>
+    <p class="note">老师要求的「channel 对话代理到 Agent」按 DSH 的拆法：窗口只负责会话和授权，模型与工具在子进程里跑。不改 KLayout C++，不把 Grok/Codex/agy 嵌进 pya。</p>
+    <div class="layers">
+      <div class="row">
+        <div class="tag t1">① 内置插件</div>
+        <div class="box"><b>Salt + autorun .lym</b> · 右侧 <b>QDockWidget</b> 对话 channel · 工具栏 Agent 按钮<br>走 pya Qt 绑定挂到 MainWindow（它本身就是 QMainWindow）。不用 pya.Plugin（那是画布鼠标工具）。</div>
+      </div>
+      <div class="arrow">ACP JSON-RPC · stdio · QProcess · 不占 GUI 线程算模型</div>
+      <div class="row">
+        <div class="tag t2">② Agent 子进程</div>
+        <div class="box"><b>Grok / Codex / Antigravity</b> 三选一启动。本机已有 <b>agy acp</b>；Codex 用官方 <b>codex-acp</b>；Grok 走同类 ACP 适配器。<br>工作目录 = 本机版图工程。版图坐标默认不进 prompt。</div>
+      </div>
+      <div class="arrow">工具调用 · 127.0.0.1:8765 klink RPC（已装 0.7.0）</div>
+      <div class="row">
+        <div class="tag t3">③ 版图内核</div>
+        <div class="box"><b>KLayout 0.30.13 + klink</b> · 打开 / 查询 / DRC / 删改都由确定性引擎执行<br>插件只显示「Agent 要调用哪条工具」，人点允许后 klink 才动版图。</div>
+      </div>
+      <div class="row">
+        <div class="tag t4">④ 仓库</div>
+        <div class="box">Doc 与 python 推到老师的 <b>agent-for-klayout</b>。初版只交：插件源码、一页说明、一段端到端录像。</div>
+      </div>
+    </div>
+    <div class="grid3" style="margin-top:12px">
+      <div class="pill"><strong>复用 klink</strong>RPC、工具栏、QTcpServer 都已在 GUI 线程跑通，不重写。</div>
+      <div class="pill"><strong>复用 DSH 拆法</strong>UI = ACP client；Agent = 子进程；stdout 只走协议。</div>
+      <div class="pill"><strong>不复用</strong>pya.Plugin 画布模式、整桌面聊天、把 PDK 送进模型。</div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>前端概念：KLayout 右侧 Agent Channel</h2>
+    <p class="note">视觉目标：版图仍占主区；对话像图层/导航那样可停靠。人先看到工具调用，再决定是否执行。</p>
+    <div class="ui">
+      <div class="col left">
+        <div class="ttl">Layers</div>
+        <div>1/0 metal</div>
+        <div>2/0 metal</div>
+        <div>3/0 via</div>
+        <div>7/0 pad</div>
+        <div style="margin-top:14px" class="ttl">Cells</div>
+        <div>00_new</div>
+      </div>
+      <div class="col mid">
+        <div class="menu">File&nbsp;&nbsp;Edit&nbsp;&nbsp;View&nbsp;&nbsp;Tools&nbsp;&nbsp;Macros&nbsp;&nbsp;<b>Agent</b></div>
+        <div class="bar">
+          <span class="chip">Select</span><span class="chip">SEND</span><span class="chip">REC</span><span class="chip">Agent</span>
+        </div>
+        <div class="canvas">
+          <div class="shape s1"></div>
+          <div class="shape s2"></div>
+        </div>
+        <div class="status" style="margin-top:8px">00_new.gds · klink 127.0.0.1:8765 · 编辑模式</div>
+      </div>
+      <div class="col right">
+        <div class="ttl">Agent Channel</div>
+        <div class="bar">
+          <div class="fake-sel">agy acp · 本机</div>
+        </div>
+        <div class="log">
+          <div class="msg me">只修副本多出来的重叠，不要动原图已有的。</div>
+          <div class="msg ag">对照检查差额，多出来的是 a1、a2，都在 2/0。准备调用 klink.shape_delete。</div>
+          <div class="msg tool">tool  shape_delete  ids=[a1,a2]  layer=2/0</div>
+          <div class="msg ask">允许 Agent 在当前视图删除 2 块图形？</div>
+          <div class="btns"><div class="btn ok">允许</div><div class="btn">拒绝</div></div>
+        </div>
+        <div class="composer">
+          <div class="inp">继续说下一句…</div>
+          <div class="send">发送</div>
+        </div>
+        <div class="status">ACP session · 未把版图坐标送给模型</div>
+      </div>
+    </div>
+  </div>
+</div>
+</body>
+</html>
