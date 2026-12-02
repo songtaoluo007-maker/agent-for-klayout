@@ -255,19 +255,21 @@ class AgentDock(pya.QDockWidget):
 
 def _find_channel_docks(mw):
     found = []
-    kids = []
+    widgets = []
     try:
-        kids = list(mw.findChildren(pya.QDockWidget))
+        app = pya.QApplication.instance()
+        widgets = list(app.allWidgets())
     except Exception:
-        try:
-            kids = list(mw.findChildren("QDockWidget"))
-        except Exception:
-            kids = []
+        widgets = []
+    try:
+        widgets.extend(list(mw.findChildren(pya.QDockWidget)))
+    except Exception:
+        pass
     held = _HOLD.get("dock")
     if held is not None:
-        kids.append(held)
+        widgets.append(held)
     seen = set()
-    for dock in kids:
+    for dock in widgets:
         ident = id(dock)
         if ident in seen:
             continue
