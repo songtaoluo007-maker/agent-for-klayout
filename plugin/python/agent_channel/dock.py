@@ -48,24 +48,11 @@ QPushButton#ghostBtn {
 }
 QPushButton#ghostBtn:hover { background: #EEF2FF; }
 QPushButton#ghostBtn:disabled { color: #9CA3AF; }
-QListWidget#chatFeed {
-  background: #F4F5F7;
+QTextBrowser#chatFeed, QTextEdit#chatFeed {
+  background: #ECECEC;
   border: none;
-  outline: none;
-  padding: 8px 0px;
-}
-QListWidget#chatFeed::item {
-  border: none;
-  background: transparent;
-  padding: 0px;
-  margin: 0px;
-}
-QListWidget#chatFeed::item:selected,
-QListWidget#chatFeed::item:hover,
-QListWidget#chatFeed::item:focus {
-  border: none;
-  background: transparent;
-  outline: none;
+  padding: 8px;
+  font-size: 13px;
 }
 QFrame#composerBox {
   background: #FFFFFF;
@@ -126,6 +113,16 @@ QLabel#emptyHint {
   font-size: 12px;
 }
 """
+
+
+def _escape(text: str) -> str:
+    return (
+        str(text)
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace("\n", "<br/>")
+    )
 
 
 def _qt_get(obj, name, default=None):
@@ -223,11 +220,9 @@ class AgentChannelWidget(pya.QWidget):
         self.client.on_event = self._on_client_event
         self._backends = list_backends()
         self._pending_prompt = None
-        self._last_agent = None
-        self._last_agent_text = ""
-        self._last_agent_item = None
+        self._blocks = []
+        self._agent_open = False
         self._has_messages = False
-        self._items = []
         self._build()
 
     def _build(self):
@@ -270,31 +265,18 @@ class AgentChannelWidget(pya.QWidget):
         h.addWidget(self.btn_disconnect)
         root.addWidget(header)
 
-        self.feed = pya.QListWidget(self)
+        try:
+            self.feed = pya.QTextBrowser(self)
+        except Exception:
+            self.feed = pya.QTextEdit(self)
+            self.feed.setReadOnly(True)
         self.feed.setObjectName("chatFeed")
-        try:
-            self.feed.setSpacing(8)
-        except Exception:
-            pass
-        try:
-            self.feed.setWordWrap(True)
-        except Exception:
-            pass
         try:
             self.feed.setFrameShape(_no_frame())
         except Exception:
             pass
         try:
-            mode = getattr(pya.QAbstractItemView, "NoSelection", 0)
-            self.feed.setSelectionMode(mode)
-        except Exception:
-            pass
-        try:
-            self.feed.setHorizontalScrollBarPolicy(getattr(pya.Qt, "ScrollBarAlwaysOff", 1))
-        except Exception:
-            pass
-        try:
-            self.feed.setFocusPolicy(getattr(pya.Qt, "NoFocus", 0))
+            self.feed.setOpenExternalLinks(False)
         except Exception:
             pass
         root.addWidget(self.feed, 1)
@@ -399,159 +381,83 @@ class AgentChannelWidget(pya.QWidget):
         self.empty.setVisible(False)
         self.feed.setVisible(True)
 
-    def _feed_width(self) -> int:
-        w = 0
+    def _scroll_feed(self):
         try:
-            vp = self.feed.viewport()
-            if callable(vp):
-                vp = vp()
-            w = int(_qt_get(vp, "width", 0) or 0)
+            bar = self.feed.verticalScrollBar
+            if callable(bar):
+                bar = bar()
+            bar.setValue(_qt_get(bar, "maximum", 0) or 0)
         except Exception:
-            w = 0
-        if w < 40:
-            w = int(_qt_get(self.feed, "width", 320) or 320)
-        return max(w, 240)
+            try:
+                cursor = self.feed.textCursor()
+                if callable(cursor):
+                    cursor = self.feed.textCursor
+                self.feed.moveCursor(pya.QTextCursor.End)
+            except Exception:
+                pass
 
-    def _push(self, widget, height=None):
-        self._show_feed()
-        item = pya.QListWidgetItem(self.feed)
-        h = int(height or 56)
-        sz = _qsize(self._feed_width() - 8, h)
-        if sz is not None:
-            try:
-                item.setSizeHint(sz)
-            except Exception:
-                pass
-        self.feed.addItem(item)
-        self.feed.setItemWidget(item, widget)
-        try:
-            self.feed.setCurrentRow(-1)
-        except Exception:
-            pass
-        try:
-            self.feed.scrollToBottom()
-        except Exception:
-            pass
-        self._items.append((item, widget, height or h))
-        return item
+    def _block_html(self, kind, text):
+        body = _escape(text)
+        if kind == "user":
+            return (
+                '<table width="100%" cellspacing="0" cellpadding="0">'
+                '<tr><td align="right">'
+                '<table cellspacing="0" cellpadding="8" bgcolor="#1F4E79">'
+                '<tr><td>'
+                '<font color="#B9D0EA" size="2">你</font><br/>'
+                '<font color="#FFFFFF" size="3">' + body + "</font>"
+                "</td></tr></table></td></tr></table>"
+                '<table width="100%"><tr><td height="6"></td></tr></table>'
+            )
+        if kind == "agent":
+            return (
+                '<table width="100%" cellspacing="0" cellpadding="8" bgcolor="#F3EDE3">'
+                '<tr><td>'
+                '<font color="#8A5A00" size="2"><b>AI</b></font><br/>'
+                '<font color="#1A1A1A" size="3">' + body + "</font>"
+                "</td></tr></table>"
+                '<table width="100%"><tr><td height="6"></td></tr></table>'
+            )
+        if kind == "tool":
+            return (
+                '<table width="100%" cellspacing="0" cellpadding="8" bgcolor="#E4E9EF">'
+                '<tr><td>'
+                '<font color="#1F4E79" size="2"><b>工具</b></font><br/>'
+                '<font color="#1A1A1A" size="3">' + body + "</font>"
+                "</td></tr></table>"
+                '<table width="100%"><tr><td height="6"></td></tr></table>'
+            )
+        if kind == "error":
+            return (
+                '<table width="100%" cellspacing="0" cellpadding="8" bgcolor="#F8D7DA">'
+                '<tr><td>'
+                '<font color="#842029" size="2"><b>错误</b></font><br/>'
+                '<font color="#842029" size="3">' + body + "</font>"
+                "</td></tr></table>"
+                '<table width="100%"><tr><td height="6"></td></tr></table>'
+            )
+        return '<p align="center"><font color="#6B7280" size="2">' + body + "</font></p>"
 
-    def _resize_item(self, item, widget, extra=0):
-        if item is None:
-            return
-        text = ""
-        try:
-            text = str(_qt_get(widget, "text", "") or "")
-        except Exception:
-            pass
-        width = self._feed_width() - 28
-        chars = max(18, width // 8)
-        lines = max(1, text.count("\n") + 1 + (len(text) // chars))
-        h = 34 + lines * 20 + extra
-        sz = _qsize(self._feed_width() - 8, h)
-        if sz is not None:
-            try:
-                item.setSizeHint(sz)
-            except Exception:
-                pass
-        try:
-            widget.setMaximumWidth(self._feed_width() - 12)
-        except Exception:
-            pass
-        try:
-            self.feed.scrollToBottom()
-        except Exception:
-            pass
-
-    def resizeEvent(self, event):
-        pya.QWidget.resizeEvent(self, event)
-        width = self._feed_width() - 8
-        for item, widget, base_h in list(self._items):
-            try:
-                widget.setMaximumWidth(self._feed_width() - 12)
-            except Exception:
-                pass
-            text = ""
-            try:
-                labels = widget.findChildren(pya.QLabel)
-                if labels:
-                    text = str(_qt_get(labels[-1], "text", "") or "")
-            except Exception:
-                pass
-            chars = max(18, (self._feed_width() - 28) // 8)
-            lines = max(1, text.count("\n") + 1 + (len(text) // chars))
-            h = max(int(base_h or 48), 34 + lines * 20)
-            sz = _qsize(width, h)
-            if sz is not None:
-                try:
-                    item.setSizeHint(sz)
-                except Exception:
-                    pass
+    def _render(self):
+        html = (
+            '<html><body style="margin:0; padding:0; background:#ECECEC;">'
+            + "".join(self._block_html(b["kind"], b["text"]) for b in self._blocks)
+            + "</body></html>"
+        )
+        self.feed.setHtml(html)
+        self._scroll_feed()
 
     def _bubble(self, text, kind="agent"):
-        wrap = pya.QWidget(self.feed)
-        try:
-            wrap.setMaximumWidth(self._feed_width() - 12)
-        except Exception:
-            pass
-        lay = pya.QVBoxLayout(wrap)
-        lay.setContentsMargins(12, 4, 12, 4)
-        lay.setSpacing(3)
-        cap = pya.QLabel("你" if kind == "user" else "Agent", wrap)
-        cap.setStyleSheet("color:#9CA3AF; font-size:11px;")
-        body = pya.QLabel(text, wrap)
-        body.setWordWrap(True)
-        try:
-            body.setTextInteractionFlags(getattr(pya.Qt, "TextSelectableByMouse", 1))
-        except Exception:
-            pass
-        if kind == "user":
-            cap.setAlignment(getattr(pya.Qt, "AlignRight", 0x0002))
-            body.setStyleSheet(
-                "QLabel { background:#2563EB; color:#FFFFFF; border-radius:14px; "
-                "padding:8px 12px; font-size:13px; }"
-            )
-            lay.addWidget(cap)
-            row = pya.QHBoxLayout()
-            row.addStretch(1)
-            row.addWidget(body, 0)
-            lay.addLayout(row)
-        elif kind == "tool":
-            cap.setText("工具")
-            body.setStyleSheet(
-                "QLabel { background:#FFFFFF; border:1px solid #E5E7EB; "
-                "border-left:3px solid #2563EB; "
-                "border-radius:10px; padding:8px 12px; color:#111827; font-size:12px; }"
-            )
-            lay.addWidget(cap)
-            lay.addWidget(body)
-        elif kind == "error":
-            cap.setText("错误")
-            body.setStyleSheet(
-                "QLabel { background:#FEF2F2; border:1px solid #FECACA; "
-                "border-radius:12px; padding:8px 12px; color:#991B1B; font-size:12px; }"
-            )
-            lay.addWidget(cap)
-            lay.addWidget(body)
-        elif kind == "sys":
-            cap.setVisible(False)
-            body.setAlignment(getattr(pya.Qt, "AlignCenter", 0x0084))
-            body.setStyleSheet("color:#9CA3AF; font-size:12px;")
-            lay.addWidget(body)
+        self._show_feed()
+        if kind == "agent" and self._agent_open and self._blocks and self._blocks[-1]["kind"] == "agent":
+            self._blocks[-1]["text"] += text
         else:
-            cap.setText("Agent")
-            body.setStyleSheet(
-                "QLabel { color:#111827; font-size:13px; padding:2px 0px; background:transparent; }"
-            )
-            lay.addWidget(cap)
-            lay.addWidget(body)
-        width = self._feed_width() - 28
-        chars = max(18, width // 8)
-        extra = 18 if kind == "user" else 22
-        item = self._push(
-            wrap,
-            height=36 + extra + 20 * max(1, text.count("\n") + 1 + len(text) // chars),
-        )
-        return wrap, body, item
+            if kind != "agent":
+                self._agent_open = False
+            self._blocks.append({"kind": kind, "text": text})
+            if kind == "agent":
+                self._agent_open = True
+        self._render()
 
     def _composer_text(self) -> str:
         if hasattr(self.input, "toPlainText"):
@@ -582,7 +488,7 @@ class AgentChannelWidget(pya.QWidget):
         self.btn_cancel.setVisible(False)
         self.perm_box.setVisible(False)
         self._set_status("未连接", "#9CA3AF")
-        self._last_agent = None
+        self._agent_open = False
         self._bubble("已断开", "sys")
 
     def _send(self) -> None:
@@ -590,8 +496,7 @@ class AgentChannelWidget(pya.QWidget):
         if not text:
             return
         self._clear_composer()
-        self._last_agent = None
-        self._last_agent_text = ""
+        self._agent_open = False
         self._bubble(text, "user")
         if not self.client.session_id:
             self._pending_prompt = text
@@ -632,16 +537,7 @@ class AgentChannelWidget(pya.QWidget):
                 self._send()
             return
         if kind == "agent_text":
-            chunk = str(payload)
-            if self._last_agent is None:
-                _wrap, body, item = self._bubble(chunk, "agent")
-                self._last_agent = body
-                self._last_agent_item = item
-                self._last_agent_text = chunk
-            else:
-                self._last_agent_text += chunk
-                self._last_agent.setText(self._last_agent_text)
-                self._resize_item(self._last_agent_item, self._last_agent, extra=28)
+            self._bubble(str(payload), "agent")
             return
         if kind == "tool":
             title = payload.get("title") or payload.get("name") or "tool"
@@ -675,7 +571,7 @@ class AgentChannelWidget(pya.QWidget):
         if kind == "stop":
             self.btn_cancel.setVisible(False)
             self._set_status("已连接", "#22C55E")
-            self._last_agent = None
+            self._agent_open = False
             return
         if kind == "error":
             self._set_status("出错", "#EF4444")
