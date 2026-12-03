@@ -4,25 +4,41 @@
 
 ## 1. 安装
 
-本机需要：
+**可以独立安装。** 这是 salt 插件：不改 KLayout C++、不替换 `klayout_app.exe`、不上 salt 商店。另一台机器拷**整个仓库**（不要只拷 `plugin/`），跑 `install.ps1` 即可。对话里换 Agent 见 [switch-agent.md](switch-agent.md)。
 
-- KLayout **0.28 及以上**，编辑模式（`-e`）。本机验证 0.30.13。Windows 一般是 `klayout_app.exe`，Linux/macOS 或旧安装可能是 `klayout`。低于 0.28 仍会开侧栏，只在控制台警告。
-- klink 0.7.0（TCP `127.0.0.1:8765`）
-- 系统 Python 3.12 + `klink` 客户端
-- 默认模型：DeepSeek 中国开放 API（`deepseek-flash`）。密钥只放本机 `%USERPROFILE%\KLayout\agent_channel\config.json` 或环境变量 `DEEPSEEK_API_KEY`，**不要写进仓库**
+### 独立安装前提条件
 
-拷贝整个仓库（不要只拷 `plugin/`），在仓库根：
+必须先有：
+
+| 项 | 要求 |
+|---|---|
+| 操作系统 | 能跑 KLayout 编辑模式。本机是 Windows；`install.ps1` 用 `mklink /J`，需要能在 `%USERPROFILE%\KLayout\salt\` 建目录联接 |
+| KLayout | **0.28 及以上**，编辑模式 `-e`。本机验证 0.30.13。Windows 一般是 `klayout_app.exe`，Linux/macOS 或旧安装可能是 `klayout`。低于 0.28 仍会开侧栏，只在控制台警告 |
+| klink | salt 插件 **0.7.0**，TCP `127.0.0.1:8765` 已起来 |
+| Python | 系统 **Python 3.12** + `klink` 客户端包（ACP 子进程用，不是 KLayout 自带的 3.11） |
+| 安装源 | 整仓。GitLab 可通后从 `hk-llm/t4-research-projects/agent-for-klayout` 克隆；不通就整仓拷贝。不是 salt 商店 |
+
+模型按需，至少备一种：
+
+| 后端 | 前提 |
+|---|---|
+| DeepSeek（默认） | 那台机器自己的 `DEEPSEEK_API_KEY` 或 `%USERPROFILE%\KLayout\agent_channel\config.json` 的 `api_key`，能访问 `https://api.deepseek.com`。不要拷别人的密钥、不要写进仓库 |
+| 本地 stub | 无额外前提。无密钥或没网时用它 |
+| 千问 | Ollama 已 `serve`，模型 `qwen2.5vl:3b`。此卡必须 CPU `num_gpu=0`（插件已固定） |
+| Antigravity | 本机 `agy.exe`，已 `agy acp --login` |
+
+不要的：客户 PDK、改 `klayout_app.exe`、把本机 `config.json` 连密钥一起拷走。
+
+拷整仓后，在仓库根：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 & "$env:APPDATA\KLayout\klayout_app.exe" -e
 ```
 
-`install.ps1` 把 `plugin\` 结到 `%USERPROFILE%\KLayout\salt\agent_for_klayout`。
+`install.ps1` 把 `plugin\` 结到 `%USERPROFILE%\KLayout\salt\agent_for_klayout`。Linux/macOS 把最后一行换成 `klayout -e`。
 
-**可以独立安装。** 这是 salt 插件，不改 KLayout C++、不替换 `klayout_app.exe`。另一台机器：拷贝整个仓库（不要只拷 `plugin/`）→ 已装 KLayout 0.28+（编辑模式）、klink 0.7.0、Python 3.12 → 跑 `install.ps1` → `klayout_app.exe -e` 或 `klayout -e`。DeepSeek 密钥写到那台机器自己的 `%USERPROFILE%\KLayout\agent_channel\config.json`，不要用别人的密钥、不要写进仓库。GitLab 尚未推送前，安装源是整仓拷贝，不是 salt 商店。
-
-打开后：Cells / Layers / Layer Toolbox 在左；右侧整列是 **Agent**。工具栏有 Agent 按钮。面板可拖回。
+打开后：Cells / Layers / Layer Toolbox 在左；右侧整列是 **Agent**。工具栏有 Agent 按钮。面板可拖回。密钥只写那台机器自己的 `config.json`。
 
 ## 2. 第一次上手
 
@@ -69,15 +85,11 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 
 ## 6. 对话里切换 Agent
 
-侧栏输入框上的**模型药丸**是当前 Agent。点开是双栏白卡片：
+完整步骤、各后端前提、以及「配方模式不是换 Agent」见 **[switch-agent.md](switch-agent.md)**。
 
-1. **左边选后端**：DeepSeek V4.1 Flash / 本地 stub / 千问（Ollama `qwen2.5vl:3b`，此卡必须 CPU `num_gpu=0`） / Antigravity（`agy acp --stdio`） / 已添加的自定义接口。
-2. **右边选思考强度**（关 / 低 / 高 / 最强）。只有该后端支持思考时才出现。DeepSeek 对应官方 `reasoning_effort` none/low/high/max。
-3. 点选后侧栏杀掉当前 ACP 子进程并接通新的。同一张 GDS 的 `memory.json` 还在；`session.jsonl` 也还在。
-4. **+ 添加接口**：填显示名、`base_url`、model、api_key。只写入本机 `config.json` 的 `custom_apis`，不进 grain。
-5. 无密钥或没网：选 **本地 stub**。胶囊和权限卡仍可用，但不走在线模型。
+侧栏输入框上的**模型药丸**是当前 Agent。点开双栏：左边换子进程（DeepSeek / stub / 千问 / Antigravity / 自定义），右边选思考强度。点选后重连 ACP 子进程；同一张 GDS 的记忆还在。无密钥选 **本地 stub**。
 
-**配方模式不是换 Agent。** 模型药丸换的是子进程（DeepSeek / 千问 / stub / agy / 自定义）。配方开关只改同一 DeepSeek 子进程里的循环：开 = `loop_mode=v2` 作业卡，关 = `loop_mode=v1` 扁平 21 工具。千问 / stub / agy / 自定义默认 v1，除非你打开配方模式。
+**配方模式不是换 Agent。** 它只改同一 DeepSeek 子进程的 `loop_mode`（v2 作业卡 / v1 扁平 21 工具）。
 
 ## 7. 回退到 v1
 

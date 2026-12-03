@@ -6,12 +6,21 @@ KLayout 内置对话栏（ACP 客户端）。版图师留在画布上，用中�
 
 ## 本机要求
 
-- KLayout **0.28 及以上**编辑模式（本机验证 0.30.13；Windows 一般是 `klayout_app.exe`，也认 PATH 上的 `klayout`）
+独立安装前提（必须）：
+
+- KLayout **0.28 及以上**编辑模式（本机验证 0.30.13；Windows 一般是 `klayout_app.exe`，也认 PATH 上的 `klayout`）。低于 0.28 只警告不拒绝
 - klink 0.7.0 salt 插件（`127.0.0.1:8765`）
-- 系统 Python 3.12 + `klink` 客户端包（stub / MCP 子进程用）
+- 系统 Python 3.12 + `klink` 客户端包（stub / MCP 子进程用，不是 KLayout 自带 3.11）
+- 整仓拷贝或克隆后跑 `install.ps1`（不要只拷 `plugin/`）
+
+模型至少备一种：
+
 - 默认：DeepSeek 中国开放 API（`https://api.deepseek.com`，模型 `deepseek-flash`）。密钥只放用户环境 `DEEPSEEK_API_KEY`、`%USERPROFILE%\KLayout\agent_channel\config.json` 的 `api_key`，或 Windows 凭据「DeepSeek API Key」，不要写进仓库或 `grain.xml`
 - 可选：本机 `agy`（Antigravity ACP）
 - 可选：本机 Ollama `qwen2.5vl:3b`（`127.0.0.1:11434`，此卡必须 `num_gpu=0` 走 CPU）
+- 无密钥：侧栏选本地 stub
+
+对话里换 Agent（模型药丸，不是配方模式）见 [`docs/switch-agent.md`](docs/switch-agent.md)。独立安装步骤见 [`docs/user-guide.md`](docs/user-guide.md) §1。
 
 ## 安装
 
@@ -52,7 +61,8 @@ plugin/python/project_files.py 当前 GDS 工程文本只读沙箱（不是终�
 plugin/python/access_policy.py 完全本地 / 审批 / 安全 三级授权
 plugin/python/klink_mcp.py     给 agy 用的 klink MCP（只暴露 hello/info/zoom/highlight）
 docs/architecture.md
-docs/user-guide.md          使用文档
+docs/user-guide.md          使用文档（含独立安装前提）
+docs/switch-agent.md        对话里切换 Agent
 docs/capability-boundary.md 能力边界
 docs/agent-parameters.md    Agent 参数
 docs/test-report-20261202.md 2026-12-02 测试报告
