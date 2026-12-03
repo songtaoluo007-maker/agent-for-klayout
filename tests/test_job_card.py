@@ -228,13 +228,26 @@ def test_accept_last_chip_is_non_model():
 
 def test_readme_lists_klayout_and_agent_architecture_links():
     text = (ROOT / "README.md").read_text(encoding="utf-8")
+    notes = (ROOT / "docs" / "klayout-usage-notes.md").read_text(encoding="utf-8")
     assert "## 参考资料" in text
     assert "docs/klayout-usage-notes.md" in text
-    assert "https://github.com/klayout/klayout" in text
-    assert "https://www.klayout.de/doc.html" in text
-    assert "https://github.com/agentclientprotocol/agent-client-protocol" in text
-    assert "https://github.com/deepseek-ai/deepseek-harness" in text
-    assert "https://github.com/modelcontextprotocol/modelcontextprotocol" in text
+    assert "https://wiki.nanofab.ucsb.edu/wiki/KLayout_Design_Tips" in text
+    assert "https://github.com/ericlebrasseur/klayout-tutorial" in text
+    assert "https://zhuanlan.zhihu.com/p/29967206972" in text
+    assert "https://www.klayout.de/forum/discussion/1501/fundamental-cell-instance-edit" in text
+    assert "https://github.com/langchain-ai/langgraph" in text
+    assert "https://github.com/SWE-agent/SWE-agent" in text
+    assert "https://github.com/OpenHands/OpenHands" in text
+    assert "https://github.com/anthropics/claude-agent-sdk-python" in text
+    assert "https://github.com/openai/openai-agents-python" in text
+    assert "https://www.klayout.de/doc.html" not in text
+    assert "https://www.klayout.de/doc/manual/index.html" not in text
+    assert "官方文档入口" not in text
+    assert "公认最好" in text
+    assert "传统人工心得" in text
+    assert "https://wiki.nanofab.ucsb.edu/wiki/KLayout_Design_Tips" in notes
+    assert "Edit in place" in notes
+    assert "官方文档" not in notes
 
 
 def test_fill_from_klink_raw_keeps_card_nb_and_reads_live_pitch():

@@ -1,12 +1,18 @@
-# KLayout 人工使用心得（本机）
+# KLayout 人工使用心得
 
-给每天开 KLayout 的人看，不是 PDK、不是客户规则。本机验证：Windows，KLayout **0.30.13**，可执行文件一般是 `klayout_app.exe`（没有单独的 `klayout.exe`）。
+给每天开 KLayout 的人看：实验室 / 论坛 / 洁净间教程里的传统做法，不是官网手册，也不是客户 PDK。本机验证：Windows，KLayout **0.30.13**，可执行文件一般是 `klayout_app.exe`。
 
 ## 怎么开
 
-- 要改图用**编辑模式**：`klayout_app.exe -e`，再打开 GDS。只看图可以不加 `-e`，但侧栏写入会失败。
-- 本机样例是 `klayout-panel\samples\00_new.gds`，顶层单元 `00_new`，`dbu=0.001`（1 dbu = 1 nm）。不要把它当客户验收件。
-- salt 插件装在 `%USERPROFILE%\KLayout\salt\`。Agent Channel 是结到本仓 `plugin\` 的目录联接，**不改 KLayout C++**。
+默认经常是只读查看器，工具栏只有尺子和缩放。要改图必须进**编辑模式**：本机用 `klayout_app.exe -e`，或 Preferences → Editing mode → Use Editing Mode by default 后重启。
+
+UCSB Nanofab 洁净间笔记（编辑模式、原点、dbu、圆、文字、单元与实例、OASIS、斜阵列）：<https://wiki.nanofab.ucsb.edu/wiki/KLayout_Design_Tips>
+
+本机样例是 `klayout-panel\samples\00_new.gds`，顶层单元 `00_new`，`dbu=0.001`（1 dbu = 1 nm）。不要把它当客户验收件。画完以后不要改 Database Unit，多边形会按比例缩放。
+
+打开后把原点轴显示出来（Preferences → Display → Background → Axis），否则 (0,0) 在画布上是隐形的。
+
+salt 插件装在 `%USERPROFILE%\KLayout\salt\`。Agent Channel 是结到本仓 `plugin\` 的目录联接，**不改 KLayout C++**。
 
 ## 窗口怎么摆
 
@@ -14,14 +20,40 @@
 - 中间：画布。Select / Move / Box 是鼠标模式，不是一句命令。Agent **不能去点工具栏按钮**。
 - 右边：Agent Channel。对话和允许/拒绝发生在图旁边。
 
-## 改图时容易踩的
+图层颜色不进 GDS。要记住显示样式：File → Save Layer Properties（`.lyp`），或 File → Save Session。论坛老做法是让同名 `.lyp` 跟 GDS 一起自动加载。
+
+论坛：打开版图时自动加载同伴 `.lyp`：<https://www.klayout.de/forum/discussion/102/application-note-automatically-load-a-companion-lyp-file>
+
+## 单元、实例、阵列（最常踩）
+
+不要靠复制粘贴铺一堆相同多边形。正确做法是：先做一个 **cell**，再在父 cell 里 **Instance** 它。阵列是对 **cell** 做 Array Instance，不是对某一层做阵列；改子 cell 里的图形，所有实例一起变。
+
+Eric Le Brasseur 洁净间教程（先做 cell 再 Array Instance；层次 Level 1 改阵列属性，更深层次改的是子 cell 本身）：<https://github.com/ericlebrasseur/klayout-tutorial>
+
+中文基本操作（Shift 多选不是 Ctrl；Array Instance 的周期必须大于 cell 尺寸且不要重叠；层次 Levels 调浅了阵列会看起来「没了」）：<https://zhuanlan.zhihu.com/p/29967206972>
+
+论坛：阵列的是单元，不是层。往被阵列的 cell 里加图形，整排都会出现（Edit-In-Place）：<https://www.klayout.de/forum/discussion/2573/how-to-use-instance-array-command-for-different-layers>
+
+默认经常是 **Edit in place**：点进去改的是子 cell 定义，不是这一颗实例的位置/旋转/阵列。要改实例本身：View → Select top level objects，或把层次降到能看见 cell 框再点。
+
+论坛：选中实例却改到了 cell 定义：<https://www.klayout.de/forum/discussion/1501/fundamental-cell-instance-edit>
+
+GDS 的阵列是一整块 AREF，不能单独改其中一颗。要动一颗：Edit → Selection → Resolve Arrays 拆成独立实例，或 Make Cell Variants 给这一路做副本。斜向（非正交）阵列送光罩前也要先 Resolve，很多掩模机不吃。
+
+论坛：改阵列里的单个元素：<https://www.klayout.de/forum/discussion/647/coding-to-manipulate-individual-objects-of-an-array>
+
+论坛总入口（版图师互相问的地方，不是手册目录）：<https://www.klayout.de/forum/>
+
+## 圆、文字、文件
+
+GDS 没有圆图元。方块 → Convert to PCell → BASIC.CIRCLE；送光罩前 Convert to Static Cell，否则有的掩模机吃不了 PCell。文字工具默认是注释，**只有多边形才上掩模**；要印字就 Convert to PCell → BASIC.TEXT。
+
+OASIS 通常更小，还保留层名；有的机台（例如 Heidelberg MLA）仍只要 GDS，编辑用 OAS、导出前再转即可。从 AutoCAD 来的 DXF 经常单位错 1000 倍，先看 File → Reader Options → DXF。
+
+## 本机 Agent 改图时另外容易踩的
 
 - 写入走已装的 **klink 0.7.0**（`127.0.0.1:8765`），侧栏点允许之后才执行。不要重写 klink。
 - 默认可撤销、**默认不存盘**。关掉 KLayout 且不保存，磁盘上的 GDS 不变。只有明确说「保存版图」才 `save_gds`。
 - 本机样例常用层 `2/0` 画框；拷已有单元用 `insert_instance`（例如 `ESD_CT_Pad_33` 列距 190 µm），不要用几个大矩形冒充焊盘。
 - 坐标以 µm 面对用户。不要把多边形点列默认送进模型。
 - 不要发明客户 PDK，不要开放 `exec.python` / `cell.create` / `insert_text`。
-
-## 官方文档
-
-完整手册和 API 以 KLayout 官网为准，见仓库 README「参考资料」。

@@ -72,27 +72,39 @@ docs/agent-channel-concept.html
 
 ## 参考资料
 
-老师要求：把 KLayout 人工使用心得、GitHub 开源 Agent 相关架构的链接写进本 README。
+老师要求：把 **KLayout 人工使用经验心得**、**GitHub 开源 Agent 相关架构** 的链接写进本 README。下面两份清单是传统版图师做法和公认最好的开源 Agent 架构，不是 klayout.de 手册目录，也不是本插件碰巧用的协议名。
 
-**KLayout 人工使用**
+**KLayout 传统人工心得**
 
-- 本仓心得：[docs/klayout-usage-notes.md](docs/klayout-usage-notes.md)
-- 官方文档入口：<https://www.klayout.de/doc.html>
-- 用户手册：<https://www.klayout.de/doc/manual/index.html>
-- 脚本 / pya：<https://www.klayout.de/doc/programming/index.html>
-- 源码（老师作业给出）：<https://github.com/klayout/klayout>
+实验室 / 洁净间 / 论坛里的人怎么用，不是官方 User Manual。本仓摘录：[docs/klayout-usage-notes.md](docs/klayout-usage-notes.md)
 
-**GitHub 开源 Agent 架构**
+- UCSB Nanofab 洁净间笔记（编辑模式、原点、dbu、圆/文字上掩模、cell 与 instance、OASIS、斜阵列先 Resolve）：<https://wiki.nanofab.ucsb.edu/wiki/KLayout_Design_Tips>
+- Eric Le Brasseur 教程（先做 cell 再 Array Instance；层次 Level 1 改阵列，更深层次改的是子 cell）：<https://github.com/ericlebrasseur/klayout-tutorial>
+- 知乎基本操作（Shift 多选、Array Instance 周期、层次调浅阵列「消失」）：<https://zhuanlan.zhihu.com/p/29967206972>
+- 论坛：阵列的是单元不是层，Edit-In-Place 会改所有实例：<https://www.klayout.de/forum/discussion/2573/how-to-use-instance-array-command-for-different-layers>
+- 论坛：默认 Edit in place，改实例要用 Select top level objects：<https://www.klayout.de/forum/discussion/1501/fundamental-cell-instance-edit>
+- 论坛：改阵列里的一颗 → Resolve Arrays / Cell Variants：<https://www.klayout.de/forum/discussion/647/coding-to-manipulate-individual-objects-of-an-array>
+- 论坛总入口：<https://www.klayout.de/forum/>
+- 老师作业给出的源码仓（不是心得）：<https://github.com/klayout/klayout>
 
-本插件按老师说的 DSH 拆法：侧栏是 ACP 客户端，模型在子进程，版图走已装 klink。对照仓库：
+**公认最好的开源 Agent 架构**
 
-- Agent Client Protocol（ACP）：<https://github.com/agentclientprotocol/agent-client-protocol>
-- ACP 说明：<https://agentclientprotocol.com>
-- ACP Python SDK：<https://github.com/agentclientprotocol/python-sdk>
-- DeepSeek Harness（DSH，老师点名「类似的代理可以参考 DSH」）：<https://github.com/deepseek-ai/deepseek-harness>
-- DSH 的 ACP 子进程说明：<https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/acp/README.md>
-- Model Context Protocol（klink 给外面 Agent 的 MCP 路径）：<https://github.com/modelcontextprotocol/modelcontextprotocol>
-- 本仓分层：[docs/architecture.md](docs/architecture.md)
+2026 年社区对照生产编排、研究金标准和开源编码脚手架时，反复出现的是这几套，不是 ACP / DSH / MCP 本身：
+
+- LangGraph（有状态图、检查点、人在环上；生产编排的默认选择）：<https://github.com/langchain-ai/langgraph>
+- SWE-agent（Princeton / Stanford，NeurIPS 2024，Agent-Computer Interface）：<https://github.com/SWE-agent/SWE-agent>
+- mini-SWE-agent（同一套 ACI 的约 100 行实现，维护者现在推荐从这个读架构）：<https://github.com/SWE-agent/mini-SWE-agent>
+- OpenHands（开源编码 Agent 生产脚手架：事件环 + Docker 沙箱 + 工具冷凝）：<https://github.com/OpenHands/OpenHands>
+- Claude Agent SDK（Agent 拿到一台计算机：Bash/Read/Edit、hooks、subagents；Claude Code 同源）：<https://github.com/anthropics/claude-agent-sdk-python>
+- OpenAI Agents SDK（Agents / Handoffs / Guardrails / Sessions）：<https://github.com/openai/openai-agents-python>
+
+**本插件实际走的协议（老师点名，不是上面那份架构清单）**
+
+侧栏是 ACP 客户端，模型在子进程，版图走已装 klink。这是作业要求的拆法，用来对照本仓，不是「公认最好的 Agent 架构」。分层见 [docs/architecture.md](docs/architecture.md)。
+
+- Agent Client Protocol：<https://github.com/agentclientprotocol/agent-client-protocol>
+- DeepSeek Harness（老师：「类似的代理可以参考 DSH」）：<https://github.com/deepseek-ai/deepseek-harness>
+- Model Context Protocol（klink 给外面 Agent 的互补路径）：<https://github.com/modelcontextprotocol/modelcontextprotocol>
 
 ## 边界
 
