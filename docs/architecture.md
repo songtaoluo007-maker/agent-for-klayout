@@ -34,7 +34,7 @@ MCP 已经能让外面的对话框驱动 klink。本仓库补的是**宿主**：
 ## 端到端接受标准（初版）
 
 1. 打开 KLayout 编辑模式后，右侧整列出现 Agent Channel。KLayout 自带的 Layers / Layer Toolbox 挪到左边（图层与工具箱标签页），不改图层功能、不改 GDS。
-2. 打开后自动接通默认「DeepSeek」（或无密钥时改「本地 stub」）。空状态才显示快捷胶囊：查询版图 / 看全图 / 当前选中 / 读工程；开聊后收起。对话为圆角软卡（用户浅底、AI 白卡），不是直角色块。权限三级：完全本地访问 / 审批访问 / 安全访问。模型按钮点开为双栏：左选模型，有思考能力的右栏选关/低/高/最强（DeepSeek 官方 `reasoning_effort`）。「添加接口」写入本机 `custom_apis`，走 OpenAI 兼容 Chat Completions。打开后侧栏「思考过程」可展开/收起，不进模型下一轮上下文。杀子进程再接通，同一张 GDS 下「我是谁」仍应记得。「新对话」清空 `session.jsonl`，保留 `memory.json` 事实。
+2. 打开后自动接通默认「DeepSeek」（或无密钥时改「本地 stub」）。空状态才显示快捷胶囊：画个方块 / 查询版图 / 看全图 / 读工程 / 按已有单元放置 / 按现有阵列再放一排 / 复刻选中 / 验收刚才；开聊后收起。对话为圆角软卡（用户浅底、AI 白卡），不是直角色块。权限三级：完全本地访问 / 审批访问 / 安全访问。权限旁「配方模式」写同一 `loop_mode`。模型按钮点开为双栏：左选模型，有思考能力的右栏选关/低/高/最强（DeepSeek 官方 `reasoning_effort`）。「添加接口」写入本机 `custom_apis`，走 OpenAI 兼容 Chat Completions。打开后侧栏「思考过程」可展开/收起，不进模型下一轮上下文。杀子进程再接通，同一张 GDS 下「我是谁」仍应记得。「新对话」清空 `session.jsonl`，保留 `memory.json` 事实。
 3. 点快捷句或输入「读一下当前工程源码」/「查询当前版图」/「当前画布里是什么东西」/「高亮当前视口」。审批模式下出现允许/拒绝；完全本地访问时查图 / 看全图 / 高亮 / 选中 / 读工程 / 撤销直接执行，截图和搜索仍要确认。认项目以工程文本为主，视口截图只作辅助（明确说「截图」才截），不把 data_url 送进侧栏或磁盘日志。安全访问拒绝出网和把画面送出本机。
 4. 「高亮」只画视口覆盖层，约 12 秒消失。画矩形/多边形经允许后走 klink `shape.insert_*`，写入当前打开的版图，可撤销，默认不调用 `layout.save_file`。不开放 `exec.python`。
 5. 点拒绝则版图不变。
@@ -47,3 +47,7 @@ MCP 已经能让外面的对话框驱动 klink。本仓库补的是**宿主**：
 - 千问上网：允许后用 Bing（优先 `http://127.0.0.1:7897` 代理），只回标题和链接。完整在线模型走侧栏「Antigravity」。
 - 本机 PATH 上没有 `grok` / `codex`。Codex 以后用 `@agentclientprotocol/codex-acp` 换同一插座。
 - GitLab `agent-for-klayout` 在 2026-12-02 探测为 HTTP 502，源码先落在本机仓库。
+
+## grain 0.2.0 与 loop_mode
+
+内置 DeepSeek profile（`profile=="deepseek"`）默认 `loop_mode=v2`。Qwen / stub / agy / 自定义 OpenAI 兼容后端默认 `v1`，除非用户打开配方模式。优先级：`AGENT_CHANNEL_LOOP` → `config.json` 的 `loop_mode` → 上述默认。回退扁平 21 工具：`AGENT_CHANNEL_LOOP=v1` 或关掉配方模式。grain 0.2.0 **不改** `SYSTEM`，不暴露 `cell.create` / `insert_text`，不把 `00_new.gds` 当客户验收。

@@ -335,8 +335,11 @@ def normalize_loop_mode(raw: Optional[str]) -> str:
     return LOOP_V1
 
 
-def load_loop_mode(path: Optional[Path] = None) -> str:
-    """AGENT_CHANNEL_LOOP → config.json loop_mode → v1."""
+def load_loop_mode(path: Optional[Path] = None, profile: Optional[str] = None) -> str:
+    """AGENT_CHANNEL_LOOP → config.json loop_mode → profile default.
+
+    Builtin DeepSeek (`deepseek`) falls back to v2; Qwen / stub / agy / custom_* stay v1.
+    """
     env = str(os.environ.get("AGENT_CHANNEL_LOOP") or "").strip().lower()
     if env in (LOOP_V1, LOOP_V2):
         return env
@@ -344,6 +347,9 @@ def load_loop_mode(path: Optional[Path] = None) -> str:
     key = str(raw or "").strip().lower()
     if key in (LOOP_V1, LOOP_V2):
         return key
+    ident = str(profile or "").strip().lower()
+    if ident == "deepseek":
+        return LOOP_V2
     return LOOP_V1
 
 

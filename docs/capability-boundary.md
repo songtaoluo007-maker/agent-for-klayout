@@ -1,6 +1,6 @@
-# Agent Channel 能力边界（grain 0.1.26）
+# Agent Channel 能力边界（grain 0.2.0）
 
-这是 v1 端到端初版的边界，不是全芯片设计师，也不是 PDK 编译器。
+这是画图 / 放置 / 复刻的边界，不是全芯片设计师，也不是 PDK 编译器。grain 0.2.0 不改 `SYSTEM`。回退：`loop_mode=v1` 或关配方模式。
 
 ## 做得到
 
@@ -24,7 +24,8 @@
 | 改 KLayout C++ / 当鼠标工具 | 侧栏是 `QDockWidget`，不是 `pya.Plugin` |
 | 重写 klink | 只 RPC 已装 0.7.0 |
 | 默认存盘 | 除非用户说「保存版图」 |
-| 新建 cell / 插文本 | 当前 Agent 工具未暴露 `cell.create`、`shape.insert_text` |
+| 新建 cell / 插文本 | 永不暴露 `cell.create`、`shape.insert_text`、`insert_many`、`insert_pcell` |
+| 把 `00_new.gds` 当客户签收 | 仓库样例不是验收标准 |
 | 点工具栏或画布 Qt 控件 | 不能替你点 Select/Move |
 | 把画面或坐标打进 JSONL | 截图 data_url 和 `points_dbu` 会剥离 |
 | 安全访问下出网或送画面 | 拒绝 |

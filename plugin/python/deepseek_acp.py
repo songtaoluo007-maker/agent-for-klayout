@@ -20,7 +20,6 @@ from memory_store import (
     digest_from_info,
     layout_from_params,
     load_deepseek_settings,
-    load_loop_mode,
     recall_name_reply,
 )
 from klink_bridge import (
@@ -516,6 +515,13 @@ TOOL_TITLE = {
 MAX_TOOL_ROUNDS = 24
 MAX_WRITES = 64
 _FAKE_TOOLS_USED = False
+
+
+def _agent_loop_mode() -> str:
+    from access_policy import load_loop_mode
+
+    profile = (os.environ.get("AGENT_CHANNEL_API_PROFILE") or "deepseek").strip() or "deepseek"
+    return load_loop_mode(profile=profile)
 
 
 def _as_xy(raw) -> Optional[list]:
@@ -1080,7 +1086,7 @@ class DeepSeekAgent(StubAgent):
 
     def _assemble_messages(self, user_text: str, extra_user: str = "") -> list:
         return self._store.assemble_messages(
-            SYSTEM, user_text, extra_user, loop_mode=load_loop_mode()
+            SYSTEM, user_text, extra_user, loop_mode=_agent_loop_mode()
         )
 
     def _remember(self, user: str, assistant: str, tool: str = "") -> None:
@@ -1335,9 +1341,7 @@ class DeepSeekAgent(StubAgent):
         return turn
 
     def _agent_loop(self, messages: list) -> str:
-        from access_policy import load_loop_mode
-
-        if load_loop_mode() == "v2":
+        if _agent_loop_mode() == "v2":
             return self._agent_loop_v2(messages)
         spoken_bits = []
         for _round in range(MAX_TOOL_ROUNDS):
@@ -1586,8 +1590,13 @@ class DeepSeekAgent(StubAgent):
                 self._stage = "aborted"
                 return note
             self._card_ready = True
-            return note
-        return "已收下作业卡 intent=%s purpose=%s。" % (card.intent, card.purpose)
+        else:
+            note = "已收下作业卡 intent=%s purpose=%s。" % (card.intent, card.purpose)
+        try:
+            self._store.upsert_card(self._job_card.to_dict())
+        except Exception:
+            pass
+        return note
 
     def _prefetch_and_fill(self, card) -> tuple:
         from job_card import (

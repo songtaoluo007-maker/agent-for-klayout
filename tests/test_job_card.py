@@ -12,7 +12,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "plugin" / "python"))
 
 from job_card import (  # noqa: E402
+    ACCEPT_LAST_CHIP,
+    CAPSULE_MAP,
     DEFAULT_CHECKS,
+    SUGGESTIONS,
     ArraySpec,
     JobCard,
     card_from_capsule,
@@ -142,6 +145,23 @@ def test_resolve_origin_west_gap_uses_card_nb():
 def test_job_card_source_has_no_minus_4500_literal():
     text = (ROOT / "plugin" / "python" / "job_card.py").read_text(encoding="utf-8")
     assert "-4500" not in text
+
+
+def test_capsule_map_keys_are_dock_suggestion_labels():
+    labels = [label for label, prompt in SUGGESTIONS]
+    for key in CAPSULE_MAP:
+        assert key in labels
+        assert (key, key) in SUGGESTIONS
+    assert ACCEPT_LAST_CHIP in labels
+    assert ACCEPT_LAST_CHIP not in CAPSULE_MAP
+
+
+def test_accept_last_chip_is_non_model():
+    # 验收刚才 is in the chip list and must not go to the model.
+    assert any(label == ACCEPT_LAST_CHIP for label, _prompt in SUGGESTIONS)
+    src = (ROOT / "plugin" / "python" / "agent_channel" / "dock.py").read_text(encoding="utf-8")
+    assert "evaluate_last" in src
+    assert ACCEPT_LAST_CHIP in src
 
 
 def test_fill_from_klink_raw_keeps_card_nb_and_reads_live_pitch():

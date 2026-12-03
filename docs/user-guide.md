@@ -1,6 +1,6 @@
-# Agent Channel 使用文档（grain 0.1.26）
+# Agent Channel 使用文档（grain 0.2.0）
 
-给每天开 KLayout 的版图师用。人留在画布上，右侧对话栏发中文；查图、缩放、高亮、写入都走已装的 klink，**写入必须在侧栏点允许**。插件不是模型，也不替代 MCP。
+给每天开 KLayout 的版图师用。人留在画布上，右侧对话栏发中文；查图、缩放、高亮、写入都走已装的 klink，**写入必须在侧栏点允许**。插件不是模型，也不替代 MCP。grain 0.2.0 **不改** `SYSTEM` 字符串。不要把仓库里的 `00_new.gds` 当客户验收。
 
 ## 1. 安装
 
@@ -26,10 +26,11 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 
 1. 用编辑模式打开一张 GDS（本机样例是 `00_new.gds`）。
 2. 侧栏自动接通 **DeepSeek V4.1 Flash**。无密钥时改「本地 stub」。
-3. 空状态有四个胶囊：查询版图 / 看全图 / 当前选中 / 读工程。点一下即发送。
-4. **完全本地访问**下：查图、看全图、高亮、选中、读工程、撤销会直接跑；**视口截图、上网、所有写入**仍要点允许。
-5. 审批访问：每次工具都出允许/拒绝卡。
-6. 安全访问：拒绝出网和把画面送出本机。
+3. 空状态有配方胶囊：画个方块 / 查询版图 / 看全图 / 读工程 / 按已有单元放置 / 按现有阵列再放一排 / 复刻选中 / 验收刚才。点胶囊即发送该中文名（v2 会走作业卡）。**验收刚才不进模型**，只对上一张作业卡跑 `layout_check`；没有上一张时侧栏说「没有上一张作业卡可验收」。
+4. 权限药丸旁边是 **配方模式**：开 = `loop_mode=v2`（内置 DeepSeek 默认开），关 = `loop_mode=v1` 扁平 21 工具循环。千问 / stub / agy / 自定义 OpenAI 兼容接口默认关，除非你打开配方模式。
+5. **完全本地访问**下：查图、看全图、高亮、选中、读工程、撤销会直接跑；**视口截图、上网、所有写入**仍要点允许。
+6. 审批访问：每次工具都出允许/拒绝卡。
+7. 安全访问：拒绝出网和把画面送出本机。
 
 输入框：Enter 发送，Shift+Enter 换行。支持 Ctrl+V / 拖入 /「+」导入图片或文本（GDS 和可执行文件拒绝）。点模型药丸打开双栏：左选后端，右选思考强度（关/低/高/最强，对应 DeepSeek `reasoning_effort`）。「+ 添加接口」可接其它 OpenAI 兼容 Chat Completions，密钥只写本机。
 
@@ -66,3 +67,12 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 ## 6. 换后端
 
 侧栏可选：DeepSeek V4.1 Flash、本地 stub、千问（Ollama `qwen2.5vl:3b`，此卡必须 CPU `num_gpu=0`）、Antigravity（`agy acp --stdio`）。换模型会重连子进程。
+
+## 7. 回退到 v1
+
+grain 0.2.0 内置 DeepSeek 默认走 v2 配方循环。要扁平 21 工具 loop：
+
+- 关掉侧栏 **配方模式**（写入 `config.json` 的 `loop_mode=v1`），或
+- 环境变量 `AGENT_CHANNEL_LOOP=v1`
+
+不开放 `cell.create` / `insert_text` / `insert_many` / `exec.python`。连续多轮打到工具轮次上限时，侧栏会提示可关配方模式。

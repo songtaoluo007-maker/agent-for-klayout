@@ -54,6 +54,28 @@ class CheckReport:
     undo_txn_count: int
 
 
+NO_LAST_CARD_MSG = "没有上一张作业卡可验收"
+
+
+def evaluate_last(card: Any, snap: Any = None) -> str:
+    """「验收刚才」chip: layout_check only, never the model."""
+    if card is None:
+        return NO_LAST_CARD_MSG
+    report = evaluate(card, snap if snap is not None else LayoutSnapshot())
+    lines = ["自检通过。" if report.ok else "自检未通过。"]
+    for item in report.checks:
+        cid = str(item.get("id") or "")
+        if item.get("skipped"):
+            status = "跳过"
+        elif item.get("ok"):
+            status = "通过"
+        else:
+            status = "未通过"
+        detail = str(item.get("detail") or "").strip()
+        lines.append("%s %s%s" % (cid, status, (" " + detail) if detail else ""))
+    return "\n".join(lines)
+
+
 def evaluate(card: JobCard, snap: LayoutSnapshot) -> CheckReport:
     if isinstance(card, dict):
         card = JobCard.from_dict(card)

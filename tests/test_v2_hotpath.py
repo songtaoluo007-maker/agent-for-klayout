@@ -177,7 +177,8 @@ def test_v2_hotpath_place_aux_rounds_screenshot_undo(monkeypatch, tmp_path):
     agent._aux_box_index = 0
     agent._agent_loop([{"role": "user", "content": "按现有列距在西侧再放 4 列"}])
 
-    assert agent._tool_rounds == len(completes)
+    drawing = [names for names, stage in zip(completes, complete_stages) if stage not in ("done", "aborted")]
+    assert agent._tool_rounds == len(drawing)
     assert agent._tool_rounds <= 8
     assert completes[0] == ["submit_job_card"]
     assert "check" not in complete_stages

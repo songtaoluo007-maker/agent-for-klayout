@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import xml.etree.ElementTree as ET
 from pathlib import Path
 import sys
 
@@ -146,6 +147,33 @@ def test_loop_mode_default_v1_env_invalid_and_save(tmp_path: Path, monkeypatch):
     save_loop_mode("bogus", path=cfg)
     assert json.loads(cfg.read_text(encoding="utf-8"))["loop_mode"] == "v1"
     assert json.loads(cfg.read_text(encoding="utf-8"))["api_key"] == "secret-not-for-repo"
+
+
+def test_loop_mode_profile_defaults_env_wins(tmp_path: Path, monkeypatch):
+    monkeypatch.delenv("AGENT_CHANNEL_LOOP", raising=False)
+    monkeypatch.setenv("AGENT_CHANNEL_HOME", str(tmp_path))
+    cfg = tmp_path / "config.json"
+    assert load_loop_mode(cfg) == "v1"
+    assert load_loop_mode(cfg, profile=None) == "v1"
+    assert load_loop_mode(cfg, profile="qwen") == "v1"
+    assert load_loop_mode(cfg, profile="stub") == "v1"
+    assert load_loop_mode(cfg, profile="agy") == "v1"
+    assert load_loop_mode(cfg, profile="custom_ab12cd") == "v1"
+    assert load_loop_mode(cfg, profile="deepseek") == "v2"
+    monkeypatch.setenv("AGENT_CHANNEL_LOOP", "v1")
+    assert load_loop_mode(cfg, profile="deepseek") == "v1"
+    monkeypatch.setenv("AGENT_CHANNEL_LOOP", "v2")
+    assert load_loop_mode(cfg, profile="qwen") == "v2"
+    monkeypatch.delenv("AGENT_CHANNEL_LOOP", raising=False)
+    cfg.write_text(json.dumps({"loop_mode": "v1"}), encoding="utf-8")
+    assert load_loop_mode(cfg, profile="deepseek") == "v1"
+    cfg.write_text(json.dumps({"loop_mode": "v2"}), encoding="utf-8")
+    assert load_loop_mode(cfg, profile="custom_ab12cd") == "v2"
+
+
+def test_grain_version_is_020():
+    tree = ET.parse(ROOT / "plugin" / "grain.xml")
+    assert tree.getroot().findtext("version") == "0.2.0"
 
 
 if __name__ == "__main__":

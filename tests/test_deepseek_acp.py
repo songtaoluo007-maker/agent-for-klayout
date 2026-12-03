@@ -362,6 +362,16 @@ def test_custom_profile_reads_config(tmp_path: Path):
     assert settings.get("profile") == ident
 
 
+def test_system_sha256_unchanged():
+    sys.path.insert(0, str(PY_DIR))
+    import hashlib
+
+    from deepseek_acp import SYSTEM
+
+    digest = hashlib.sha256(SYSTEM.encode("utf-8")).hexdigest()
+    assert digest == "3278e01f7c0cdcee77715ff1a069bef90848b2c79efcfb0bf5acfaadb312eb23"
+
+
 def test_list_backends_default_deepseek():
     sys.path.insert(0, str(PY_DIR / "agent_channel"))
     from backends import default_backend_index, list_backends, model_display_name

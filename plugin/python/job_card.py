@@ -303,6 +303,39 @@ CAPSULE_MAP: dict = {
     },
 }
 
+# Dock idle-chip labels are capsule names so a click sends that Chinese string.
+# 验收刚才 is not a capsule and is not sent to the model (layout_check only).
+ACCEPT_LAST_CHIP = "验收刚才"
+_CHIP_ORDER = (
+    "画个方块",
+    "查询版图",
+    "看全图",
+    "读工程",
+    "按已有单元放置",
+    "按现有阵列再放一排",
+    "复刻选中",
+    ACCEPT_LAST_CHIP,
+)
+
+
+def _dock_suggestions() -> tuple:
+    seen = set()
+    out = []
+    for name in _CHIP_ORDER:
+        if name in seen:
+            continue
+        if name == ACCEPT_LAST_CHIP or name in CAPSULE_MAP:
+            out.append((name, name))
+            seen.add(name)
+    for name in CAPSULE_MAP:
+        if name not in seen:
+            out.append((name, name))
+            seen.add(name)
+    return tuple(out)
+
+
+SUGGESTIONS = _dock_suggestions()
+
 
 def card_from_capsule(name: str) -> JobCard:
     spec = CAPSULE_MAP.get(name)

@@ -297,21 +297,10 @@ def format_playbook(bullets: list) -> str:
 
 
 def load_loop_mode() -> str:
-    """AGENT_CHANNEL_LOOP → config.json loop_mode → v1. Not the v2 agent loop."""
-    raw = (os.environ.get("AGENT_CHANNEL_LOOP") or "").strip().lower()
-    if raw in ("v1", "v2"):
-        return raw
-    path = config_path()
-    if path.exists():
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            data = None
-        if isinstance(data, dict):
-            mode = str(data.get("loop_mode") or "").strip().lower()
-            if mode in ("v1", "v2"):
-                return mode
-    return "v1"
+    """Same env → config.json → default as access_policy (no profile → v1)."""
+    from access_policy import load_loop_mode as _load
+
+    return _load()
 
 
 def _atomic_write(path: Path, text: str) -> None:

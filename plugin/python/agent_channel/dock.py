@@ -10,6 +10,8 @@ from pathlib import Path
 
 import pya
 
+from job_card import ACCEPT_LAST_CHIP, SUGGESTIONS
+
 from .acp_client import AcpClient
 from .backends import (
     backend_supports_thinking,
@@ -51,7 +53,7 @@ QLabel#statusText {
   color: #6B7280;
   font-size: 13px;
 }
-QComboBox#backendCombo, QComboBox#accessCombo, QComboBox#effortCombo {
+QComboBox#backendCombo, QComboBox#accessCombo, QComboBox#effortCombo, QComboBox#recipeCombo {
   background: #F3F4F6;
   border: none;
   border-radius: 8px;
@@ -62,11 +64,11 @@ QComboBox#backendCombo, QComboBox#accessCombo, QComboBox#effortCombo {
   font-size: 14px;
   combobox-popup: 0;
 }
-QComboBox#backendCombo::drop-down, QComboBox#accessCombo::drop-down, QComboBox#effortCombo::drop-down {
+QComboBox#backendCombo::drop-down, QComboBox#accessCombo::drop-down, QComboBox#effortCombo::drop-down, QComboBox#recipeCombo::drop-down {
   border: none;
   width: 20px;
 }
-QComboBox#backendCombo QAbstractItemView, QComboBox#accessCombo QAbstractItemView, QComboBox#effortCombo QAbstractItemView {
+QComboBox#backendCombo QAbstractItemView, QComboBox#accessCombo QAbstractItemView, QComboBox#effortCombo QAbstractItemView, QComboBox#recipeCombo QAbstractItemView {
   background: #FFFFFF;
   color: #191917;
   font-size: 14px;
@@ -74,7 +76,7 @@ QComboBox#backendCombo QAbstractItemView, QComboBox#accessCombo QAbstractItemVie
   outline: none;
   min-width: 140px;
 }
-QComboBox#backendCombo QAbstractItemView::item, QComboBox#accessCombo QAbstractItemView::item, QComboBox#effortCombo QAbstractItemView::item {
+QComboBox#backendCombo QAbstractItemView::item, QComboBox#accessCombo QAbstractItemView::item, QComboBox#effortCombo QAbstractItemView::item, QComboBox#recipeCombo QAbstractItemView::item {
   min-height: 30px;
   padding: 6px 10px;
 }
@@ -339,7 +341,7 @@ QFrame#chipRow {
   background: transparent;
   border: none;
 }
-QPushButton#backendCombo, QPushButton#accessCombo, QPushButton#effortCombo {
+QPushButton#backendCombo, QPushButton#accessCombo, QPushButton#effortCombo, QPushButton#recipeCombo {
   background: #F3F4F6;
   border: none;
   border-radius: 8px;
@@ -350,11 +352,15 @@ QPushButton#backendCombo, QPushButton#accessCombo, QPushButton#effortCombo {
   font-size: 14px;
   text-align: left;
 }
-QPushButton#backendCombo:hover, QPushButton#accessCombo:hover, QPushButton#effortCombo:hover {
+QPushButton#backendCombo:hover, QPushButton#accessCombo:hover, QPushButton#effortCombo:hover, QPushButton#recipeCombo:hover {
   background: #E8E6DC;
 }
-QPushButton#backendCombo:disabled, QPushButton#accessCombo:disabled, QPushButton#effortCombo:disabled {
+QPushButton#backendCombo:disabled, QPushButton#accessCombo:disabled, QPushButton#effortCombo:disabled, QPushButton#recipeCombo:disabled {
   color: #9CA3AF;
+}
+QPushButton#recipeCombo:checked {
+  background: #EEF2FF;
+  color: #1F4E79;
 }
 QFrame#pickerPopup {
   background: #FFFFFF;
@@ -436,12 +442,9 @@ QMenu::separator { height: 1px; background: #E8E6DC; margin: 4px 10px; }
 
 PLACEHOLDER = "有什么需要帮忙的"
 
-SUGGESTIONS = (
-    ("画个方块", "在当前视口中心画一个 10 微米的方块到 2/0"),
-    ("查询版图", "查询当前版图"),
-    ("看全图", "看全图"),
-    ("读工程", "读一下当前工程源码"),
-)
+_V1_ROUND_CAP = 24
+_V2_ROUND_CAP = 8
+_CAP_STRIKE_HINT = "连续 3 轮已达工具轮次上限。可关掉配方模式，改走扁平 21 工具循环。"
 
 
 def _escape(text: str) -> str:
@@ -887,6 +890,10 @@ class AgentChannelWidget(pya.QWidget):
         self._turn_tokens = None
         self._stick_bottom = True
         self._scrolling_us = False
+        self._loop_mode = "v1"
+        self._recipe_guard = False
+        self._cap_strikes = 0
+        self._last_tool_rounds = 0
         self._build()
 
     def _build(self):
@@ -1187,6 +1194,28 @@ class AgentChannelWidget(pya.QWidget):
             "访问权限",
             self._toggle_access_picker,
         )
+        try:
+            from access_policy import load_loop_mode
+
+            self._loop_mode = load_loop_mode(profile=str(self._backend_id or ""))
+        except Exception:
+            self._loop_mode = "v1"
+        self.recipe_btn = self._make_pill_btn(
+            "recipeCombo",
+            composer,
+            88,
+            120,
+            "配方模式开=v2 阶段循环，关=v1 扁平 21 工具",
+            self._toggle_recipe,
+        )
+        try:
+            self.recipe_btn.setCheckable(True)
+        except Exception:
+            pass
+        try:
+            self.recipe_btn.setText("配方模式")
+        except Exception:
+            pass
         self.effort_combo = None
         self._build_model_picker(composer)
         self._build_access_picker(composer)
@@ -1195,6 +1224,7 @@ class AgentChannelWidget(pya.QWidget):
         tool_row.addWidget(self.btn_attach)
         tool_row.addWidget(self.combo)
         tool_row.addWidget(self.access_combo)
+        tool_row.addWidget(self.recipe_btn)
         tool_row.addStretch(1)
         self.btn_cancel = pya.QPushButton("停止", composer)
         self.btn_cancel.setObjectName("cancelBtn")
@@ -1279,6 +1309,9 @@ class AgentChannelWidget(pya.QWidget):
     def _run_suggestion(self, prompt):
         if self.client.busy or self._pending_prompt:
             return
+        if str(prompt) == ACCEPT_LAST_CHIP:
+            self._run_accept_last()
+            return
         try:
             self.input.setPlainText(prompt)
         except Exception:
@@ -1287,6 +1320,33 @@ class AgentChannelWidget(pya.QWidget):
             except Exception:
                 return
         self._send()
+
+    def _last_job_card(self):
+        try:
+            from job_card import JobCard
+            from memory_store import MemoryStore
+
+            path = _pya_layout_path() or getattr(self.client, "layout_path", "") or ""
+            cards = MemoryStore(path).load_cards()
+            if not cards:
+                return None
+            return JobCard.from_dict(cards[-1])
+        except Exception:
+            return None
+
+    def _run_accept_last(self):
+        # 验收刚才: layout_check on last JobCard; never the model.
+        self._hide_pickers()
+        self._bubble(ACCEPT_LAST_CHIP, "user")
+        card = self._last_job_card()
+        try:
+            from layout_check import evaluate_last
+
+            spoken = evaluate_last(card, None)
+        except Exception:
+            spoken = "没有上一张作业卡可验收"
+        self._bubble(spoken, "agent")
+        self._agent_open = False
 
     def _set_working(self, on):
         self._working = bool(on)
@@ -2587,6 +2647,7 @@ class AgentChannelWidget(pya.QWidget):
             self.access_combo.setText(str(access_map.get(self._current_access_mode(), "审批访问")))
         except Exception:
             pass
+        self._refresh_recipe_btn()
 
     def _fill_model_picker(self):
         self._backends = list_backends()
@@ -2699,6 +2760,7 @@ class AgentChannelWidget(pya.QWidget):
         if ident:
             self._backend_id = ident
             self._picker_focus = ident
+        self._sync_loop_mode()
         self._refresh_picker_labels()
         self._on_backend_combo()
         if keep_open and self._effort_supports_backend():
@@ -2870,6 +2932,55 @@ class AgentChannelWidget(pya.QWidget):
             label = self._access_label()
             self.perm_cap.setText("%s · 允许后执行 · 不改 GDS" % label)
 
+    def _current_loop_mode(self) -> str:
+        mode = str(getattr(self, "_loop_mode", "") or "")
+        if mode in ("v1", "v2"):
+            return mode
+        return "v1"
+
+    def _sync_loop_mode(self) -> None:
+        try:
+            from access_policy import load_loop_mode
+
+            self._loop_mode = load_loop_mode(profile=str(getattr(self, "_backend_id", "") or ""))
+        except Exception:
+            pass
+        self._refresh_recipe_btn()
+
+    def _refresh_recipe_btn(self) -> None:
+        btn = getattr(self, "recipe_btn", None)
+        if btn is None:
+            return
+        on = self._current_loop_mode() == "v2"
+        self._recipe_guard = True
+        try:
+            btn.setChecked(on)
+            btn.setText("配方模式")
+        except Exception:
+            pass
+        self._recipe_guard = False
+
+    def _toggle_recipe(self, *_args) -> None:
+        if getattr(self, "_recipe_guard", False):
+            return
+        on = self._current_loop_mode() != "v2"
+        btn = getattr(self, "recipe_btn", None)
+        if btn is not None:
+            try:
+                on = bool(_qt_get(btn, "isChecked", on))
+            except Exception:
+                pass
+        mode = "v2" if on else "v1"
+        self._loop_mode = mode
+        try:
+            from access_policy import save_loop_mode
+
+            save_loop_mode(mode)
+        except Exception:
+            pass
+        self._hide_pickers()
+        self._refresh_recipe_btn()
+
     def _selected_backend(self):
         ident = str(getattr(self, "_backend_id", "") or "")
         if ident:
@@ -2898,6 +3009,7 @@ class AgentChannelWidget(pya.QWidget):
     def _mark_turn_start(self) -> None:
         self._turn_started = time.time()
         self._turn_tokens = None
+        self._last_tool_rounds = 0
         self._stick_bottom = True
 
     def _stamp_turn(self) -> None:
@@ -3119,6 +3231,27 @@ class AgentChannelWidget(pya.QWidget):
         self._show_feed()
         self._render()
 
+    def _note_tool_rounds(self, payload) -> None:
+        rounds = 0
+        if isinstance(payload, dict):
+            try:
+                rounds = int(payload.get("toolRounds") or 0)
+            except (TypeError, ValueError):
+                rounds = 0
+        self._last_tool_rounds = rounds
+
+    def _maybe_cap_hint(self) -> None:
+        cap = _V2_ROUND_CAP if self._current_loop_mode() == "v2" else _V1_ROUND_CAP
+        rounds = int(getattr(self, "_last_tool_rounds", 0) or 0)
+        if cap > 0 and rounds >= cap:
+            self._cap_strikes = int(getattr(self, "_cap_strikes", 0) or 0) + 1
+        else:
+            self._cap_strikes = 0
+        self._last_tool_rounds = 0
+        if int(self._cap_strikes or 0) < 3:
+            return
+        self._bubble(_CAP_STRIKE_HINT, "sys")
+
     def _on_client_event(self, kind: str, payload) -> None:
         if kind == "status":
             text = str(payload)
@@ -3189,6 +3322,7 @@ class AgentChannelWidget(pya.QWidget):
             return
         if kind == "usage":
             self._turn_tokens = payload if isinstance(payload, dict) else None
+            self._note_tool_rounds(payload)
             return
         if kind == "stop":
             self._set_working(False)
@@ -3199,6 +3333,7 @@ class AgentChannelWidget(pya.QWidget):
                 self._blocks[-1]["streaming"] = False
             self._stick_bottom = True
             self._stamp_turn()
+            self._maybe_cap_hint()
             self._render()
             self._scroll_feed(later=True)
             return
