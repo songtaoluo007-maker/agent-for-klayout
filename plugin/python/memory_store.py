@@ -263,6 +263,9 @@ def _next_auto_card_id(cards: list) -> str:
 def format_cards(cards: list) -> str:
     chunks = []
     for card in _newest_cards(cards):
+        intent = str(card.get("intent") or "")
+        if intent in ("inspect", "chat"):
+            continue
         blob = json.dumps(card, ensure_ascii=False, separators=(",", ":"))
         if len(blob) > CARD_INJECT_CHARS:
             blob = blob[:CARD_INJECT_CHARS] + "…"

@@ -344,6 +344,12 @@ INSPECT_CAPSULE_TOOLS = {
 CAPSULE_NEED_MODEL = frozenset()
 
 ACCEPT_LAST_CHIP = "验收刚才"
+# Button text; click still sends the CAPSULE_MAP key (exact match).
+CHIP_LABELS = {
+    "按已有单元放置": "放置单元",
+    "按现有阵列再放一排": "西侧再放一排",
+    "按现有阵列再往北放一排": "北侧再放一排",
+}
 _CHIP_ORDER = (
     "画个方块",
     "查询版图",
@@ -364,11 +370,11 @@ def _dock_suggestions() -> tuple:
         if name in seen:
             continue
         if name == ACCEPT_LAST_CHIP or name in CAPSULE_MAP:
-            out.append((name, name))
+            out.append((CHIP_LABELS.get(name, name), name))
             seen.add(name)
     for name in CAPSULE_MAP:
         if name not in seen:
-            out.append((name, name))
+            out.append((CHIP_LABELS.get(name, name), name))
             seen.add(name)
     return tuple(out)
 

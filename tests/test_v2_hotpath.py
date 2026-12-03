@@ -532,6 +532,9 @@ def test_v2_inspect_capsule_zero_model_rounds(monkeypatch, tmp_path):
         assert agent._job_card.intent == "inspect"
         blob = "\n".join(spoken) + "\n" + (reply or "")
         assert "已收下作业卡" not in blob
+        stored = agent._store.load_cards()
+        assert not any(str(c.get("intent") or "") in ("inspect", "chat") for c in stored)
+        assert not agent._store.cards_path.exists()
 
 
 def test_v2_draw_capsule_zero_model_rounds(monkeypatch, tmp_path):
@@ -611,6 +614,8 @@ def test_v2_draw_capsule_zero_model_rounds(monkeypatch, tmp_path):
     assert "已预读取现场。" in reply
     assert "parent=" in reply
     assert "单元 " not in reply.split("自检")[0]
+    stored = agent._store.load_cards()
+    assert any(str(c.get("intent") or "") == "draw" for c in stored)
     from layout_check import report_from_last_check
 
     replay = report_from_last_check(agent._store)
@@ -667,6 +672,8 @@ def test_v2_capsule_place_existing_zero_model_rounds(monkeypatch, tmp_path):
     blob = "\n".join(spoken)
     assert "自检通过" in blob
     assert completes == []
+    stored = agent._store.load_cards()
+    assert any(str(c.get("intent") or "") == "place" for c in stored)
 
 
 def test_v2_capsule_replicate_from_selection_zero_model_rounds(monkeypatch, tmp_path):

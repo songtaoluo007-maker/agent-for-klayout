@@ -311,6 +311,26 @@ def test_layout_cards_cap_keeps_newest_twelve(tmp_path: Path):
     assert auto_ids[-1] == "c014"
 
 
+def test_format_cards_skips_inspect_and_chat():
+    injected = format_cards(
+        [
+            {"id": "p1", "intent": "place", "purpose": "西侧再放4列"},
+            {"id": "i1", "intent": "inspect", "purpose": "查询版图"},
+            {"id": "c1", "intent": "chat", "purpose": "闲聊"},
+            {"id": "d1", "intent": "draw", "purpose": "画个方块"},
+        ]
+    )
+    assert "【本图作业卡】" in injected
+    assert "p1" in injected
+    assert "d1" in injected
+    assert "i1" not in injected
+    assert "c1" not in injected
+    assert '"intent":"inspect"' not in injected
+    assert '"intent":"chat"' not in injected
+    assert format_cards([{"id": "i2", "intent": "inspect"}]) == ""
+    assert format_cards([{"id": "c2", "intent": "chat"}]) == ""
+
+
 def test_upsert_coords_stay_off_session_jsonl(tmp_path: Path):
     os.environ["AGENT_CHANNEL_HOME"] = str(tmp_path)
     store = MemoryStore(str(tmp_path / "chip.gds"), root=tmp_path)
@@ -476,6 +496,7 @@ if __name__ == "__main__":
     test_project_id_stable()
     test_layout_cards_roundtrip(tmp / "cards")
     test_layout_cards_cap_keeps_newest_twelve(tmp / "cap")
+    test_format_cards_skips_inspect_and_chat()
     test_upsert_coords_stay_off_session_jsonl(tmp / "nocoord")
     test_last_check_roundtrip_stays_off_session_and_card_inject(tmp / "lastchk")
     test_system_l0_sha256_pin()

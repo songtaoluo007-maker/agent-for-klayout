@@ -15,6 +15,7 @@ from job_card import (  # noqa: E402
     ACCEPT_LAST_CHIP,
     CAPSULE_MAP,
     CAPSULE_NEED_MODEL,
+    CHIP_LABELS,
     DEFAULT_CHECKS,
     DRAW_CHECKS,
     INSPECT_CAPSULE_TOOLS,
@@ -191,11 +192,20 @@ def test_job_card_source_has_no_minus_4500_literal():
 
 def test_capsule_map_keys_are_dock_suggestion_labels():
     labels = [label for label, prompt in SUGGESTIONS]
+    prompts = [prompt for _label, prompt in SUGGESTIONS]
+    assert len(labels) == len(set(labels))
     for key in CAPSULE_MAP:
-        assert key in labels
-        assert (key, key) in SUGGESTIONS
+        assert key in prompts
+        assert (CHIP_LABELS.get(key, key), key) in SUGGESTIONS
     assert ACCEPT_LAST_CHIP in labels
     assert ACCEPT_LAST_CHIP not in CAPSULE_MAP
+    assert CHIP_LABELS["按已有单元放置"] == "放置单元"
+    assert CHIP_LABELS["按现有阵列再放一排"] == "西侧再放一排"
+    assert CHIP_LABELS["按现有阵列再往北放一排"] == "北侧再放一排"
+    for full, short in CHIP_LABELS.items():
+        assert short != full
+        assert short not in CAPSULE_MAP
+        assert full in CAPSULE_MAP
 
 
 def test_accept_last_chip_is_non_model():

@@ -1,6 +1,6 @@
 # Agent Channel 能力边界（grain 0.2.1）
 
-这是画图 / 放置 / 复刻的边界，不是全芯片设计师，也不是 PDK 编译器。grain 0.2.1 不改 `SYSTEM`。回退：`loop_mode=v1` 或关配方模式。热路径由控制环 `insert_instance` + 一批 `insert_boxes`，精确匹配胶囊可 0 轮模型且不跑配方提炼。复刻选中必须先有子实例选中（阵列或 1×1）。draw 不查实例表；无 coupon 的画方块自检不跑 origin/pitch/aux。北侧再放一排走 `north_gap`。自检报告不列出跳过项。「验收刚才」重放上一轮写入快照。不开放 `insert_many`。
+这是画图 / 放置 / 复刻的边界，不是全芯片设计师，也不是 PDK 编译器。grain 0.2.1 不改 `SYSTEM`。回退：`loop_mode=v1` 或关配方模式。热路径由控制环 `insert_instance` + 一批 `insert_boxes`，精确匹配胶囊可 0 轮模型且不跑配方提炼。Inspect/chat 作业卡不写入 `layout_cards.json`。侧栏长胶囊按钮是缩写，点击仍发完整胶囊名。复刻选中必须先有子实例选中（阵列或 1×1）。draw 不查实例表；无 coupon 的画方块自检不跑 origin/pitch/aux。北侧再放一排走 `north_gap`。自检报告不列出跳过项。「验收刚才」重放上一轮写入快照。不开放 `insert_many`。
 
 ## 做得到
 

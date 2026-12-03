@@ -1750,10 +1750,11 @@ class DeepSeekAgent(StubAgent):
             note = ""
         else:
             note = "已收下作业卡 intent=%s purpose=%s。" % (card.intent, card.purpose)
-        try:
-            self._store.upsert_card(self._job_card.to_dict())
-        except Exception:
-            pass
+        if card.intent not in ("inspect", "chat"):
+            try:
+                self._store.upsert_card(self._job_card.to_dict())
+            except Exception:
+                pass
         return note
 
     def _prefetch_and_fill(self, card) -> tuple:
