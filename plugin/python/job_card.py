@@ -461,6 +461,47 @@ def resolve_capsule(name: str) -> Optional[str]:
     return None
 
 
+_TYPED_PLACE = re.compile(
+    r"^把\s*(?P<child>[A-Za-z_][A-Za-z0-9_]*)\s*"
+    r"按现有\s*(?P<pitch>\d+(?:\.\d+)?)\s*(?:um|μm|µm|微米)\s*"
+    r"列距放到左侧空地$"
+)
+_TYPED_PLACE_HOWTO = re.compile(r"怎么|如何|为什么|为何|什么意思|\?")
+_PITCH_MATCH_TOL_UM = 0.51
+
+
+def parse_typed_place(text: str) -> Optional[dict]:
+    """Typed place: 把 ESD_CT_Pad_33 按现有 190 µm 列距放到左侧空地.
+
+    Pins child + west_gap. Live column pitch must match the stated µm
+    after prefetch. Tailed sentences and how-to questions are not writes.
+    """
+    blob = " ".join((text or "").split())
+    if not blob or _TYPED_PLACE_HOWTO.search(blob):
+        return None
+    match = _TYPED_PLACE.match(blob)
+    if not match:
+        return None
+    pitch = float(match.group("pitch"))
+    if pitch <= 0:
+        return None
+    return {
+        "child": match.group("child"),
+        "pitch_um": pitch,
+        "origin_policy": "west_gap",
+    }
+
+
+def live_pitch_matches(card: Any, want_um: Any, tol_um: float = _PITCH_MATCH_TOL_UM) -> bool:
+    pitch = getattr(card, "pitch_um", None) if card is not None else None
+    if not isinstance(pitch, (list, tuple)) or not pitch:
+        return False
+    try:
+        return abs(float(pitch[0]) - float(want_um)) <= float(tol_um)
+    except (TypeError, ValueError):
+        return False
+
+
 def card_from_capsule(name: str) -> JobCard:
     spec = CAPSULE_MAP.get(name)
     if spec is None:

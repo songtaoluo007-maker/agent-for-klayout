@@ -337,10 +337,10 @@ class StubAgent:
 
     def _craft_reply(self, text: str) -> Optional[str]:
         from craft import dispatch
-        from job_card import ACCEPT_LAST_CHIP, SAVE_CHIP, resolve_capsule
+        from job_card import ACCEPT_LAST_CHIP, SAVE_CHIP, parse_typed_place, resolve_capsule
 
         blob = (text or "").strip()
-        if not blob or blob in (ACCEPT_LAST_CHIP, SAVE_CHIP) or resolve_capsule(blob):
+        if not blob or blob in (ACCEPT_LAST_CHIP, SAVE_CHIP) or resolve_capsule(blob) or parse_typed_place(blob):
             return None
         try:
             from klink_bridge import parse_typed_polygon

@@ -1357,10 +1357,15 @@ class DeepSeekAgent(StubAgent):
 
     def _try_craft_howto(self, messages, spoken_bits=None) -> Optional[str]:
         from craft import dispatch
-        from job_card import ACCEPT_LAST_CHIP, SAVE_CHIP, resolve_capsule
+        from job_card import ACCEPT_LAST_CHIP, SAVE_CHIP, parse_typed_place, resolve_capsule
 
         name = self._user_prompt_text(messages)
-        if name in (ACCEPT_LAST_CHIP, SAVE_CHIP) or resolve_capsule(name) or parse_typed_polygon(name):
+        if (
+            name in (ACCEPT_LAST_CHIP, SAVE_CHIP)
+            or resolve_capsule(name)
+            or parse_typed_polygon(name)
+            or parse_typed_place(name)
+        ):
             return None
         hit = dispatch(name)
         if hit is None:
@@ -1715,6 +1720,8 @@ class DeepSeekAgent(StubAgent):
             INSPECT_CAPSULE_TOOLS,
             SAVE_CHIP,
             capsule_submit_payload,
+            live_pitch_matches,
+            parse_typed_place,
             pick_selected_child,
             resolve_capsule,
         )
@@ -1750,6 +1757,37 @@ class DeepSeekAgent(StubAgent):
                 self._stage = "aborted"
                 return True
             self._stage = "done"
+            return True
+        parsed_place = parse_typed_place(raw)
+        if parsed_place:
+            spec = capsule_submit_payload("按已有单元放置")
+            spec["child"] = parsed_place["child"]
+            spec["purpose"] = raw
+            self._capsule_exact = True
+            spoken, _shot = self._run_model_tool(
+                self._synthetic_call("submit_job_card", spec, "capsule_card")
+            )
+            if spoken:
+                spoken_bits.append(spoken)
+            if getattr(self, "_stage", "") == "aborted" or "未通过" in (spoken or "") or "已中止" in (spoken or ""):
+                self._stage = "aborted"
+                return True
+            card = getattr(self, "_job_card", None)
+            if not live_pitch_matches(card, parsed_place["pitch_um"]):
+                live = getattr(card, "pitch_um", None) if card is not None else None
+                shown = live[0] if isinstance(live, (list, tuple)) and live else "—"
+                note = "现场列距是 %s µm，不是 %s µm。已中止。按现有阵列的真实列距放置，不会改 pitch。" % (
+                    shown,
+                    parsed_place["pitch_um"],
+                )
+                spoken_bits.append(note)
+                self._say(note)
+                self._stage = "aborted"
+                return True
+            if getattr(self, "_card_ready", False):
+                self._advance_after_inspect()
+            else:
+                self._stage = "inspect"
             return True
         name = resolve_capsule(raw)
         if name is None or name in CAPSULE_NEED_MODEL:

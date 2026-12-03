@@ -24,6 +24,8 @@ from job_card import (  # noqa: E402
     INSPECT_CAPSULE_TOOLS,
     ORIGIN_POLICIES,
     SUGGESTIONS,
+    live_pitch_matches,
+    parse_typed_place,
     resolve_capsule,
     ArraySpec,
     JobCard,
@@ -240,9 +242,25 @@ def test_capsule_map_keys_are_dock_suggestion_labels():
     assert resolve_capsule("验收刚才") is None
     assert resolve_capsule("保存版图") is None
     assert resolve_capsule("画多边形 0,0 30,0 15,25 到 2/0") is None
+    assert resolve_capsule("把 ESD_CT_Pad_33 按现有 190 µm 列距放到左侧空地") is None
     assert "画多边形" not in CAPSULE_MAP
     assert ACCEPT_LAST_CHIP not in CAPSULE_ALIASES
     assert SAVE_CHIP not in CAPSULE_ALIASES
+
+
+def test_parse_typed_place_pins_child_and_west_gap():
+    doc = parse_typed_place("把 ESD_CT_Pad_33 按现有 190 µm 列距放到左侧空地")
+    assert doc == {"child": "ESD_CT_Pad_33", "pitch_um": 190.0, "origin_policy": "west_gap"}
+    assert parse_typed_place("把 FPC1 按现有 190微米 列距放到左侧空地")["child"] == "FPC1"
+    assert parse_typed_place("把 ESD_CT_Pad_33 按现有 190um 列距放到左侧空地")["pitch_um"] == 190.0
+    assert parse_typed_place("把这个放到左侧空地") is None
+    assert parse_typed_place("把 ESD_CT_Pad_33 放到左侧空地") is None
+    assert parse_typed_place("怎么把 ESD_CT_Pad_33 按现有 190 µm 列距放到左侧空地") is None
+    assert parse_typed_place("把 ESD_CT_Pad_33 按现有 190 µm 列距放到左侧空地，再画框") is None
+    card = JobCard.from_dict({"intent": "place", "purpose": "x", "pitch_um": [190.0, 0.0]})
+    assert live_pitch_matches(card, 190.0)
+    assert not live_pitch_matches(card, 200.0)
+    assert not live_pitch_matches(None, 190.0)
 
 
 def test_accept_last_chip_is_non_model():

@@ -52,6 +52,7 @@ def test_dispatch_skips_exact_capsules():
     assert dispatch("在当前视口中心画一个 10 微米的方块到 2/0") is None
     assert dispatch("看选中") is None
     assert dispatch("画多边形 0,0 30,0 15,25 到 2/0") is None
+    assert dispatch("把 ESD_CT_Pad_33 按现有 190 µm 列距放到左侧空地") is None
 
 
 def test_dispatch_howto_typed_polygon_without_points():

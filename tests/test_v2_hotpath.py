@@ -1093,6 +1093,144 @@ def test_v2_capsule_place_existing_zero_model_rounds(monkeypatch, tmp_path):
     assert any(str(c.get("intent") or "") == "place" for c in stored)
 
 
+def test_v2_typed_place_zero_model_rounds(monkeypatch, tmp_path):
+    sys.path.insert(0, str(PY_DIR))
+    monkeypatch.setenv("AGENT_CHANNEL_HOME", str(tmp_path))
+    monkeypatch.setenv("AGENT_CHANNEL_LAYOUT", str(tmp_path / "x.gds"))
+    monkeypatch.setenv("AGENT_CHANNEL_LOOP", "v2")
+    monkeypatch.delenv("AGENT_CHANNEL_DEEPSEEK_FAKE", raising=False)
+    from job_card import child_local_bbox_um
+    import deepseek_acp as ds
+
+    prompt = "把 ESD_CT_Pad_33 按现有 190 µm 列距放到左侧空地"
+    snap = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    live = snap["instances"][0]
+    local = child_local_bbox_um(live, snap["dbu"])
+    klink_calls = []
+    completes = []
+    spoken = []
+
+    def fake_complete(messages, effort="none", tools=None, tool_choice=None):
+        names = [t["function"]["name"] for t in (tools or [])]
+        completes.append(list(names))
+        raise AssertionError("typed place must not call the model, got %s" % names)
+
+    monkeypatch.setattr(ds, "complete_chat_deepseek", fake_complete)
+    monkeypatch.setattr(ds, "call_klink", _hot_klink(snap, live, local, tmp_path, klink_calls))
+    agent = ds.DeepSeekAgent()
+    agent._say = lambda t: spoken.append(t)
+    agent._think = lambda t: None
+    agent._update = lambda u: None
+    agent._effort = "none"
+    agent._gate = lambda call_id, spec, kind: "allow-once"
+    agent._agent_loop([{"role": "user", "content": prompt}])
+
+    assert agent._tool_rounds == 0
+    assert agent._stage == "done"
+    assert agent._job_card.child == "ESD_CT_Pad_33"
+    assert agent._job_card.origin_policy == "west_gap"
+    assert agent._job_card.pitch_um[0] == 190.0
+    assert agent._job_card.array.nb == 4
+    inserts = [p for m, p in klink_calls if m == "instance.insert"]
+    assert len(inserts) == 1
+    assert inserts[0]["child"] == "ESD_CT_Pad_33"
+    assert inserts[0]["position_um"] != live["origin_um"]
+    assert inserts[0]["array"]["nb"] == 4
+    assert not any(m == "shape.insert_boxes" for m, _p in klink_calls)
+    blob = "\n".join(spoken)
+    assert "自检通过" in blob
+    assert completes == []
+    queries = [p for m, p in klink_calls if m == "instance.query"]
+    assert queries and queries[0].get("child") == "ESD_CT_Pad_33"
+
+
+def test_v2_typed_place_pitch_mismatch_aborts(monkeypatch, tmp_path):
+    sys.path.insert(0, str(PY_DIR))
+    monkeypatch.setenv("AGENT_CHANNEL_HOME", str(tmp_path))
+    monkeypatch.setenv("AGENT_CHANNEL_LAYOUT", str(tmp_path / "x.gds"))
+    monkeypatch.setenv("AGENT_CHANNEL_LOOP", "v2")
+    monkeypatch.delenv("AGENT_CHANNEL_DEEPSEEK_FAKE", raising=False)
+    from job_card import child_local_bbox_um
+    import deepseek_acp as ds
+
+    snap = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    live = dict(snap["instances"][0])
+    live["array"] = dict(live["array"])
+    live["array"]["b_um"] = [200.0, 0.0]
+    local = child_local_bbox_um(live, snap["dbu"])
+    klink_calls = []
+    completes = []
+    spoken = []
+
+    def fake_complete(messages, effort="none", tools=None, tool_choice=None):
+        names = [t["function"]["name"] for t in (tools or [])]
+        completes.append(list(names))
+        raise AssertionError("pitch mismatch must not call the model, got %s" % names)
+
+    monkeypatch.setattr(ds, "complete_chat_deepseek", fake_complete)
+    monkeypatch.setattr(ds, "call_klink", _hot_klink(snap, live, local, tmp_path, klink_calls))
+    agent = ds.DeepSeekAgent()
+    agent._say = lambda t: spoken.append(t)
+    agent._think = lambda t: None
+    agent._update = lambda u: None
+    agent._effort = "none"
+    agent._gate = lambda call_id, spec, kind: "allow-once"
+    reply = agent._agent_loop(
+        [{"role": "user", "content": "把 ESD_CT_Pad_33 按现有 190 µm 列距放到左侧空地"}]
+    )
+
+    assert agent._tool_rounds == 0
+    assert agent._stage == "aborted"
+    assert not any(m == "instance.insert" for m, _p in klink_calls)
+    blob = "\n".join(spoken) + "\n" + (reply or "")
+    assert "现场列距" in blob
+    assert "200" in blob
+    assert "190" in blob
+    assert completes == []
+
+
+def test_v2_typed_place_missing_child_aborts(monkeypatch, tmp_path):
+    sys.path.insert(0, str(PY_DIR))
+    monkeypatch.setenv("AGENT_CHANNEL_HOME", str(tmp_path))
+    monkeypatch.setenv("AGENT_CHANNEL_LAYOUT", str(tmp_path / "x.gds"))
+    monkeypatch.setenv("AGENT_CHANNEL_LOOP", "v2")
+    monkeypatch.delenv("AGENT_CHANNEL_DEEPSEEK_FAKE", raising=False)
+    from job_card import child_local_bbox_um
+    import deepseek_acp as ds
+
+    snap = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    live = snap["instances"][0]
+    local = child_local_bbox_um(live, snap["dbu"])
+    klink_calls = []
+    completes = []
+    spoken = []
+
+    def fake_complete(messages, effort="none", tools=None, tool_choice=None):
+        names = [t["function"]["name"] for t in (tools or [])]
+        completes.append(list(names))
+        raise AssertionError("missing child must not call the model, got %s" % names)
+
+    monkeypatch.setattr(ds, "complete_chat_deepseek", fake_complete)
+    monkeypatch.setattr(ds, "call_klink", _hot_klink(snap, live, local, tmp_path, klink_calls))
+    agent = ds.DeepSeekAgent()
+    agent._say = lambda t: spoken.append(t)
+    agent._think = lambda t: None
+    agent._update = lambda u: None
+    agent._effort = "none"
+    agent._gate = lambda call_id, spec, kind: "allow-once"
+    reply = agent._agent_loop(
+        [{"role": "user", "content": "把 NO_SUCH_PAD 按现有 190 µm 列距放到左侧空地"}]
+    )
+
+    assert agent._tool_rounds == 0
+    assert agent._stage == "aborted"
+    assert not any(m == "instance.insert" for m, _p in klink_calls)
+    blob = "\n".join(spoken) + "\n" + (reply or "")
+    assert "NO_SUCH_PAD" in blob
+    assert "没有单元" in blob
+    assert completes == []
+
+
 def test_v2_capsule_replicate_from_selection_zero_model_rounds(monkeypatch, tmp_path):
     sys.path.insert(0, str(PY_DIR))
     monkeypatch.setenv("AGENT_CHANNEL_HOME", str(tmp_path))
