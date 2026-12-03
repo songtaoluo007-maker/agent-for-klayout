@@ -1356,10 +1356,10 @@ class DeepSeekAgent(StubAgent):
 
     def _try_craft_howto(self, messages, spoken_bits=None) -> Optional[str]:
         from craft import dispatch
-        from job_card import ACCEPT_LAST_CHIP, resolve_capsule
+        from job_card import ACCEPT_LAST_CHIP, SAVE_CHIP, resolve_capsule
 
         name = self._user_prompt_text(messages)
-        if name == ACCEPT_LAST_CHIP or resolve_capsule(name):
+        if name in (ACCEPT_LAST_CHIP, SAVE_CHIP) or resolve_capsule(name):
             return None
         hit = dispatch(name)
         if hit is None:
@@ -1691,6 +1691,7 @@ class DeepSeekAgent(StubAgent):
             ACCEPT_LAST_CHIP,
             CAPSULE_NEED_MODEL,
             INSPECT_CAPSULE_TOOLS,
+            SAVE_CHIP,
             capsule_submit_payload,
             pick_selected_child,
             resolve_capsule,
@@ -1703,6 +1704,16 @@ class DeepSeekAgent(StubAgent):
             spoken = report_from_last_check(self._store)
             self._say(spoken)
             spoken_bits.append(spoken)
+            self._stage = "done"
+            self._capsule_exact = True
+            return True
+        if raw == SAVE_CHIP:
+            spoken, _shot = self._run_model_tool(
+                self._synthetic_call("save_gds", {}, "capsule_save")
+            )
+            if spoken:
+                spoken_bits.append(spoken)
+                self._say(spoken)
             self._stage = "done"
             self._capsule_exact = True
             return True

@@ -556,6 +556,7 @@ def test_v2_inspect_capsule_zero_model_rounds(monkeypatch, tmp_path):
         "当前选中了什么": "selection.get",
         "选中了什么": "selection.get",
         "有没有选中": "selection.get",
+        "看选中": "selection.get",
         "高亮当前视口": "view.highlight",
         "标一下视口": "view.highlight",
         "缩放到选中": "selection.get",
@@ -745,7 +746,9 @@ def test_v2_draw_capsule_zero_model_rounds(monkeypatch, tmp_path):
     agent._update = lambda u: None
     agent._effort = "none"
     agent._gate = lambda call_id, spec, kind: "allow-once"
-    reply = agent._agent_loop([{"role": "user", "content": "画个方块"}])
+    reply = agent._agent_loop(
+        [{"role": "user", "content": "在当前视口中心画一个 10 微米的方块到 2/0"}]
+    )
 
     assert agent._tool_rounds == 0
     assert agent._stage == "done"
@@ -782,6 +785,113 @@ def test_v2_draw_capsule_zero_model_rounds(monkeypatch, tmp_path):
     for names in completes:
         assert "submit_job_card" not in names
         assert "insert_box" not in names
+
+
+def test_v2_draw_short_capsule_zero_model_rounds(monkeypatch, tmp_path):
+    sys.path.insert(0, str(PY_DIR))
+    monkeypatch.setenv("AGENT_CHANNEL_HOME", str(tmp_path))
+    monkeypatch.setenv("AGENT_CHANNEL_LAYOUT", str(tmp_path / "x.gds"))
+    monkeypatch.setenv("AGENT_CHANNEL_LOOP", "v2")
+    monkeypatch.delenv("AGENT_CHANNEL_DEEPSEEK_FAKE", raising=False)
+    import deepseek_acp as ds
+
+    for prompt in ("画个方块", "画一个 10 微米方块到 2/0"):
+        klink_calls = []
+
+        def fake_klink(method, params=None, timeout=20.0, _calls=klink_calls):
+            _calls.append((method, dict(params or {})))
+            if method == "layout.info":
+                return {
+                    "has_view": True,
+                    "cell": "00_new",
+                    "file": str(tmp_path / "x.gds"),
+                    "dbu": 0.001,
+                    "layers": [{"layer": 2, "datatype": 0}],
+                    "top_cells": ["00_new"],
+                }
+            if method == "cell.list":
+                return {"total": 1, "cells": [{"name": "00_new"}]}
+            if method == "view.viewport":
+                return {"bbox_um": [0.0, 0.0, 100.0, 40.0], "width_px": 100, "height_px": 40}
+            if method == "shape.insert_box":
+                return {"ok": True, "cell": "00_new", "kind": "box"}
+            return {}
+
+        def fake_complete(messages, effort="none", tools=None, tool_choice=None):
+            names = [t["function"]["name"] for t in (tools or [])]
+            if names:
+                raise AssertionError("draw capsule must not complete tools %s" % names)
+            return {"content": "", "reasoning": "", "tool_calls": [], "finish_reason": "stop", "usage": {}}
+
+        monkeypatch.setattr(ds, "complete_chat_deepseek", fake_complete)
+        monkeypatch.setattr(ds, "call_klink", fake_klink)
+        agent = ds.DeepSeekAgent()
+        agent._say = lambda t: None
+        agent._think = lambda t: None
+        agent._update = lambda u: None
+        agent._effort = "none"
+        agent._gate = lambda call_id, spec, kind: "allow-once"
+        agent._agent_loop([{"role": "user", "content": prompt}])
+        assert agent._tool_rounds == 0
+        assert agent._stage == "done"
+        assert any(m == "shape.insert_box" for m, _p in klink_calls)
+
+
+def test_v2_save_chip_zero_model_rounds(monkeypatch, tmp_path):
+    sys.path.insert(0, str(PY_DIR))
+    monkeypatch.setenv("AGENT_CHANNEL_HOME", str(tmp_path))
+    monkeypatch.setenv("AGENT_CHANNEL_LAYOUT", str(tmp_path / "x.gds"))
+    monkeypatch.setenv("AGENT_CHANNEL_LOOP", "v2")
+    monkeypatch.delenv("AGENT_CHANNEL_DEEPSEEK_FAKE", raising=False)
+    import deepseek_acp as ds
+
+    gds = tmp_path / "x.gds"
+    gds.write_bytes(b"")
+    klink_calls = []
+    completes = []
+    spoken = []
+
+    def fake_klink(method, params=None, timeout=20.0):
+        payload = dict(params or {})
+        klink_calls.append((method, payload))
+        if method == "layout.info":
+            return {
+                "has_view": True,
+                "cell": "00_new",
+                "file": str(gds),
+                "dbu": 0.001,
+                "layers": [{"layer": 2, "datatype": 0}],
+            }
+        if method == "layout.save_file":
+            return {"ok": True, "path": str(gds)}
+        return {}
+
+    def fake_complete(messages, effort="none", tools=None, tool_choice=None):
+        names = [t["function"]["name"] for t in (tools or [])]
+        completes.append(list(names))
+        raise AssertionError("save chip must not call the model, got %s" % names)
+
+    monkeypatch.setattr(ds, "complete_chat_deepseek", fake_complete)
+    monkeypatch.setattr(ds, "call_klink", fake_klink)
+    agent = ds.DeepSeekAgent()
+    agent._say = lambda t: spoken.append(t)
+    agent._think = lambda t: None
+    agent._update = lambda u: None
+    agent._effort = "none"
+    agent._gate = lambda call_id, spec, kind: "allow-once"
+    reply = agent._agent_loop([{"role": "user", "content": "保存版图"}])
+
+    assert agent._tool_rounds == 0
+    assert agent._stage == "done"
+    assert completes == []
+    saves = [p for m, p in klink_calls if m == "layout.save_file"]
+    assert len(saves) == 1
+    assert str(saves[0].get("path") or "") == str(gds)
+    blob = "\n".join(spoken) + "\n" + (reply or "")
+    assert "已保存" in blob
+    assert "已收下作业卡" not in blob
+    stored = agent._store.load_cards()
+    assert not any(str(c.get("intent") or "") == "save" for c in stored)
 
 
 def test_v2_capsule_place_existing_zero_model_rounds(monkeypatch, tmp_path):

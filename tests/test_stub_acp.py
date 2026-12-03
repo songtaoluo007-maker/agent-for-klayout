@@ -156,6 +156,7 @@ def test_canvas_question_is_info():
     assert agent._classify("那么开始改进吧") == "limit"
     assert agent._classify("你不是已经给出建议了吗") == "limit"
     assert agent._classify("当前选中了什么") == "selection"
+    assert agent._classify("看选中") == "selection"
     assert agent._classify("缩放到选中") == "zoom_sel"
     assert agent._classify("撤销") == "undo"
     assert agent._classify("搜索 KLayout 文档") == "web"

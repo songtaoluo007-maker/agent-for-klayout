@@ -382,6 +382,7 @@ INSPECT_CAPSULE_TOOLS = {
 CAPSULE_NEED_MODEL = frozenset()
 
 ACCEPT_LAST_CHIP = "验收刚才"
+SAVE_CHIP = "保存版图"
 # Button text; click still sends the CAPSULE_MAP key (exact match).
 CHIP_LABELS = {
     "按已有单元放置": "放置单元",
@@ -403,7 +404,10 @@ CAPSULE_ALIASES = {
     "画一个方块": "画个方块",
     "画个矩形": "画个方块",
     "画一个矩形": "画个方块",
+    "在当前视口中心画一个 10 微米的方块到 2/0": "画个方块",
+    "画一个 10 微米方块到 2/0": "画个方块",
     "当前选中了什么": "当前选中",
+    "看选中": "当前选中",
     "选中了什么": "当前选中",
     "有没有选中": "当前选中",
     "高亮当前视口": "高亮视口",

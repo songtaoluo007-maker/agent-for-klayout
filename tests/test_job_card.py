@@ -13,6 +13,7 @@ sys.path.insert(0, str(ROOT / "plugin" / "python"))
 
 from job_card import (  # noqa: E402
     ACCEPT_LAST_CHIP,
+    SAVE_CHIP,
     CAPSULE_ALIASES,
     CAPSULE_MAP,
     CAPSULE_NEED_MODEL,
@@ -206,6 +207,8 @@ def test_capsule_map_keys_are_dock_suggestion_labels():
         assert (prompt, prompt) in SUGGESTIONS
     assert ACCEPT_LAST_CHIP not in labels
     assert ACCEPT_LAST_CHIP not in CAPSULE_MAP
+    assert SAVE_CHIP not in labels
+    assert SAVE_CHIP not in CAPSULE_MAP
     assert "画个方块" in CAPSULE_MAP
     assert "按现有阵列再往北放一排" in CAPSULE_MAP
     assert "按现有阵列再往南放一排" in CAPSULE_MAP
@@ -225,6 +228,9 @@ def test_capsule_map_keys_are_dock_suggestion_labels():
     assert resolve_capsule("读一下当前工程源码") == "读工程"
     assert resolve_capsule("适应全图") == "看全图"
     assert resolve_capsule("画一个方块") == "画个方块"
+    assert resolve_capsule("在当前视口中心画一个 10 微米的方块到 2/0") == "画个方块"
+    assert resolve_capsule("画一个 10 微米方块到 2/0") == "画个方块"
+    assert resolve_capsule("看选中") == "当前选中"
     assert resolve_capsule("放置单元") == "按已有单元放置"
     assert resolve_capsule("查询当前版图再改一下") is None
     for alias, key in CAPSULE_ALIASES.items():
@@ -232,13 +238,16 @@ def test_capsule_map_keys_are_dock_suggestion_labels():
         assert resolve_capsule(alias) == key
         assert key in CAPSULE_MAP
     assert resolve_capsule("验收刚才") is None
+    assert resolve_capsule("保存版图") is None
     assert ACCEPT_LAST_CHIP not in CAPSULE_ALIASES
+    assert SAVE_CHIP not in CAPSULE_ALIASES
 
 
 def test_accept_last_chip_is_non_model():
     src = (ROOT / "plugin" / "python" / "agent_channel" / "dock.py").read_text(encoding="utf-8")
     check = (ROOT / "plugin" / "python" / "layout_check.py").read_text(encoding="utf-8")
     assert "ACCEPT_LAST_CHIP" in src
+    assert "SAVE_CHIP" in (ROOT / "plugin" / "python" / "deepseek_acp.py").read_text(encoding="utf-8")
     assert "report_from_last_check" in src
     assert "没有上一张作业卡可验收" in check
     assert "streaming" in src

@@ -196,7 +196,7 @@ class StubAgent:
         t = intent_text(text).lower()
         if any(k in t for k in ("高亮", "标一下", "highlight")):
             return "highlight"
-        if any(k in t for k in ("缩放到选中", "放大选中", "看选中")):
+        if any(k in t for k in ("缩放到选中", "放大选中", "缩放到当前选中")):
             return "zoom_sel"
         if any(k in t for k in ("看全图", "zoom_fit", "适应窗口")):
             return "zoom"
@@ -240,7 +240,7 @@ class StubAgent:
             return "draw_box"
         if any(k in t for k in ("保存版图", "保存gds", "保存 gds", "layout.save")):
             return "save_gds"
-        if any(k in t for k in ("当前选中", "选中了什么", "选了什么", "有没有选中")):
+        if any(k in t for k in ("当前选中", "选中了什么", "选了什么", "有没有选中", "看选中")):
             return "selection"
         if any(k in t for k in ("搜索", "上网搜", "网上搜", "网上查", "联网搜", "google", "bing")):
             return "web"
@@ -337,10 +337,10 @@ class StubAgent:
 
     def _craft_reply(self, text: str) -> Optional[str]:
         from craft import dispatch
-        from job_card import ACCEPT_LAST_CHIP, resolve_capsule
+        from job_card import ACCEPT_LAST_CHIP, SAVE_CHIP, resolve_capsule
 
         blob = (text or "").strip()
-        if not blob or blob == ACCEPT_LAST_CHIP or resolve_capsule(blob):
+        if not blob or blob in (ACCEPT_LAST_CHIP, SAVE_CHIP) or resolve_capsule(blob):
             return None
         hit = dispatch(blob)
         return hit.spoken if hit is not None else None
