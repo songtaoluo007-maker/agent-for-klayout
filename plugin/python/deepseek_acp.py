@@ -1729,6 +1729,7 @@ class DeepSeekAgent(StubAgent):
             result = self._flush_named_tool(tool)
             if result:
                 spoken_bits.append(result)
+                self._say(result)
             self._stage = "done"
             return True
         spoken, _shot = self._run_model_tool(self._synthetic_call("submit_job_card", spec, "capsule_card"))

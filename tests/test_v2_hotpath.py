@@ -607,11 +607,16 @@ def test_v2_inspect_capsule_zero_model_rounds(monkeypatch, tmp_path):
         assert completes == []
         if klink_method:
             assert any(m == klink_method for m, _p in klink_calls)
+            assert spoken, "inspect capsule must say the tool result to the dock"
         assert not any(m.startswith("instance.insert") or m.startswith("shape.insert") for m, _p in klink_calls)
         assert getattr(agent, "_job_card", None) is not None
         assert agent._job_card.intent == "inspect"
         blob = "\n".join(spoken) + "\n" + (reply or "")
         assert "已收下作业卡" not in blob
+        if name == "当前选中":
+            assert "当前没有选中任何对象" in "\n".join(spoken)
+        if name == "高亮视口":
+            assert "高亮" in "\n".join(spoken)
         stored = agent._store.load_cards()
         assert not any(str(c.get("intent") or "") in ("inspect", "chat") for c in stored)
         assert not agent._store.cards_path.exists()
