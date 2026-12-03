@@ -31,6 +31,14 @@ DEFAULT_CHECKS = [
     "identity_trans",
 ]
 
+# Draw without coupon aux: skip origin/pitch/aux noise; require a box write.
+DRAW_CHECKS = [
+    "no_save",
+    "cell_count",
+    "layer_count",
+    "box_written",
+]
+
 DEFAULT_FORBIDDEN = [
     "save_gds",
     "cell.create",
@@ -93,6 +101,12 @@ def _vec_um(obj: Any, um_key: str, dbu_key: str, dbu: float) -> Optional[list]:
 
 def _union_defaults(provided: Optional[list], defaults: list) -> list:
     return list(dict.fromkeys(list(provided or []) + list(defaults)))
+
+
+def _default_checks_for(intent: str, aux_geom: Optional["AuxGeom"]) -> list:
+    if str(intent or "") == "draw" and aux_geom is None:
+        return list(DRAW_CHECKS)
+    return list(DEFAULT_CHECKS)
 
 
 @dataclass
@@ -168,9 +182,11 @@ class JobCard:
         raw = dict(data or {})
         layers = raw.get("layers") or list(DEFAULT_LAYERS)
         min_gap = raw.get("min_gap_um")
+        intent = str(raw.get("intent") or "")
+        aux_geom = _parse_aux(raw.get("aux_geom"))
         card = cls(
             id=str(raw.get("id") or _new_id()),
-            intent=str(raw.get("intent") or ""),
+            intent=intent,
             purpose=str(raw.get("purpose") or ""),
             parent=str(raw.get("parent") or ""),
             child=raw.get("child"),
@@ -182,8 +198,8 @@ class JobCard:
             layers=[str(x) for x in layers],
             need_vision=bool(raw.get("need_vision") or False),
             min_gap_um=None if min_gap is None else float(min_gap),
-            aux_geom=_parse_aux(raw.get("aux_geom")),
-            checks=_union_defaults(raw.get("checks"), DEFAULT_CHECKS),
+            aux_geom=aux_geom,
+            checks=_union_defaults(raw.get("checks"), _default_checks_for(intent, aux_geom)),
             forbidden=_union_defaults(raw.get("forbidden"), DEFAULT_FORBIDDEN),
             notes=str(raw.get("notes") or ""),
         )
@@ -299,6 +315,15 @@ CAPSULE_MAP: dict = {
         "min_gap_um": 100,
         "array": {"na": DEFAULT_NA, "nb": DEFAULT_NB},
     },
+    "按现有阵列再往北放一排": {
+        "intent": "place",
+        "purpose": "按现有阵列再往北放一排",
+        "origin_policy": "north_gap",
+        "pitch_source": "instance_query",
+        "aux_geom": COUPON_AUX_DEFAULT,
+        "min_gap_um": 100,
+        "array": {"na": DEFAULT_NA, "nb": DEFAULT_NB},
+    },
     "复刻选中": {
         "intent": "replicate",
         "purpose": "复刻选中",
@@ -326,6 +351,7 @@ _CHIP_ORDER = (
     "读工程",
     "按已有单元放置",
     "按现有阵列再放一排",
+    "按现有阵列再往北放一排",
     "复刻选中",
     ACCEPT_LAST_CHIP,
 )

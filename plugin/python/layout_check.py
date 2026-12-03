@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
-from job_card import JobCard
+from job_card import DEFAULT_CHECKS, JobCard
 
 TOL_UM = 0.02
 
@@ -75,20 +75,16 @@ def evaluate(card: JobCard, snap: LayoutSnapshot) -> CheckReport:
         card = JobCard.from_dict(card)
     if isinstance(snap, dict):
         snap = LayoutSnapshot.from_dict(snap)
-    checks = [
-        _item("origin_matches", *_check_origin_matches(card, snap)),
-        _item("pitch_matches", *_check_pitch_matches(card, snap)),
-        _item("bbox_in_slot", *_check_bbox_in_slot(card, snap)),
-        _item("no_save", *_check_no_save(card, snap)),
-        _item("cell_count", *_check_cell_count(card, snap)),
-        _item("layer_count", *_check_layer_count(card, snap)),
-        _item("child_name", *_check_child_name(card, snap)),
-        _item("not_west_south_collision", *_check_not_west_south_collision(card, snap)),
-        _item("aux_box_count", *_check_aux_box_count(card, snap)),
-        _item("aux_layer", *_check_aux_layer(card, snap)),
-        _item("aux_boxes_match", *_check_aux_boxes_match(card, snap)),
-        _item("identity_trans", *_check_identity_trans(card, snap)),
-    ]
+    wanted = [str(x) for x in (getattr(card, "checks", None) or []) if str(x).strip()]
+    if not wanted:
+        wanted = list(DEFAULT_CHECKS)
+    checks = []
+    for cid in wanted:
+        fn = CHECK_FNS.get(cid)
+        if fn is None:
+            checks.append(_item(cid, True, True, "unknown check"))
+            continue
+        checks.append(_item(cid, *fn(card, snap)))
     ok = all(item["ok"] or item["skipped"] for item in checks)
     return CheckReport(
         ok=ok,
@@ -383,3 +379,27 @@ def _check_identity_trans(card: JobCard, snap: LayoutSnapshot) -> tuple:
         if abs(rot_f) > 0 or mirror or abs(mag_f - 1.0) > 0:
             return False, False, "rot!=0 or mirror or mag!=1"
     return True, False, ""
+
+
+def _check_box_written(card: JobCard, snap: LayoutSnapshot) -> tuple:
+    written = _written_boxes(snap)
+    if not written:
+        return False, False, "no box write"
+    return True, False, ""
+
+
+CHECK_FNS = {
+    "origin_matches": _check_origin_matches,
+    "pitch_matches": _check_pitch_matches,
+    "bbox_in_slot": _check_bbox_in_slot,
+    "no_save": _check_no_save,
+    "cell_count": _check_cell_count,
+    "layer_count": _check_layer_count,
+    "child_name": _check_child_name,
+    "not_west_south_collision": _check_not_west_south_collision,
+    "aux_box_count": _check_aux_box_count,
+    "aux_layer": _check_aux_layer,
+    "aux_boxes_match": _check_aux_boxes_match,
+    "identity_trans": _check_identity_trans,
+    "box_written": _check_box_written,
+}

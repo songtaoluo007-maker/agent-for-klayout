@@ -16,6 +16,7 @@ from job_card import (  # noqa: E402
     CAPSULE_MAP,
     CAPSULE_NEED_MODEL,
     DEFAULT_CHECKS,
+    DRAW_CHECKS,
     INSPECT_CAPSULE_TOOLS,
     ORIGIN_POLICIES,
     SUGGESTIONS,
@@ -160,6 +161,15 @@ def test_capsule_omitted_checks_are_filled():
     assert card.aux_geom.ruler.pitches == 3
     assert card.aux_geom.ruler.side == "south"
     json.dumps(card.to_dict())
+
+
+def test_draw_capsule_uses_light_checks():
+    card = card_from_capsule("画个方块")
+    assert card.checks == list(DRAW_CHECKS)
+    assert "origin_matches" not in card.checks
+    assert "pitch_matches" not in card.checks
+    assert "aux_box_count" not in card.checks
+    assert "box_written" in card.checks
 
 
 def test_resolve_origin_west_gap_uses_card_nb():
@@ -424,6 +434,11 @@ def test_inspect_capsule_tools_and_need_model_are_named_capsules():
     rep = card_from_capsule("复刻选中")
     assert rep.origin_policy == "west_gap"
     assert rep.intent == "replicate"
+    north = card_from_capsule("按现有阵列再往北放一排")
+    assert north.origin_policy == "north_gap"
+    assert north.intent == "place"
+    assert north.array.nb == 4
+    assert north.aux_geom is not None
 
 
 def test_pick_selected_child_skips_shapes_and_uses_target_cell():
@@ -538,3 +553,16 @@ def test_resolve_origin_north_gap_keeps_x_and_uses_card_nb():
     assert abs(x - LIVE_ORIGIN[0]) <= 0.02
     want_y = -304.93 + 100.0 + 30.0 - LOCAL[1]
     assert abs(y - want_y) <= 0.02
+
+
+def test_fill_north_gap_uses_instance_bbox_top_when_info_has_no_top():
+    card = JobCard.from_dict(dict(CAPSULE_MAP["按现有阵列再往北放一排"]))
+    inst = _pitch_instance()
+    fill_from_klink_raw(card, {"cell": "00_new", "dbu": 0.001}, [inst], None)
+    top = inst["bbox_um"][3]
+    want_y = top + 100.0 + 30.0 - LOCAL[1]
+    assert abs(card.origin_um[1] - want_y) <= 0.02
+    assert abs(card.origin_um[0] - LIVE_ORIGIN[0]) <= 0.02
+    assert card.origin_policy == "north_gap"
+    assert card.child == CHILD
+    assert card.array.nb == 4

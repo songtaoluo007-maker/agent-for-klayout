@@ -353,6 +353,60 @@ def test_v2_capsule_west_row_zero_model_rounds(monkeypatch, tmp_path):
         assert "insert_instance" not in names
 
 
+def test_v2_capsule_north_row_zero_model_rounds(monkeypatch, tmp_path):
+    sys.path.insert(0, str(PY_DIR))
+    monkeypatch.setenv("AGENT_CHANNEL_HOME", str(tmp_path))
+    monkeypatch.setenv("AGENT_CHANNEL_LAYOUT", str(tmp_path / "x.gds"))
+    monkeypatch.setenv("AGENT_CHANNEL_LOOP", "v2")
+    monkeypatch.delenv("AGENT_CHANNEL_DEEPSEEK_FAKE", raising=False)
+    from job_card import child_local_bbox_um
+    import deepseek_acp as ds
+
+    snap = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    live = snap["instances"][0]
+    local = child_local_bbox_um(live, snap["dbu"])
+    klink_calls = []
+    completes = []
+    spoken = []
+
+    def fake_complete(messages, effort="none", tools=None, tool_choice=None):
+        names = [t["function"]["name"] for t in (tools or [])]
+        completes.append(list(names))
+        if names:
+            raise AssertionError("exact north-row capsule must not complete tools %s" % names)
+        return {"content": "看过摘要", "reasoning": "", "tool_calls": [], "finish_reason": "stop", "usage": {}}
+
+    monkeypatch.setattr(ds, "complete_chat_deepseek", fake_complete)
+    monkeypatch.setattr(ds, "call_klink", _hot_klink(snap, live, local, tmp_path, klink_calls))
+    agent = ds.DeepSeekAgent()
+    agent._say = lambda t: spoken.append(t)
+    agent._think = lambda t: None
+    agent._update = lambda u: None
+    agent._effort = "none"
+    agent._gate = lambda call_id, spec, kind: "allow-once"
+    agent._agent_loop([{"role": "user", "content": "按现有阵列再往北放一排"}])
+
+    assert agent._tool_rounds == 0
+    assert agent._stage == "done"
+    assert agent._job_card is not None
+    assert agent._job_card.origin_policy == "north_gap"
+    assert agent._job_card.child == live["child"]
+    assert agent._job_card.array.nb == 4
+    inserts = [p for m, p in klink_calls if m == "instance.insert"]
+    assert len(inserts) == 1
+    assert abs(float(inserts[0]["position_um"][0]) - float(live["origin_um"][0])) <= 0.02
+    assert float(inserts[0]["position_um"][1]) > float(live["origin_um"][1])
+    assert inserts[0]["array"]["nb"] == 4
+    batches = [p for m, p in klink_calls if m == "shape.insert_boxes"]
+    assert len(batches) == 1
+    assert not any(m == "shape.insert_box" for m, _p in klink_calls)
+    assert agent._write_txn_count == 2
+    blob = "\n".join(spoken)
+    assert "自检通过" in blob
+    assert "undo_txn_count=2" in blob
+    assert completes == []
+
+
 def test_v2_capsule_west_row_tail_still_asks_model(monkeypatch, tmp_path):
     sys.path.insert(0, str(PY_DIR))
     monkeypatch.setenv("AGENT_CHANNEL_HOME", str(tmp_path))
@@ -458,7 +512,7 @@ def test_v2_inspect_capsule_zero_model_rounds(monkeypatch, tmp_path):
     agent._update = lambda u: None
     agent._effort = "none"
     agent._gate = lambda call_id, spec, kind: "allow-once"
-    agent._agent_loop([{"role": "user", "content": "查询版图"}])
+    reply = agent._agent_loop([{"role": "user", "content": "查询版图"}])
 
     assert agent._tool_rounds == 0
     assert agent._stage == "done"
@@ -467,6 +521,8 @@ def test_v2_inspect_capsule_zero_model_rounds(monkeypatch, tmp_path):
     assert not any(m.startswith("instance.insert") or m.startswith("shape.insert") for m, _p in klink_calls)
     assert getattr(agent, "_job_card", None) is not None
     assert agent._job_card.intent == "inspect"
+    blob = "\n".join(spoken) + "\n" + (reply or "")
+    assert "已收下作业卡" not in blob
 
 
 def test_v2_draw_capsule_zero_model_rounds(monkeypatch, tmp_path):
@@ -531,8 +587,15 @@ def test_v2_draw_capsule_zero_model_rounds(monkeypatch, tmp_path):
     assert boxes[0]["layer"] == 2
     assert boxes[0]["datatype"] == 0
     assert not any(m == "shape.insert_boxes" for m, _p in klink_calls)
-    blob = "\n".join(spoken)
+    blob = "\n".join(spoken) + "\n" + (reply or "")
     assert "自检通过" in blob
+    assert "origin_matches" not in blob
+    assert "pitch_matches" not in blob
+    assert "aux_box_count" not in blob
+    assert "aux_layer" not in blob
+    assert "aux_boxes_match" not in blob
+    assert "跳过" not in blob
+    assert "box_written" in blob
     assert agent._write_ok is True
     assert completes == []
     assert not any(m == "instance.query" for m, _p in klink_calls)

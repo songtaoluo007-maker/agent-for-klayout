@@ -11,6 +11,7 @@ sys.path.insert(0, str(ROOT / "plugin" / "python"))
 
 from job_card import (  # noqa: E402
     DEFAULT_CHECKS,
+    DRAW_CHECKS,
     JobCard,
     expand_aux_geom,
 )
@@ -162,6 +163,56 @@ def test_empty_writes_do_not_fail_expanded_aux():
         assert by_id[cid]["ok"] is True
     assert report.ok is True
     assert format_report(report).startswith("自检通过")
+
+
+def test_evaluate_runs_only_listed_checks():
+    snap = _load_snap()
+    card = _card()
+    card.checks = ["no_save", "cell_count"]
+    report = evaluate(card, snap)
+    assert [item["id"] for item in report.checks] == ["no_save", "cell_count"]
+    assert report.ok is True
+
+
+def test_draw_light_checks_omit_origin_pitch_aux():
+    card = JobCard.from_dict({"intent": "draw", "purpose": "画个方块", "aux_geom": None})
+    assert card.checks == list(DRAW_CHECKS)
+    snap = LayoutSnapshot.from_dict(
+        {
+            "this_turn_writes": [
+                {"kind": "draw_box", "bbox_um": [45.0, 15.0, 55.0, 25.0], "layer": [2, 0]}
+            ],
+            "n_cells": 1,
+            "n_cells_before": 1,
+            "layers": ["2/0"],
+            "layers_before": ["2/0"],
+            "saved": False,
+            "undo_txn_count": 1,
+        }
+    )
+    report = evaluate(card, snap)
+    assert report.ok is True
+    ids = [item["id"] for item in report.checks]
+    assert ids == list(DRAW_CHECKS)
+    assert "origin_matches" not in ids
+    assert "pitch_matches" not in ids
+    assert "aux_box_count" not in ids
+    blob = format_report(report)
+    assert blob.startswith("自检通过")
+    assert "origin_matches" not in blob
+    assert "pitch_matches" not in blob
+    assert "跳过" not in blob
+    assert "box_written 通过" in blob
+
+
+def test_box_written_fails_without_box():
+    card = JobCard.from_dict({"intent": "draw", "purpose": "画个方块", "aux_geom": None})
+    report = evaluate(card, LayoutSnapshot())
+    item = _by_id(report)["box_written"]
+    assert item["skipped"] is False
+    assert item["ok"] is False
+    assert report.ok is False
+    assert report.undo_recommended is True
 
 
 def test_layout_check_modules_do_not_import_pya():

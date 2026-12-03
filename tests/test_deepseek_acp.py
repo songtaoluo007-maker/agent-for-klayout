@@ -822,9 +822,12 @@ def test_v2_draw_without_origin_does_not_abort_prefetch(monkeypatch, tmp_path):
     assert "现场没有可注入的原点" not in blob
     assert agent._card_ready is True
     assert getattr(agent._job_card, "intent", "") == "draw"
-    assert agent._stage == "done"
-    assert "自检通过" in blob
+    assert "origin_matches" not in blob
+    assert "pitch_matches" not in blob
     assert agent._write_ok is False
+    assert "自检未通过" in blob
+    assert "box_written" in blob
+    assert agent._stage == "aborted"
 
 
 def test_v2_check_fail_undos_by_txn_count(monkeypatch, tmp_path):

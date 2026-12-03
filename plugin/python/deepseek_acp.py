@@ -1687,18 +1687,21 @@ class DeepSeekAgent(StubAgent):
                 return True
             spec["child"] = child
         self._capsule_exact = True
+        tool = INSPECT_CAPSULE_TOOLS.get(name)
+        if tool:
+            spoken = self._accept_job_card(spec)
+            if spoken:
+                spoken_bits.append(spoken)
+            result = self._flush_named_tool(tool)
+            if result:
+                spoken_bits.append(result)
+            self._stage = "done"
+            return True
         spoken, _shot = self._run_model_tool(self._synthetic_call("submit_job_card", spec, "capsule_card"))
         if spoken:
             spoken_bits.append(spoken)
         if getattr(self, "_stage", "") == "aborted" or "未通过" in (spoken or "") or "已中止" in (spoken or ""):
             self._stage = "aborted"
-            return True
-        tool = INSPECT_CAPSULE_TOOLS.get(name)
-        if tool:
-            result = self._flush_named_tool(tool)
-            if result:
-                spoken_bits.append(result)
-            self._stage = "done"
             return True
         if name == "画个方块":
             result = self._flush_plan_box()
@@ -1743,6 +1746,8 @@ class DeepSeekAgent(StubAgent):
                 self._stage = "aborted"
                 return note
             self._card_ready = True
+        elif card.intent in ("inspect", "chat"):
+            note = ""
         else:
             note = "已收下作业卡 intent=%s purpose=%s。" % (card.intent, card.purpose)
         try:
