@@ -136,27 +136,6 @@ KLAYOUT_TOOLS = [
     {
         "type": "function",
         "function": {
-            "name": "insert_box",
-            "description": "在当前单元写入矩形，µm。按图复刻时对每个主要块调用一次，可连调多次。",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "layer": {"type": "integer"},
-                    "datatype": {"type": "integer"},
-                    "bbox_um": {
-                        "type": "array",
-                        "items": {"type": "number"},
-                        "minItems": 4,
-                        "maxItems": 4,
-                    },
-                },
-                "required": ["bbox_um"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
             "name": "insert_boxes",
             "description": (
                 "一次写入多个矩形到当前单元，µm。一批一个撤销事务。"
@@ -184,6 +163,27 @@ KLAYOUT_TOOLS = [
     {
         "type": "function",
         "function": {
+            "name": "insert_box",
+            "description": "在当前单元写入单个矩形，µm。多个框请用 insert_boxes。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "layer": {"type": "integer"},
+                    "datatype": {"type": "integer"},
+                    "bbox_um": {
+                        "type": "array",
+                        "items": {"type": "number"},
+                        "minItems": 4,
+                        "maxItems": 4,
+                    },
+                },
+                "required": ["bbox_um"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "insert_polygon",
             "description": "写入多边形，points_um 为 µm 顶点，至少 3 个点。",
             "parameters": {
@@ -204,7 +204,7 @@ KLAYOUT_TOOLS = [
         "type": "function",
         "function": {
             "name": "undo",
-            "description": "撤销写入。用户说这次/所有/继续时把 times 设为刚画的块数或 20，直到没有可撤销。",
+            "description": "撤销写入。times 是撤销事务步数（insert_boxes 一批=1，insert_box=1），不是矩形个数。用户说这次/刚才/这批时不要把 times 设成框数。",
             "parameters": {
                 "type": "object",
                 "properties": {"times": {"type": "integer"}},
@@ -501,14 +501,6 @@ def _parse_boxes_um(raw) -> Optional[list]:
             return None
         out.append(box)
     return out
-
-
-def _card_get(card, key, default=None):
-    if card is None:
-        return default
-    if isinstance(card, dict):
-        return card.get(key, default)
-    return getattr(card, key, default)
 
 
 def _usage_from_api(raw) -> dict:
@@ -907,6 +899,7 @@ class DeepSeekAgent(StubAgent):
         self._thinking = self._effort != "none"
         self._write_ok = False
         self._write_count = 0
+        self._write_txn_count = 0
         self._turn_usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
 
     def _bind_layout(self, params: dict) -> None:
@@ -1066,6 +1059,7 @@ class DeepSeekAgent(StubAgent):
         self._last_thought = ""
         self._write_ok = False
         self._write_count = 0
+        self._write_txn_count = 0
         self._turn_usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
         _log(
             "thinking=%s effort=%s param=%s effort_param=%s tools=on"
@@ -1090,8 +1084,8 @@ class DeepSeekAgent(StubAgent):
                     messages = with_deepseek_image(messages, url)
                     break
             reply = self._agent_loop(messages)
-            if int(getattr(self, "_write_count", 0) or 0) > 0:
-                self._last_draw_writes = int(self._write_count)
+            if int(getattr(self, "_write_txn_count", 0) or 0) > 0:
+                self._last_draw_writes = int(self._write_txn_count)
         except Exception as exc:
             _log(str(exc))
             self._say(str(exc))
@@ -1204,41 +1198,22 @@ class DeepSeekAgent(StubAgent):
             dbu = 0.001
         return cell, dbu, info
 
-    def _draw_geom_ctx(self):
-        card = getattr(self, "_job_card", None)
-        child_bbox = getattr(self, "_child_local_bbox_um", None)
-        origin = getattr(self, "_place_origin_um", None)
-        array = getattr(self, "_place_array", None)
-        margin = getattr(self, "_aux_margin_um", None)
-        if child_bbox is None:
-            child_bbox = _card_get(card, "child_local_bbox_um")
-        if origin is None:
-            origin = _card_get(card, "origin_um")
-        if array is None:
-            array = _card_get(card, "array")
-        if margin is None:
-            aux = _card_get(card, "aux_geom")
-            margin = _card_get(aux, "margin_um") if aux is not None else None
-        return child_bbox, origin, array, margin
+    def _note_write(self, n_geom: int) -> None:
+        self._write_count += int(n_geom)
+        self._write_txn_count += 1
 
-    def _boxes_um_for_draw(self, args: dict) -> Optional[list]:
+    def _boxes_um_for_draw(self, args: dict):
         card = getattr(self, "_job_card", None)
-        aux = _card_get(card, "aux_geom")
-        injected = _card_get(aux, "boxes_um") if aux is not None else None
-        parsed = _parse_boxes_um(injected)
-        if parsed:
-            return parsed
-        return _parse_boxes_um(args.get("boxes_um"))
-
-    def _reject_fake_pads(self, boxes: list) -> str:
-        child_bbox, origin, array, margin = self._draw_geom_ctx()
-        return fake_pad_reason(
-            boxes,
-            child_local_bbox=child_bbox,
-            origin_um=origin,
-            array=array,
-            margin_um=margin,
-        )
+        aux = card.get("aux_geom") if isinstance(card, dict) else None
+        if isinstance(aux, dict) and "boxes_um" in aux:
+            parsed = _parse_boxes_um(aux.get("boxes_um"))
+            if not parsed:
+                return None, "JobCard aux_geom.boxes_um 无效或为空，已忽略模型坐标。"
+            return parsed, ""
+        parsed = _parse_boxes_um(args.get("boxes_um"))
+        if not parsed:
+            return None, "insert_boxes 需要 boxes_um，每项 [left,bottom,right,top]。"
+        return parsed, ""
 
     def _run_model_tool(self, call: dict):
         fn = call.get("function") if isinstance(call.get("function"), dict) else {}
@@ -1404,7 +1379,17 @@ class DeepSeekAgent(StubAgent):
             box = _as_box4(args.get("bbox_um"))
             if box is None:
                 return "insert_box 需要 bbox_um=[left,bottom,right,top]。", ""
-            refused = self._reject_fake_pads([box])
+            card = getattr(self, "_job_card", None)
+            if not isinstance(card, dict):
+                card = {}
+            aux = card.get("aux_geom") if isinstance(card.get("aux_geom"), dict) else {}
+            refused = fake_pad_reason(
+                [box],
+                child_local_bbox=card.get("child_local_bbox_um"),
+                origin_um=card.get("origin_um"),
+                array=card.get("array"),
+                margin_um=aux.get("margin_um"),
+            )
             if refused:
                 return refused, ""
             layer = int(args.get("layer") if args.get("layer") is not None else 2)
@@ -1417,7 +1402,7 @@ class DeepSeekAgent(StubAgent):
                 "bbox_um": box,
             }
             result = call_klink("shape.insert_box", params)
-            self._write_count += 1
+            self._note_write(1)
             try:
                 call_klink(
                     "view.highlight",
@@ -1428,20 +1413,28 @@ class DeepSeekAgent(StubAgent):
             plan = {"layer": layer, "datatype": datatype, "params": params}
             return summarize_draw("draw_box", plan, result), ""
         if name == "insert_boxes":
-            boxes = self._boxes_um_for_draw(args)
+            boxes, err = self._boxes_um_for_draw(args)
             if not boxes:
-                return "insert_boxes 需要 boxes_um，每项 [left,bottom,right,top]。", ""
+                return err or "insert_boxes 需要 boxes_um，每项 [left,bottom,right,top]。", ""
             n = len(boxes)
             if self._write_count + n > MAX_WRITES:
                 return "本轮写入已达上限。", ""
-            refused = self._reject_fake_pads(boxes)
+            card = getattr(self, "_job_card", None)
+            if not isinstance(card, dict):
+                card = {}
+            aux = card.get("aux_geom") if isinstance(card.get("aux_geom"), dict) else {}
+            refused = fake_pad_reason(
+                boxes,
+                child_local_bbox=card.get("child_local_bbox_um"),
+                origin_um=card.get("origin_um"),
+                array=card.get("array"),
+                margin_um=aux.get("margin_um"),
+            )
             if refused:
                 return refused, ""
             layer = int(args.get("layer") if args.get("layer") is not None else 2)
             datatype = int(args.get("datatype") if args.get("datatype") is not None else 0)
-            card = getattr(self, "_job_card", None)
-            aux = _card_get(card, "aux_geom")
-            aux_layer = _card_get(aux, "layer") if aux is not None else None
+            aux_layer = aux.get("layer")
             if isinstance(aux_layer, (list, tuple)) and len(aux_layer) >= 2:
                 try:
                     layer = int(aux_layer[0])
@@ -1456,7 +1449,7 @@ class DeepSeekAgent(StubAgent):
                 "boxes_um": boxes,
             }
             result = call_klink("shape.insert_boxes", params)
-            self._write_count += n
+            self._note_write(n)
             try:
                 call_klink(
                     "view.highlight",
@@ -1488,7 +1481,7 @@ class DeepSeekAgent(StubAgent):
                 "points_um": points,
             }
             result = call_klink("shape.insert_polygon", params)
-            self._write_count += 1
+            self._note_write(1)
             plan = {"layer": layer, "datatype": datatype, "params": params}
             return summarize_draw("draw_polygon", plan, result), ""
         if name == "undo":
@@ -1615,7 +1608,7 @@ class DeepSeekAgent(StubAgent):
             if isinstance(args.get("array"), dict):
                 params["array"] = args.get("array")
             result = call_klink("instance.insert", params) or {}
-            self._write_count += 1
+            self._note_write(1)
             box = result.get("bbox_dbu")
             return (
                 "已放置单元 %s 到 %s，pos_um=%s，bbox_dbu=%s。可撤销。"
@@ -1650,7 +1643,7 @@ class DeepSeekAgent(StubAgent):
             if "layers" not in params and "bbox_um" not in params:
                 return "transform_shapes 需要 layers 或 bbox_um，避免改到整张单元。", ""
             result = call_klink("shape.transform", params) or {}
-            self._write_count += 1
+            self._note_write(1)
             return (
                 "已变换 %s 个图形，bbox_um=%s。可撤销。"
                 % (result.get("transformed"), result.get("bbox_um"))
@@ -1684,7 +1677,7 @@ class DeepSeekAgent(StubAgent):
             if "child" not in params and "bbox_um" not in params:
                 return "transform_instances 需要 child 或 bbox_um。", ""
             result = call_klink("instance.transform", params) or {}
-            self._write_count += 1
+            self._note_write(1)
             return (
                 "已变换 %s 个子实例，bbox_um=%s。可撤销。"
                 % (result.get("transformed"), result.get("bbox_um"))

@@ -196,12 +196,11 @@ def _agent_env(home: Path, layout: str, **extra):
 
 
 def test_insert_boxes_registered_insert_many_banned():
-    from aci import is_banned, tools_for
+    from aci import DRAW_TOOLS, is_banned, tools_for
     from deepseek_acp import KLAYOUT_TOOLS, TOOL_KIND
 
     names = [t["function"]["name"] for t in KLAYOUT_TOOLS]
-    assert "insert_boxes" in names
-    assert "insert_box" in names
+    assert names.index("insert_boxes") < names.index("insert_box")
     assert "insert_many" not in names
     assert "insert_text" not in names
     assert "cell.create" not in names
@@ -210,17 +209,17 @@ def test_insert_boxes_registered_insert_many_banned():
     assert TOOL_KIND["insert_boxes"] == "draw_box"
     assert is_banned("insert_many")
     assert is_banned("shape.insert_many")
+    assert is_banned("cell.create")
+    assert is_banned("exec.python")
     assert not is_banned("insert_boxes")
-    draw = tools_for("draw", catalog=KLAYOUT_TOOLS)
-    draw_names = [t["function"]["name"] for t in draw]
-    assert draw_names[0] == "insert_boxes"
-    assert "insert_box" in draw_names
-    assert "insert_many" not in draw_names
-    assert all("insert_many" not in json.dumps(t) for t in draw)
+    draw = tools_for("draw")
+    assert draw[0] == "insert_boxes"
+    assert draw == list(DRAW_TOOLS)
+    assert "insert_many" not in draw
 
 
 def test_fake_pad_heuristic_rejects_similar_area_in_slot():
-    from aci import fake_pad_reason, looks_like_fake_pad, placement_region_um
+    from aci import fake_pad_reason
 
     local = _CHILD_LOCAL
     box = [
@@ -229,8 +228,6 @@ def test_fake_pad_heuristic_rejects_similar_area_in_slot():
         _ORIGIN[0] + local[2],
         _ORIGIN[1] + local[3],
     ]
-    region = placement_region_um(_ORIGIN, local, _ARRAY, margin_um=30)
-    assert looks_like_fake_pad(box, local, region)
     msg = fake_pad_reason(
         [box],
         child_local_bbox=local,
@@ -243,7 +240,7 @@ def test_fake_pad_heuristic_rejects_similar_area_in_slot():
 
 
 def test_fake_pad_skips_unknown_child_and_allows_frame():
-    from aci import fake_pad_reason, union_array_bbox_um
+    from aci import fake_pad_reason
 
     pad_like = [
         _ORIGIN[0] + _CHILD_LOCAL[0],
@@ -252,10 +249,9 @@ def test_fake_pad_skips_unknown_child_and_allows_frame():
         _ORIGIN[1] + _CHILD_LOCAL[3],
     ]
     assert fake_pad_reason([pad_like], child_local_bbox=None, origin_um=_ORIGIN) == ""
-    dut = union_array_bbox_um(_ORIGIN, _CHILD_LOCAL, _ARRAY)
-    assert dut is not None
-    # 8 µm south stroke of the coupon frame: small area ratio, must pass.
+    # DUT of 4×190 µm pitch + 8 µm south stroke: small area ratio, must pass.
     margin, stroke = 30.0, 8.0
+    dut = [-4503.65, -673.33, -3732.65, -304.93]
     frame_bottom = [dut[0] - margin, dut[1] - margin, dut[2] + margin, dut[1] - margin + stroke]
     assert (
         fake_pad_reason(
@@ -330,7 +326,10 @@ def test_insert_boxes_fills_cell_counts_geometry_one_rpc(tmp_path, monkeypatch):
     assert params["boxes_um"] == boxes
     assert "items" not in params
     assert agent._write_count == 3
+    assert agent._write_txn_count == 1
     assert agent._write_count <= MAX_WRITES
+    agent._last_draw_writes = agent._write_txn_count
+    assert resolve_undo_times("撤销这次画图", last_draw=agent._last_draw_writes) == 1
 
 
 def test_insert_boxes_max_writes_counts_boxes_not_rpc(tmp_path, monkeypatch):
@@ -380,6 +379,7 @@ def test_insert_box_still_works_and_counts_one(tmp_path, monkeypatch):
     assert writes[0][1]["cell"] == "00_new"
     assert writes[0][1]["bbox_um"] == [1.0, 2.0, 3.0, 4.0]
     assert agent._write_count == 1
+    assert agent._write_txn_count == 1
 
 
 def test_insert_boxes_injects_card_boxes_ignores_model(tmp_path, monkeypatch):
@@ -405,6 +405,27 @@ def test_insert_boxes_injects_card_boxes_ignores_model(tmp_path, monkeypatch):
     assert write[1]["layer"] == 2
     assert write[1]["cell"] == "00_new"
     assert agent._write_count == 2
+    assert agent._write_txn_count == 1
+
+
+def test_insert_boxes_card_empty_boxes_does_not_use_model(tmp_path, monkeypatch):
+    from deepseek_acp import DeepSeekAgent
+
+    monkeypatch.setenv("AGENT_CHANNEL_HOME", str(tmp_path))
+    monkeypatch.setenv("AGENT_CHANNEL_LAYOUT", str(tmp_path / "00_new.gds"))
+    calls = []
+    agent = DeepSeekAgent()
+    agent._job_card = {"aux_geom": {"boxes_um": [], "layer": [2, 0]}}
+    with patch("deepseek_acp.call_klink", _fake_klink_factory(calls)):
+        spoken, _ = agent._exec_model_tool(
+            "insert_boxes",
+            {"boxes_um": [[0, 0, 1, 1]]},
+            "draw_box",
+        )
+    assert "忽略模型坐标" in spoken
+    assert agent._write_count == 0
+    assert agent._write_txn_count == 0
+    assert not any(c[0] == "shape.insert_boxes" for c in calls)
 
 
 def test_insert_boxes_rejects_fake_pad_batch(tmp_path, monkeypatch):
@@ -414,10 +435,12 @@ def test_insert_boxes_rejects_fake_pad_batch(tmp_path, monkeypatch):
     monkeypatch.setenv("AGENT_CHANNEL_LAYOUT", str(tmp_path / "00_new.gds"))
     calls = []
     agent = DeepSeekAgent()
-    agent._child_local_bbox_um = _CHILD_LOCAL
-    agent._place_origin_um = _ORIGIN
-    agent._place_array = _ARRAY
-    agent._aux_margin_um = 30.0
+    agent._job_card = {
+        "child_local_bbox_um": _CHILD_LOCAL,
+        "origin_um": _ORIGIN,
+        "array": _ARRAY,
+        "aux_geom": {"margin_um": 30.0},
+    }
     fake = [
         _ORIGIN[0] + _CHILD_LOCAL[0],
         _ORIGIN[1] + _CHILD_LOCAL[1],
@@ -432,6 +455,7 @@ def test_insert_boxes_rejects_fake_pad_batch(tmp_path, monkeypatch):
         )
     assert "insert_instance" in spoken
     assert agent._write_count == 0
+    assert agent._write_txn_count == 0
     assert not any(c[0].startswith("shape.insert_") for c in calls)
 
 
