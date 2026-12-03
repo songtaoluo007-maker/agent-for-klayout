@@ -105,11 +105,23 @@ _ANSWER_SLANT = (
     "斜向（非正交）阵列送光罩前要先 Edit → Selection → Resolve Arrays。"
     "很多掩模机不吃斜 AREF。本助手不能点这个菜单，也不能 flatten。"
 )
+_ANSWER_OASIS = (
+    "OASIS 通常更小，还保留层名。"
+    "有的机台（例如 Heidelberg MLA）仍只要 GDS：编辑用 OAS，导出前再转。"
+    "本助手不负责格式转换。"
+)
+_ANSWER_LEVELS = (
+    "层次 Levels 调浅了，阵列看起来会「没了」，其实实例还在。"
+    "把 Hierarchy Levels 往深处拉，或 Display → Hierarchy。"
+    "这和 Edit in place 不是一回事。本助手不能替你点这个菜单。"
+)
 
 _HOWTO = (
+    (re.compile(r"层次.{0,16}(没了|看不见|消失)|阵列.{0,8}(没了|看不见)|hierarchy\s*levels?", re.I), _ANSWER_LEVELS),
+    (re.compile(r"oasis|\.oas\b|gds\s*(和|vs|还是)\s*oas|oas\s*(和|vs|还是)\s*gds", re.I), _ANSWER_OASIS),
     (re.compile(r"edit\s*in\s*place|就地编辑|改一个.{0,6}全变|点进去.{0,6}全变|所有实例一起", re.I), _ANSWER_EDIT),
     (re.compile(r"改实例|实例属性|select\s*top\s*level|层次.*(阵列|实例)", re.I), _ANSWER_EDIT),
-    (re.compile(r"阵列.{0,8}(层|图层)|把.{0,6}层.{0,8}阵列|(层|图层).{0,8}阵列", re.I), _ANSWER_ARRAY),
+    (re.compile(r"阵列.{0,8}(?:层(?!次)|图层)|把.{0,6}(?:层(?!次)|图层).{0,8}阵列|(?:层(?!次)|图层).{0,8}阵列", re.I), _ANSWER_ARRAY),
     (re.compile(r"怎么.{0,6}(阵列|instance\s*array)|如何.{0,6}阵列|array\s*instance", re.I), _ANSWER_ARRAY),
     (re.compile(r"文字.{0,8}(掩模|上板|上图|打印)|文本工具|insert_text|印字", re.I), _ANSWER_TEXT),
     (re.compile(r"画圆|圆形|pcell|basic\.circle|没有圆", re.I), _ANSWER_CIRCLE),
@@ -133,7 +145,7 @@ _REFUSE = (
     (re.compile(r"新建(一个)?(cell|单元)|创建单元|cell\.create", re.I), "本助手不开放 cell.create。请用已有单元 insert_instance。"),
     (re.compile(r"改(数据库单位|dbu)|把 dbu", re.I), _ANSWER_DBU),
     (re.compile(r"flatten|打平层次|打平版图", re.I), "本助手不开放 flatten。层次要留着；重复结构用 instance，不要打平再复制多边形。"),
-    (re.compile(r"(把|将)?.{0,8}(层|图层|[0-9]+/[0-9]+).{0,8}(做)?阵列", re.I), _ANSWER_ARRAY),
+    (re.compile(r"(把|将)?.{0,8}(?:图层|[0-9]+/[0-9]+|层(?!次)).{0,8}(做)?阵列", re.I), _ANSWER_ARRAY),
 )
 
 _QUESTION = re.compile(r"怎么|如何|为什么|为何|什么意思|是不是|吗\b|？|\?")

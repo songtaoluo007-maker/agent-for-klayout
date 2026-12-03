@@ -101,6 +101,21 @@ def test_dispatch_howto_axis_dxf_shift_slant():
     assert dispatch("按已有单元放置到现场原点") is None
 
 
+def test_dispatch_howto_oasis_and_levels():
+    oasis = dispatch("OASIS 和 GDS 有什么区别")
+    assert isinstance(oasis, CraftHit)
+    assert oasis.kind == "howto"
+    assert "层名" in oasis.spoken
+    levels = dispatch("层次调浅了阵列看起来没了")
+    assert isinstance(levels, CraftHit)
+    assert "Hierarchy Levels" in levels.spoken
+    assert "Edit in place" in levels.spoken
+    edit = dispatch("为什么改一个全变了")
+    assert edit is not None
+    assert "Select top level objects" in edit.spoken
+    assert dispatch("你能告诉我当前画布里的是什么东西吗") is None
+
+
 def test_dispatch_aref_and_text():
     aref = dispatch("怎么只改阵列里的一颗")
     assert aref is not None
