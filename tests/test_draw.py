@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import json
+import os
+import subprocess
 import sys
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "plugin" / "python"))
@@ -172,3 +176,343 @@ def test_summarize_cells_and_instances():
     )
     assert "2/0" in shapes
     assert "points_dbu" not in shapes
+
+
+# TEG pad local bbox (width happens to be 201 µm). Heuristic must use area
+# ratio vs this child, not a hardcoded 201.
+_CHILD_LOCAL = [-3.65, 20.55, 197.35, 388.95]
+_ORIGIN = [-4500.0, -693.88]
+_ARRAY = {"na": 1, "nb": 4, "a_um": [0.0, 0.0], "b_um": [190.0, 0.0]}
+
+
+def _agent_env(home: Path, layout: str, **extra):
+    env = os.environ.copy()
+    env.update(extra)
+    env["PYTHONUNBUFFERED"] = "1"
+    env["AGENT_CHANNEL_HOME"] = str(home)
+    env["AGENT_CHANNEL_LAYOUT"] = layout
+    env.setdefault("AGENT_CHANNEL_DEEPSEEK_FAKE", "这是 DeepSeek 测试回复。")
+    return env
+
+
+def test_insert_boxes_registered_insert_many_banned():
+    from aci import is_banned, tools_for
+    from deepseek_acp import KLAYOUT_TOOLS, TOOL_KIND
+
+    names = [t["function"]["name"] for t in KLAYOUT_TOOLS]
+    assert "insert_boxes" in names
+    assert "insert_box" in names
+    assert "insert_many" not in names
+    assert "insert_text" not in names
+    assert "cell.create" not in names
+    assert "exec.python" not in names
+    assert "insert_many" not in TOOL_KIND
+    assert TOOL_KIND["insert_boxes"] == "draw_box"
+    assert is_banned("insert_many")
+    assert is_banned("shape.insert_many")
+    assert not is_banned("insert_boxes")
+    draw = tools_for("draw", catalog=KLAYOUT_TOOLS)
+    draw_names = [t["function"]["name"] for t in draw]
+    assert draw_names[0] == "insert_boxes"
+    assert "insert_box" in draw_names
+    assert "insert_many" not in draw_names
+    assert all("insert_many" not in json.dumps(t) for t in draw)
+
+
+def test_fake_pad_heuristic_rejects_similar_area_in_slot():
+    from aci import fake_pad_reason, looks_like_fake_pad, placement_region_um
+
+    local = _CHILD_LOCAL
+    box = [
+        _ORIGIN[0] + local[0],
+        _ORIGIN[1] + local[1],
+        _ORIGIN[0] + local[2],
+        _ORIGIN[1] + local[3],
+    ]
+    region = placement_region_um(_ORIGIN, local, _ARRAY, margin_um=30)
+    assert looks_like_fake_pad(box, local, region)
+    msg = fake_pad_reason(
+        [box],
+        child_local_bbox=local,
+        origin_um=_ORIGIN,
+        array=_ARRAY,
+        margin_um=30,
+    )
+    assert msg
+    assert "insert_instance" in msg
+
+
+def test_fake_pad_skips_unknown_child_and_allows_frame():
+    from aci import fake_pad_reason, union_array_bbox_um
+
+    pad_like = [
+        _ORIGIN[0] + _CHILD_LOCAL[0],
+        _ORIGIN[1] + _CHILD_LOCAL[1],
+        _ORIGIN[0] + _CHILD_LOCAL[2],
+        _ORIGIN[1] + _CHILD_LOCAL[3],
+    ]
+    assert fake_pad_reason([pad_like], child_local_bbox=None, origin_um=_ORIGIN) == ""
+    dut = union_array_bbox_um(_ORIGIN, _CHILD_LOCAL, _ARRAY)
+    assert dut is not None
+    # 8 µm south stroke of the coupon frame: small area ratio, must pass.
+    margin, stroke = 30.0, 8.0
+    frame_bottom = [dut[0] - margin, dut[1] - margin, dut[2] + margin, dut[1] - margin + stroke]
+    assert (
+        fake_pad_reason(
+            [frame_bottom],
+            child_local_bbox=_CHILD_LOCAL,
+            origin_um=_ORIGIN,
+            array=_ARRAY,
+            margin_um=margin,
+        )
+        == ""
+    )
+    far = [0.0, 0.0, _CHILD_LOCAL[2] - _CHILD_LOCAL[0], _CHILD_LOCAL[3] - _CHILD_LOCAL[1]]
+    assert (
+        fake_pad_reason(
+            [far],
+            child_local_bbox=_CHILD_LOCAL,
+            origin_um=_ORIGIN,
+            array=_ARRAY,
+            margin_um=30,
+        )
+        == ""
+    )
+
+
+def test_fake_pad_does_not_hardcode_201():
+    aci_src = (ROOT / "plugin" / "python" / "aci.py").read_text(encoding="utf-8")
+    ds_src = (ROOT / "plugin" / "python" / "deepseek_acp.py").read_text(encoding="utf-8")
+    assert "201" not in aci_src
+    assert "201" not in ds_src.split("insert_boxes")[-1][:2000]
+
+
+def _fake_klink_factory(calls):
+    def fake_klink(method, params=None, timeout=20.0):
+        payload = dict(params or {})
+        calls.append((method, payload))
+        if method == "layout.info":
+            return {"cell": "00_new", "dbu": 0.001, "has_view": True}
+        if method == "shape.insert_boxes":
+            boxes = payload.get("boxes_um") or []
+            return {"cell": payload.get("cell") or "00_new", "inserted": len(boxes), "kind": "boxes"}
+        if method == "shape.insert_box":
+            return {"cell": payload.get("cell") or "00_new", "kind": "box"}
+        if method == "view.highlight":
+            return {}
+        raise AssertionError("unexpected klink %s" % method)
+
+    return fake_klink
+
+
+def test_insert_boxes_fills_cell_counts_geometry_one_rpc(tmp_path, monkeypatch):
+    from deepseek_acp import MAX_WRITES, DeepSeekAgent
+
+    monkeypatch.setenv("AGENT_CHANNEL_HOME", str(tmp_path))
+    monkeypatch.setenv("AGENT_CHANNEL_LAYOUT", str(tmp_path / "00_new.gds"))
+    calls = []
+    agent = DeepSeekAgent()
+    boxes = [[0.0, 0.0, 10.0, 8.0], [20.0, 0.0, 30.0, 8.0], [40.0, 0.0, 50.0, 8.0]]
+    with patch("deepseek_acp.call_klink", _fake_klink_factory(calls)):
+        spoken, shot = agent._exec_model_tool(
+            "insert_boxes",
+            {"boxes_um": boxes, "layer": 2, "datatype": 0},
+            "draw_box",
+        )
+    assert shot == ""
+    assert "3 个矩形" in spoken
+    assert "一批一次事务" in spoken
+    writes = [c for c in calls if c[0].startswith("shape.insert_")]
+    assert len(writes) == 1
+    method, params = writes[0]
+    assert method == "shape.insert_boxes"
+    assert params["cell"] == "00_new"
+    assert params["boxes_um"] == boxes
+    assert "items" not in params
+    assert agent._write_count == 3
+    assert agent._write_count <= MAX_WRITES
+
+
+def test_insert_boxes_max_writes_counts_boxes_not_rpc(tmp_path, monkeypatch):
+    from deepseek_acp import MAX_WRITES, DeepSeekAgent
+
+    monkeypatch.setenv("AGENT_CHANNEL_HOME", str(tmp_path))
+    monkeypatch.setenv("AGENT_CHANNEL_LAYOUT", str(tmp_path / "00_new.gds"))
+    calls = []
+    agent = DeepSeekAgent()
+    agent._write_count = MAX_WRITES - 1
+    with patch("deepseek_acp.call_klink", _fake_klink_factory(calls)):
+        spoken, _ = agent._exec_model_tool(
+            "insert_boxes",
+            {"boxes_um": [[0, 0, 1, 1], [2, 2, 3, 3]]},
+            "draw_box",
+        )
+    assert "上限" in spoken
+    assert agent._write_count == MAX_WRITES - 1
+    assert not any(c[0] == "shape.insert_boxes" for c in calls)
+    with patch("deepseek_acp.call_klink", _fake_klink_factory(calls)):
+        spoken, _ = agent._exec_model_tool(
+            "insert_boxes",
+            {"boxes_um": [[0, 0, 1, 1]]},
+            "draw_box",
+        )
+    assert "上限" not in spoken
+    assert agent._write_count == MAX_WRITES
+    assert sum(1 for c in calls if c[0] == "shape.insert_boxes") == 1
+
+
+def test_insert_box_still_works_and_counts_one(tmp_path, monkeypatch):
+    from deepseek_acp import DeepSeekAgent
+
+    monkeypatch.setenv("AGENT_CHANNEL_HOME", str(tmp_path))
+    monkeypatch.setenv("AGENT_CHANNEL_LAYOUT", str(tmp_path / "00_new.gds"))
+    calls = []
+    agent = DeepSeekAgent()
+    with patch("deepseek_acp.call_klink", _fake_klink_factory(calls)):
+        spoken, _ = agent._exec_model_tool(
+            "insert_box",
+            {"bbox_um": [1, 2, 3, 4], "layer": 2},
+            "draw_box",
+        )
+    assert "矩形" in spoken
+    writes = [c for c in calls if c[0] == "shape.insert_box"]
+    assert len(writes) == 1
+    assert writes[0][1]["cell"] == "00_new"
+    assert writes[0][1]["bbox_um"] == [1.0, 2.0, 3.0, 4.0]
+    assert agent._write_count == 1
+
+
+def test_insert_boxes_injects_card_boxes_ignores_model(tmp_path, monkeypatch):
+    from deepseek_acp import DeepSeekAgent
+
+    monkeypatch.setenv("AGENT_CHANNEL_HOME", str(tmp_path))
+    monkeypatch.setenv("AGENT_CHANNEL_LAYOUT", str(tmp_path / "00_new.gds"))
+    calls = []
+    agent = DeepSeekAgent()
+    card_boxes = [[100.0, 0.0, 110.0, 8.0], [120.0, 0.0, 130.0, 8.0]]
+    agent._job_card = {
+        "aux_geom": {"layer": [2, 0], "boxes_um": card_boxes, "margin_um": 30},
+        "origin_um": [0.0, 0.0],
+    }
+    with patch("deepseek_acp.call_klink", _fake_klink_factory(calls)):
+        agent._exec_model_tool(
+            "insert_boxes",
+            {"boxes_um": [[9, 9, 10, 10]], "layer": 99},
+            "draw_box",
+        )
+    write = next(c for c in calls if c[0] == "shape.insert_boxes")
+    assert write[1]["boxes_um"] == card_boxes
+    assert write[1]["layer"] == 2
+    assert write[1]["cell"] == "00_new"
+    assert agent._write_count == 2
+
+
+def test_insert_boxes_rejects_fake_pad_batch(tmp_path, monkeypatch):
+    from deepseek_acp import DeepSeekAgent
+
+    monkeypatch.setenv("AGENT_CHANNEL_HOME", str(tmp_path))
+    monkeypatch.setenv("AGENT_CHANNEL_LAYOUT", str(tmp_path / "00_new.gds"))
+    calls = []
+    agent = DeepSeekAgent()
+    agent._child_local_bbox_um = _CHILD_LOCAL
+    agent._place_origin_um = _ORIGIN
+    agent._place_array = _ARRAY
+    agent._aux_margin_um = 30.0
+    fake = [
+        _ORIGIN[0] + _CHILD_LOCAL[0],
+        _ORIGIN[1] + _CHILD_LOCAL[1],
+        _ORIGIN[0] + _CHILD_LOCAL[2],
+        _ORIGIN[1] + _CHILD_LOCAL[3],
+    ]
+    with patch("deepseek_acp.call_klink", _fake_klink_factory(calls)):
+        spoken, _ = agent._exec_model_tool(
+            "insert_boxes",
+            {"boxes_um": [fake]},
+            "draw_box",
+        )
+    assert "insert_instance" in spoken
+    assert agent._write_count == 0
+    assert not any(c[0].startswith("shape.insert_") for c in calls)
+
+
+def test_exec_refuses_insert_many_without_klink(tmp_path, monkeypatch):
+    from deepseek_acp import DeepSeekAgent
+
+    monkeypatch.setenv("AGENT_CHANNEL_HOME", str(tmp_path))
+    monkeypatch.setenv("AGENT_CHANNEL_LAYOUT", str(tmp_path / "00_new.gds"))
+    calls = []
+    agent = DeepSeekAgent()
+    with patch("deepseek_acp.call_klink", _fake_klink_factory(calls)):
+        spoken, _ = agent._exec_model_tool(
+            "insert_many",
+            {"items": [{"kind": "text", "text": "hi", "position_um": [0, 0]}]},
+            "draw_box",
+        )
+    assert "禁止" in spoken
+    assert "insert_many" in spoken
+    assert calls == []
+
+
+def test_agent_cannot_call_insert_many_via_fake_tools(tmp_path):
+    agent = ROOT / "plugin" / "python" / "deepseek_acp.py"
+    py_dir = ROOT / "plugin" / "python"
+    layout = str(tmp_path / "00_new.gds")
+    env = _agent_env(
+        tmp_path,
+        layout,
+        AGENT_CHANNEL_FAKE_TOOLS="insert_many",
+        AGENT_CHANNEL_FAKE_TOOL_ARGS=json.dumps(
+            {"items": [{"kind": "text", "string": "pad", "position_um": [0, 0]}]}
+        ),
+        AGENT_CHANNEL_DEEPSEEK_FAKE="最终答案。",
+    )
+    proc = subprocess.Popen(
+        [sys.executable, "-u", str(agent)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        cwd=str(py_dir),
+        env=env,
+    )
+    messages = [
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {"protocolVersion": 1, "clientCapabilities": {}, "clientInfo": {"name": "test"}},
+        },
+        {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "session/new",
+            "params": {"cwd": ".", "mcpServers": [], "layoutPath": layout},
+        },
+        {
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "session/prompt",
+            "params": {
+                "sessionId": "sess_ds_x",
+                "prompt": [{"type": "text", "text": "插入文字"}],
+            },
+        },
+    ]
+    payload = "".join(json.dumps(m, ensure_ascii=False) + "\n" for m in messages)
+    out, err = proc.communicate(payload, timeout=8)
+    lines = []
+    for line in out.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            lines.append(json.loads(line))
+        except json.JSONDecodeError:
+            pass
+    dumped = json.dumps(lines, ensure_ascii=False) + (err or "")
+    assert "insert_many" in dumped
+    assert "禁止" in dumped
+    assert "shape.insert_many" not in dumped
+    assert not any(m.get("method") == "session/request_permission" for m in lines)
+    assert any(m.get("id") == 3 and (m.get("result") or {}).get("stopReason") == "end_turn" for m in lines)

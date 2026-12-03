@@ -43,6 +43,7 @@ from klink_bridge import (
 from project_files import inspect_project
 from stub_acp import StubAgent, _error, _result
 from web_lookup import format_hits, search_web
+from aci import fake_pad_reason, is_banned
 
 PROTOCOL_VERSION = 1
 DEEPSEEK_TIMEOUT = float(os.environ.get("DEEPSEEK_TIMEOUT", "120"))
@@ -150,6 +151,33 @@ KLAYOUT_TOOLS = [
                     },
                 },
                 "required": ["bbox_um"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "insert_boxes",
+            "description": (
+                "一次写入多个矩形到当前单元，µm。一批一个撤销事务。"
+                "cell 由包装从 layout.info 填入。不要用手画矩形冒充已有焊盘。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "layer": {"type": "integer"},
+                    "datatype": {"type": "integer"},
+                    "boxes_um": {
+                        "type": "array",
+                        "items": {
+                            "type": "array",
+                            "items": {"type": "number"},
+                            "minItems": 4,
+                            "maxItems": 4,
+                        },
+                    },
+                },
+                "required": ["boxes_um"],
             },
         },
     },
@@ -397,6 +425,7 @@ TOOL_KIND = {
     "zoom_selection": "zoom_sel",
     "highlight_box": "highlight",
     "insert_box": "draw_box",
+    "insert_boxes": "draw_box",
     "insert_polygon": "draw_polygon",
     "undo": "undo",
     "save_gds": "save_gds",
@@ -423,6 +452,7 @@ TOOL_TITLE = {
     "zoom_selection": "缩放到当前选中",
     "highlight_box": "高亮",
     "insert_box": "写入版图 · 画矩形",
+    "insert_boxes": "写入版图 · 画矩形（批）",
     "insert_polygon": "写入版图 · 画多边形",
     "undo": "撤销",
     "save_gds": "写入磁盘 · 保存当前 GDS",
@@ -459,6 +489,26 @@ def _as_box4(raw) -> Optional[list]:
         except (TypeError, ValueError):
             return None
     return None
+
+
+def _parse_boxes_um(raw) -> Optional[list]:
+    if not isinstance(raw, (list, tuple)):
+        return None
+    out = []
+    for item in raw:
+        box = _as_box4(item)
+        if box is None:
+            return None
+        out.append(box)
+    return out
+
+
+def _card_get(card, key, default=None):
+    if card is None:
+        return default
+    if isinstance(card, dict):
+        return card.get(key, default)
+    return getattr(card, key, default)
 
 
 def _usage_from_api(raw) -> dict:
@@ -1154,10 +1204,73 @@ class DeepSeekAgent(StubAgent):
             dbu = 0.001
         return cell, dbu, info
 
+    def _draw_geom_ctx(self):
+        card = getattr(self, "_job_card", None)
+        child_bbox = getattr(self, "_child_local_bbox_um", None)
+        origin = getattr(self, "_place_origin_um", None)
+        array = getattr(self, "_place_array", None)
+        margin = getattr(self, "_aux_margin_um", None)
+        if child_bbox is None:
+            child_bbox = _card_get(card, "child_local_bbox_um")
+        if origin is None:
+            origin = _card_get(card, "origin_um")
+        if array is None:
+            array = _card_get(card, "array")
+        if margin is None:
+            aux = _card_get(card, "aux_geom")
+            margin = _card_get(aux, "margin_um") if aux is not None else None
+        return child_bbox, origin, array, margin
+
+    def _boxes_um_for_draw(self, args: dict) -> Optional[list]:
+        card = getattr(self, "_job_card", None)
+        aux = _card_get(card, "aux_geom")
+        injected = _card_get(aux, "boxes_um") if aux is not None else None
+        parsed = _parse_boxes_um(injected)
+        if parsed:
+            return parsed
+        return _parse_boxes_um(args.get("boxes_um"))
+
+    def _reject_fake_pads(self, boxes: list) -> str:
+        child_bbox, origin, array, margin = self._draw_geom_ctx()
+        return fake_pad_reason(
+            boxes,
+            child_local_bbox=child_bbox,
+            origin_um=origin,
+            array=array,
+            margin_um=margin,
+        )
+
     def _run_model_tool(self, call: dict):
         fn = call.get("function") if isinstance(call.get("function"), dict) else {}
         name = str(fn.get("name") or "")
         args = self._parse_tool_args(call)
+        if is_banned(name):
+            spoken = (
+                "禁止调用 %s。Agent 不暴露 insert_many / insert_text / cell.create / exec.python。"
+                "画多个矩形请用 insert_boxes；放置已有单元请用 insert_instance。"
+                % name
+            )
+            call_id = str(call.get("id") or ("call_%s" % name))
+            self._update(
+                {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": call_id,
+                    "title": name,
+                    "name": name,
+                    "kind": "read",
+                    "status": "failed",
+                    "rawInput": {"method": name, "params": args},
+                }
+            )
+            self._update(
+                {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": call_id,
+                    "status": "failed",
+                    "content": [{"type": "content", "content": {"type": "text", "text": spoken}}],
+                }
+            )
+            return spoken, ""
         kind = TOOL_KIND.get(name) or "info"
         title = TOOL_TITLE.get(name, name)
         call_id = str(call.get("id") or ("call_%s" % name))
@@ -1237,6 +1350,12 @@ class DeepSeekAgent(StubAgent):
             return spoken, ""
 
     def _exec_model_tool(self, name: str, args: dict, kind: str):
+        if is_banned(name):
+            return (
+                "禁止调用 %s。Agent 不暴露 insert_many / insert_text / cell.create / exec.python。"
+                "画多个矩形请用 insert_boxes；放置已有单元请用 insert_instance。"
+                % name
+            ), ""
         if name == "layout_info":
             result = call_klink("layout.info", {"verbosity": "normal"})
             return summarize_layout_info(result), ""
@@ -1282,9 +1401,12 @@ class DeepSeekAgent(StubAgent):
         if name == "insert_box":
             if self._write_count >= MAX_WRITES:
                 return "本轮写入已达上限。", ""
-            box = args.get("bbox_um")
-            if not (isinstance(box, list) and len(box) == 4):
+            box = _as_box4(args.get("bbox_um"))
+            if box is None:
                 return "insert_box 需要 bbox_um=[left,bottom,right,top]。", ""
+            refused = self._reject_fake_pads([box])
+            if refused:
+                return refused, ""
             layer = int(args.get("layer") if args.get("layer") is not None else 2)
             datatype = int(args.get("datatype") if args.get("datatype") is not None else 0)
             info = call_klink("layout.info", {"verbosity": "summary"}) or {}
@@ -1292,7 +1414,7 @@ class DeepSeekAgent(StubAgent):
                 "cell": str(info.get("cell") or ""),
                 "layer": layer,
                 "datatype": datatype,
-                "bbox_um": [float(v) for v in box],
+                "bbox_um": box,
             }
             result = call_klink("shape.insert_box", params)
             self._write_count += 1
@@ -1305,6 +1427,50 @@ class DeepSeekAgent(StubAgent):
                 pass
             plan = {"layer": layer, "datatype": datatype, "params": params}
             return summarize_draw("draw_box", plan, result), ""
+        if name == "insert_boxes":
+            boxes = self._boxes_um_for_draw(args)
+            if not boxes:
+                return "insert_boxes 需要 boxes_um，每项 [left,bottom,right,top]。", ""
+            n = len(boxes)
+            if self._write_count + n > MAX_WRITES:
+                return "本轮写入已达上限。", ""
+            refused = self._reject_fake_pads(boxes)
+            if refused:
+                return refused, ""
+            layer = int(args.get("layer") if args.get("layer") is not None else 2)
+            datatype = int(args.get("datatype") if args.get("datatype") is not None else 0)
+            card = getattr(self, "_job_card", None)
+            aux = _card_get(card, "aux_geom")
+            aux_layer = _card_get(aux, "layer") if aux is not None else None
+            if isinstance(aux_layer, (list, tuple)) and len(aux_layer) >= 2:
+                try:
+                    layer = int(aux_layer[0])
+                    datatype = int(aux_layer[1])
+                except (TypeError, ValueError):
+                    pass
+            info = call_klink("layout.info", {"verbosity": "summary"}) or {}
+            params = {
+                "cell": str(info.get("cell") or ""),
+                "layer": layer,
+                "datatype": datatype,
+                "boxes_um": boxes,
+            }
+            result = call_klink("shape.insert_boxes", params)
+            self._write_count += n
+            try:
+                call_klink(
+                    "view.highlight",
+                    {"boxes_um": boxes, "color": "#C2410C", "line_width": 2, "halo": True, "expire_s": 12},
+                )
+            except Exception:
+                pass
+            cell = (result or {}).get("cell") if isinstance(result, dict) else None
+            cell = cell or params["cell"] or "当前单元"
+            spoken = (
+                "已在 %s 的 %s/%s 写入 %s 个矩形（一批一次事务）。可用撤销撤回。没有保存到磁盘。"
+                % (cell, layer, datatype, n)
+            )
+            return spoken, ""
         if name == "insert_polygon":
             if self._write_count >= MAX_WRITES:
                 return "本轮写入已达上限。", ""
