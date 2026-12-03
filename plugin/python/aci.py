@@ -1,25 +1,88 @@
-"""Draw whitelist and write-path guards. insert_many is banned (can insert text)."""
+"""Stage ACI: crop the v1 21-tool list. Place/Draw schemas omit coordinates."""
 
 from __future__ import annotations
 
-from typing import Any
+import copy
+from typing import Any, Optional
+
+# Wrapper injects card geometry; model-side schemas must not list these keys.
+_COORD_KEYS = frozenset(
+    {
+        "position_um",
+        "origin_um",
+        "array",
+        "a_um",
+        "b_um",
+        "na",
+        "nb",
+        "box_um",
+        "boxes_um",
+        "bbox_um",
+        "x",
+        "y",
+        "points",
+        "points_um",
+        "move_um",
+    }
+)
+
+INSPECT_KEEP = (
+    "layout_info",
+    "cell_list",
+    "instance_query",
+    "shape_summary",
+    "selection_get",
+    "viewport",
+)
+PLACE_KEEP = ("insert_instance", "transform_instances", "undo")
+DRAW_KEEP = ("insert_boxes", "insert_box", "insert_polygon", "undo")
+
+KEEP_TOOLS = frozenset(INSPECT_KEEP + PLACE_KEEP + DRAW_KEEP)
+DEFER_TOOLS = frozenset(
+    {
+        "zoom_fit",
+        "zoom_box",
+        "zoom_selection",
+        "highlight_box",
+        "select_box",
+        "screenshot",
+        "save_gds",
+        "read_project",
+    }
+)
+DELETE_TOOLS = frozenset({"web_search", "transform_shapes"})
 
 BANNED_TOOLS = frozenset(
     {
-        "insert_many",
-        "insert_text",
-        "insert_pcell",
         "cell.create",
+        "insert_text",
+        "insert_many",
         "exec.python",
+        "insert_pcell",
     }
 )
 _BANNED_PREFIXES = ("shape.", "cell.", "instance.", "exec.")
 
-DRAW_TOOLS = ("insert_boxes", "insert_box", "insert_polygon", "undo")
-
 _FAKE_PAD_LO = 0.5
 _FAKE_PAD_HI = 2.0
 _DEFAULT_MARGIN_UM = 50.0
+
+_STRIP_DESC = {
+    "insert_instance": "放置已有 child 单元。坐标由作业卡/wrapper 注入，不要传 position_um/array。",
+    "transform_instances": "平移/旋转已放置的子实例。位移由作业卡/wrapper 注入，不要传 move_um。",
+    "insert_boxes": "批量写入矩形。坐标由作业卡/wrapper 注入，不要传 boxes_um。",
+    "insert_box": "写入矩形。坐标由作业卡/wrapper 注入，不要传 bbox_um。",
+    "insert_polygon": "写入多边形。顶点由作业卡/wrapper 注入，不要传 points_um。",
+}
+
+
+def classify(name: str) -> str:
+    raw = str(name or "").strip()
+    if raw in KEEP_TOOLS:
+        return "keep"
+    if raw in DEFER_TOOLS:
+        return "defer"
+    return "delete"
 
 
 def is_banned(name: str) -> bool:
@@ -32,12 +95,6 @@ def is_banned(name: str) -> bool:
         if raw.startswith(prefix) and raw[len(prefix) :] in BANNED_TOOLS:
             return True
     return False
-
-
-def tools_for(stage: str) -> list:
-    if str(stage or "").strip().lower() == "draw":
-        return list(DRAW_TOOLS)
-    return []
 
 
 def _box4(raw: Any):
@@ -113,3 +170,98 @@ def fake_pad_reason(
                 "请用 insert_instance 放置已有单元，不要用 insert_box/insert_boxes 冒充焊盘。"
             )
     return ""
+
+
+def _attr(card: Any, key: str, default: Any = None) -> Any:
+    if card is None:
+        return default
+    if isinstance(card, dict):
+        return card.get(key, default)
+    return getattr(card, key, default)
+
+
+def _inspect_names(card: Any) -> tuple:
+    names = list(INSPECT_KEEP)
+    intent = str(_attr(card, "intent") or "").strip()
+    purpose = str(_attr(card, "purpose") or "").strip()
+    if intent == "inspect" or purpose == "看全图":
+        names.append("zoom_fit")
+    if bool(_attr(card, "need_vision", False)):
+        names.append("screenshot")
+    return tuple(names)
+
+
+def _tool_name(tool: Any) -> str:
+    if isinstance(tool, dict):
+        fn = tool.get("function") if isinstance(tool.get("function"), dict) else {}
+        return str(fn.get("name") or tool.get("name") or "")
+    return str(tool or "")
+
+
+def _catalog(catalog: Any) -> list:
+    if catalog is not None:
+        return list(catalog)
+    from deepseek_acp import KLAYOUT_TOOLS
+
+    return list(KLAYOUT_TOOLS)
+
+
+def _index(catalog: Any) -> dict:
+    out = {}
+    for tool in _catalog(catalog):
+        name = _tool_name(tool)
+        if name and name not in out:
+            out[name] = tool
+    return out
+
+
+def _strip_coords(tool: dict) -> dict:
+    fn = tool.get("function")
+    if not isinstance(fn, dict):
+        return tool
+    name = str(fn.get("name") or "")
+    params = fn.get("parameters")
+    if isinstance(params, dict):
+        props = params.get("properties")
+        if isinstance(props, dict):
+            for key in list(props):
+                if key in _COORD_KEYS:
+                    props.pop(key, None)
+        required = params.get("required")
+        if isinstance(required, list):
+            kept = [k for k in required if k not in _COORD_KEYS]
+            if kept:
+                params["required"] = kept
+            else:
+                params.pop("required", None)
+    desc = _STRIP_DESC.get(name)
+    if desc:
+        fn["description"] = desc
+    return tool
+
+
+def _materialize(names: tuple, catalog: Any, strip_coords: bool) -> list:
+    index = _index(catalog)
+    tools = []
+    for name in names:
+        src = index.get(name)
+        if src is None:
+            continue
+        item = copy.deepcopy(src)
+        if strip_coords:
+            item = _strip_coords(item)
+        tools.append(item)
+    return tools
+
+
+def tools_for(stage: str, card: Any = None, catalog: Optional[list] = None) -> list:
+    key = str(stage or "").strip().lower()
+    if key == "inspect":
+        return _materialize(_inspect_names(card), catalog, strip_coords=False)
+    if key == "place":
+        return _materialize(PLACE_KEEP, catalog, strip_coords=True)
+    if key == "draw":
+        return _materialize(DRAW_KEEP, catalog, strip_coords=True)
+    if key == "chat":
+        return _materialize(("layout_info",), catalog, strip_coords=False)
+    return []
