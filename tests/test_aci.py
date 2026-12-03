@@ -53,8 +53,8 @@ def _schema_keys(tool):
 
 def test_partition_all_21_klayout_tools():
     names = _names(KLAYOUT_TOOLS)
-    assert len(names) == 21
-    assert len(set(names)) == 21
+    assert len(names) == 22
+    assert len(set(names)) == 22
     buckets = {"keep": set(), "defer": set(), "delete": set()}
     for name in names:
         buckets[classify(name)].add(name)
@@ -108,8 +108,7 @@ def test_tools_for_place_strips_coordinate_keys():
 def test_tools_for_draw_strips_coordinate_keys_no_insert_boxes():
     tools = tools_for("draw")
     names = _names(tools)
-    assert names == ["insert_box", "insert_polygon", "undo"]
-    assert "insert_boxes" not in names
+    assert names == ["insert_boxes", "insert_box", "insert_polygon", "undo"]
     assert "insert_instance" not in names
     for tool in tools:
         assert _schema_keys(tool).isdisjoint(COORD_KEYS)

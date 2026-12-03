@@ -196,7 +196,7 @@ def _agent_env(home: Path, layout: str, **extra):
 
 
 def test_insert_boxes_registered_insert_many_banned():
-    from aci import DRAW_TOOLS, is_banned, tools_for
+    from aci import DRAW_KEEP, is_banned, tools_for
     from deepseek_acp import KLAYOUT_TOOLS, TOOL_KIND
 
     names = [t["function"]["name"] for t in KLAYOUT_TOOLS]
@@ -212,9 +212,9 @@ def test_insert_boxes_registered_insert_many_banned():
     assert is_banned("cell.create")
     assert is_banned("exec.python")
     assert not is_banned("insert_boxes")
-    draw = tools_for("draw")
+    draw = [t["function"]["name"] for t in tools_for("draw")]
     assert draw[0] == "insert_boxes"
-    assert draw == list(DRAW_TOOLS)
+    assert draw == list(DRAW_KEEP)
     assert "insert_many" not in draw
 
 
@@ -484,6 +484,7 @@ def test_agent_cannot_call_insert_many_via_fake_tools(tmp_path):
     env = _agent_env(
         tmp_path,
         layout,
+        AGENT_CHANNEL_LOOP="v1",
         AGENT_CHANNEL_FAKE_TOOLS="insert_many",
         AGENT_CHANNEL_FAKE_TOOL_ARGS=json.dumps(
             {"items": [{"kind": "text", "string": "pad", "position_um": [0, 0]}]}

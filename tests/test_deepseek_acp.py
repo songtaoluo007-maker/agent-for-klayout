@@ -449,7 +449,7 @@ def test_v1_klayout_tools_len_21_and_complete_uses_them():
     sys.path.insert(0, str(PY_DIR))
     from deepseek_acp import KLAYOUT_TOOLS
 
-    assert len(KLAYOUT_TOOLS) == 21
+    assert len(KLAYOUT_TOOLS) == 22
     home = Path(tempfile.mkdtemp(prefix="ds-v1-tools-"))
     layout = str(home / "00_new.gds")
     _lines, err, _ = run_session(
@@ -461,7 +461,7 @@ def test_v1_klayout_tools_len_21_and_complete_uses_them():
     name_lines = [ln for ln in err.splitlines() if "names=" in ln]
     assert name_lines, err
     names = name_lines[0].split("names=", 1)[-1].strip()
-    assert len(names.split(",")) == 21, names
+    assert len(names.split(",")) == 22, names
 
 
 def test_summarize_instances_includes_array():
