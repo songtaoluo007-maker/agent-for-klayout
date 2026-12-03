@@ -407,6 +407,72 @@ def test_v2_capsule_north_row_zero_model_rounds(monkeypatch, tmp_path):
     assert completes == []
 
 
+def test_v2_capsule_south_and_east_row_zero_model_rounds(monkeypatch, tmp_path):
+    sys.path.insert(0, str(PY_DIR))
+    monkeypatch.setenv("AGENT_CHANNEL_HOME", str(tmp_path))
+    monkeypatch.setenv("AGENT_CHANNEL_LAYOUT", str(tmp_path / "x.gds"))
+    monkeypatch.setenv("AGENT_CHANNEL_LOOP", "v2")
+    monkeypatch.delenv("AGENT_CHANNEL_DEEPSEEK_FAKE", raising=False)
+    from job_card import child_local_bbox_um
+    import deepseek_acp as ds
+
+    snap = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    live = snap["instances"][0]
+    local = child_local_bbox_um(live, snap["dbu"])
+    cases = (
+        ("按现有阵列再往南放一排", "south_gap", "y-"),
+        ("南侧再放一排", "south_gap", "y-"),
+        ("按现有阵列再往东放一排", "east_gap", "x+"),
+        ("东侧再放一排", "east_gap", "x+"),
+    )
+    for prompt, policy, axis in cases:
+        klink_calls = []
+        completes = []
+        spoken = []
+
+        def fake_complete(messages, effort="none", tools=None, tool_choice=None, _prompt=prompt):
+            names = [t["function"]["name"] for t in (tools or [])]
+            completes.append(list(names))
+            if names:
+                raise AssertionError("exact %s capsule must not complete tools %s" % (_prompt, names))
+            return {"content": "看过摘要", "reasoning": "", "tool_calls": [], "finish_reason": "stop", "usage": {}}
+
+        monkeypatch.setattr(ds, "complete_chat_deepseek", fake_complete)
+        monkeypatch.setattr(ds, "call_klink", _hot_klink(snap, live, local, tmp_path, klink_calls))
+        agent = ds.DeepSeekAgent()
+        agent._say = lambda t: spoken.append(t)
+        agent._think = lambda t: None
+        agent._update = lambda u: None
+        agent._effort = "none"
+        agent._gate = lambda call_id, spec, kind: "allow-once"
+        agent._agent_loop([{"role": "user", "content": prompt}])
+
+        assert agent._tool_rounds == 0
+        assert agent._stage == "done"
+        assert agent._job_card is not None
+        assert agent._job_card.origin_policy == policy
+        assert agent._job_card.child == live["child"]
+        assert agent._job_card.array.nb == 4
+        inserts = [p for m, p in klink_calls if m == "instance.insert"]
+        assert len(inserts) == 1
+        pos = inserts[0]["position_um"]
+        if axis == "y-":
+            assert abs(float(pos[0]) - float(live["origin_um"][0])) <= 0.02
+            assert float(pos[1]) < float(live["origin_um"][1])
+        else:
+            assert abs(float(pos[1]) - float(live["origin_um"][1])) <= 0.02
+            assert float(pos[0]) > float(live["origin_um"][0])
+        assert inserts[0]["array"]["nb"] == 4
+        batches = [p for m, p in klink_calls if m == "shape.insert_boxes"]
+        assert len(batches) == 1
+        assert not any(m == "shape.insert_box" for m, _p in klink_calls)
+        assert agent._write_txn_count == 2
+        blob = "\n".join(spoken)
+        assert "自检通过" in blob
+        assert "undo_txn_count=2" in blob
+        assert completes == []
+
+
 def test_v2_capsule_west_row_tail_still_asks_model(monkeypatch, tmp_path):
     sys.path.insert(0, str(PY_DIR))
     monkeypatch.setenv("AGENT_CHANNEL_HOME", str(tmp_path))
@@ -479,14 +545,22 @@ def test_v2_inspect_capsule_zero_model_rounds(monkeypatch, tmp_path):
     monkeypatch.setenv("AGENT_CHANNEL_LOOP", "v2")
     monkeypatch.delenv("AGENT_CHANNEL_DEEPSEEK_FAKE", raising=False)
     import deepseek_acp as ds
-    from job_card import INSPECT_CAPSULE_TOOLS
+    from job_card import INSPECT_CAPSULE_TOOLS, resolve_capsule
 
     want_method = {
         "查询版图": "layout.info",
         "看全图": "view.zoom_fit",
         "读工程": None,
+        "当前选中": "selection.get",
+        "高亮视口": "view.highlight",
+        "当前选中了什么": "selection.get",
+        "选中了什么": "selection.get",
+        "有没有选中": "selection.get",
+        "高亮当前视口": "view.highlight",
+        "标一下视口": "view.highlight",
     }
-    for name, klink_method in want_method.items():
+    for prompt, klink_method in want_method.items():
+        name = resolve_capsule(prompt)
         assert name in INSPECT_CAPSULE_TOOLS
         klink_calls = []
         completes = []
@@ -505,9 +579,15 @@ def test_v2_inspect_capsule_zero_model_rounds(monkeypatch, tmp_path):
                 }
             if method == "view.zoom_fit":
                 return {"ok": True}
+            if method == "selection.get":
+                return {"count": 0, "objects": []}
+            if method == "view.viewport":
+                return {"bbox_um": [0.0, 0.0, 10.0, 10.0], "width_px": 100, "height_px": 40}
+            if method == "view.highlight":
+                return {"ok": True}
             return {}
 
-        def fake_complete(messages, effort="none", tools=None, tool_choice=None, _name=name):
+        def fake_complete(messages, effort="none", tools=None, tool_choice=None, _prompt=prompt):
             names = [t["function"]["name"] for t in (tools or [])]
             completes.append(list(names))
             raise AssertionError("inspect capsule must not call the model, got %s" % names)
@@ -520,7 +600,7 @@ def test_v2_inspect_capsule_zero_model_rounds(monkeypatch, tmp_path):
         agent._update = lambda u: None
         agent._effort = "none"
         agent._gate = lambda call_id, spec, kind: "allow-once"
-        reply = agent._agent_loop([{"role": "user", "content": name}])
+        reply = agent._agent_loop([{"role": "user", "content": prompt}])
 
         assert agent._tool_rounds == 0
         assert agent._stage == "done"

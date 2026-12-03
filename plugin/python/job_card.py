@@ -12,7 +12,8 @@ from dataclasses import asdict, dataclass, field
 from typing import Any, Optional
 
 INTENTS = ("inspect", "place", "draw", "replicate", "undo", "chat")
-ORIGIN_POLICIES = ("query_live", "user_given", "west_gap", "north_gap")
+ORIGIN_POLICIES = ("query_live", "user_given", "west_gap", "north_gap", "south_gap", "east_gap")
+GAP_POLICIES = frozenset(("west_gap", "north_gap", "south_gap", "east_gap"))
 PITCH_SOURCES = ("instance_query", "user_spec", "unknown")
 LAYER_RE = re.compile(r"^[0-9]+/[0-9]+$")
 
@@ -297,6 +298,14 @@ CAPSULE_MAP: dict = {
         "intent": "inspect",
         "purpose": "读一下当前工程源码",
     },
+    "当前选中": {
+        "intent": "inspect",
+        "purpose": "当前选中",
+    },
+    "高亮视口": {
+        "intent": "inspect",
+        "purpose": "高亮当前视口",
+    },
     "按已有单元放置": {
         "intent": "place",
         "purpose": "按已有单元放置",
@@ -324,6 +333,24 @@ CAPSULE_MAP: dict = {
         "min_gap_um": 100,
         "array": {"na": DEFAULT_NA, "nb": DEFAULT_NB},
     },
+    "按现有阵列再往南放一排": {
+        "intent": "place",
+        "purpose": "按现有阵列再往南放一排",
+        "origin_policy": "south_gap",
+        "pitch_source": "instance_query",
+        "aux_geom": COUPON_AUX_DEFAULT,
+        "min_gap_um": 100,
+        "array": {"na": DEFAULT_NA, "nb": DEFAULT_NB},
+    },
+    "按现有阵列再往东放一排": {
+        "intent": "place",
+        "purpose": "按现有阵列再往东放一排",
+        "origin_policy": "east_gap",
+        "pitch_source": "instance_query",
+        "aux_geom": COUPON_AUX_DEFAULT,
+        "min_gap_um": 100,
+        "array": {"na": DEFAULT_NA, "nb": DEFAULT_NB},
+    },
     "复刻选中": {
         "intent": "replicate",
         "purpose": "复刻选中",
@@ -338,6 +365,8 @@ INSPECT_CAPSULE_TOOLS = {
     "查询版图": "layout_info",
     "看全图": "zoom_fit",
     "读工程": "read_project",
+    "当前选中": "selection_get",
+    "高亮视口": "highlight_box",
 }
 
 # Capsules that still need the model to name a child or selection.
@@ -349,6 +378,8 @@ CHIP_LABELS = {
     "按已有单元放置": "放置单元",
     "按现有阵列再放一排": "西侧再放一排",
     "按现有阵列再往北放一排": "北侧再放一排",
+    "按现有阵列再往南放一排": "南侧再放一排",
+    "按现有阵列再往东放一排": "东侧再放一排",
 }
 # Exact-string aliases only. Tailed sentences still go through the model.
 CAPSULE_ALIASES = {
@@ -363,6 +394,11 @@ CAPSULE_ALIASES = {
     "画一个方块": "画个方块",
     "画个矩形": "画个方块",
     "画一个矩形": "画个方块",
+    "当前选中了什么": "当前选中",
+    "选中了什么": "当前选中",
+    "有没有选中": "当前选中",
+    "高亮当前视口": "高亮视口",
+    "标一下视口": "高亮视口",
 }
 # Empty-state chips: first-use inspect only. Typed capsule names still exact-match.
 _CHIP_ORDER = (
@@ -492,7 +528,7 @@ def validate_ready(card: Any) -> list:
         errors.append("forbidden is required")
     if card.notes and len(card.notes) > 500:
         errors.append("notes exceeds 500 characters")
-    if card.origin_policy in ("west_gap", "north_gap"):
+    if card.origin_policy in GAP_POLICIES:
         if _as_float_pair(card.origin_um) is None:
             errors.append("origin_um is required when origin_policy=%s" % card.origin_policy)
         if _array_spreads(card) and _as_float_pair(card.pitch_um) is None:
@@ -742,6 +778,76 @@ def resolve_origin_north_gap(snap: Any, card: JobCard) -> list:
     return [float(origin[0]), y]
 
 
+def resolve_origin_south_gap(snap: Any, card: JobCard) -> list:
+    """Place a new array south of existing geometry. Fiducial overhang is not slot height."""
+    if not isinstance(snap, dict):
+        raise ValueError("south_gap snap must be a dict")
+    dbu = float(snap.get("dbu") or 0.001)
+    instances = snap.get("instances") if isinstance(snap.get("instances"), list) else []
+    inst = pick_pitch_instance(instances, card.child)
+    if inst is None:
+        inst = pick_child_instance(instances, card.child)
+    if inst is None:
+        raise ValueError("south_gap needs a live same-child instance")
+    origin = _inst_origin_um(inst)
+    if origin is None:
+        raise ValueError("pitch instance is missing origin_um")
+    local = child_local_bbox_um(inst, dbu)
+    if local is None:
+        raise ValueError("pitch instance is missing bbox_um")
+    arr = _gap_array(card, inst, dbu)
+    if _array_spreads(arr) and _as_float_pair(card.pitch_um) is None and (
+        arr.b_um is None or arr.b_um == [0.0, 0.0]
+    ) and (arr.a_um is None or arr.a_um == [0.0, 0.0]):
+        raise ValueError("south_gap needs pitch_um")
+    margin = float(card.aux_geom.margin_um) if card.aux_geom is not None else 0.0
+    min_gap = 0.0 if card.min_gap_um is None else float(card.min_gap_um)
+    existing_bottom = snap.get("existing_bottom_um")
+    if existing_bottom is None:
+        box = _as_bbox(snap.get("bbox_um"))
+        existing_bottom = box[1] if box is not None else None
+    if existing_bottom is None:
+        raise ValueError("south_gap needs existing_bottom_um")
+    probe = _dut_bbox(local, [float(origin[0]), 0.0], arr)
+    y = float(existing_bottom) - min_gap - margin - float(probe[3])
+    return [float(origin[0]), y]
+
+
+def resolve_origin_east_gap(snap: Any, card: JobCard) -> list:
+    """Place a new array east of existing geometry. Fiducial overhang is not slot width."""
+    if not isinstance(snap, dict):
+        raise ValueError("east_gap snap must be a dict")
+    dbu = float(snap.get("dbu") or 0.001)
+    instances = snap.get("instances") if isinstance(snap.get("instances"), list) else []
+    inst = pick_pitch_instance(instances, card.child)
+    if inst is None:
+        inst = pick_child_instance(instances, card.child)
+    if inst is None:
+        raise ValueError("east_gap needs a live same-child instance")
+    origin = _inst_origin_um(inst)
+    if origin is None:
+        raise ValueError("pitch instance is missing origin_um")
+    local = child_local_bbox_um(inst, dbu)
+    if local is None:
+        raise ValueError("pitch instance is missing bbox_um")
+    arr = _gap_array(card, inst, dbu)
+    if _array_spreads(arr) and _as_float_pair(card.pitch_um) is None and (
+        arr.b_um is None or arr.b_um == [0.0, 0.0]
+    ) and (arr.a_um is None or arr.a_um == [0.0, 0.0]):
+        raise ValueError("east_gap needs pitch_um")
+    margin = float(card.aux_geom.margin_um) if card.aux_geom is not None else 0.0
+    min_gap = 0.0 if card.min_gap_um is None else float(card.min_gap_um)
+    existing_right = snap.get("existing_right_um")
+    if existing_right is None:
+        box = _as_bbox(snap.get("bbox_um"))
+        existing_right = box[2] if box is not None else None
+    if existing_right is None:
+        raise ValueError("east_gap needs existing_right_um")
+    probe = _dut_bbox(local, [0.0, float(origin[1])], arr)
+    x = float(existing_right) + min_gap + margin - float(probe[0])
+    return [x, float(origin[1])]
+
+
 def _array_vectors(array: Any) -> tuple:
     if isinstance(array, ArraySpec):
         na = int(array.na or DEFAULT_NA)
@@ -923,17 +1029,29 @@ def fill_from_klink_raw(card: JobCard, info: Any, instances: Any, cells: Any = N
     existing_top = info.get("existing_top_um")
     if existing_top is None and existing_bbox is not None:
         existing_top = existing_bbox[3]
+    existing_right = info.get("existing_right_um")
+    if existing_right is None and existing_bbox is not None:
+        existing_right = existing_bbox[2]
+    existing_bottom = info.get("existing_bottom_um")
+    if existing_bottom is None and existing_bbox is not None:
+        existing_bottom = existing_bbox[1]
     snap = {
         "dbu": dbu,
         "instances": inst_list,
         "existing_left_um": existing_left,
         "existing_top_um": existing_top,
+        "existing_right_um": existing_right,
+        "existing_bottom_um": existing_bottom,
         "bbox_um": existing_bbox,
     }
     if card.origin_policy == "west_gap":
         card.origin_um = resolve_origin_west_gap(snap, card)
     elif card.origin_policy == "north_gap":
         card.origin_um = resolve_origin_north_gap(snap, card)
+    elif card.origin_policy == "south_gap":
+        card.origin_um = resolve_origin_south_gap(snap, card)
+    elif card.origin_policy == "east_gap":
+        card.origin_um = resolve_origin_east_gap(snap, card)
     if card.aux_geom is not None and card.origin_um is not None and inst is not None:
         local = child_local_bbox_um(inst, dbu)
         if local is not None:

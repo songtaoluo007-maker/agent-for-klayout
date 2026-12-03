@@ -19,6 +19,7 @@ from job_card import (  # noqa: E402
     CHIP_LABELS,
     DEFAULT_CHECKS,
     DRAW_CHECKS,
+    GAP_POLICIES,
     INSPECT_CAPSULE_TOOLS,
     ORIGIN_POLICIES,
     SUGGESTIONS,
@@ -33,7 +34,9 @@ from job_card import (  # noqa: E402
     pick_child_instance,
     pick_pitch_instance,
     pick_selected_child,
+    resolve_origin_east_gap,
     resolve_origin_north_gap,
+    resolve_origin_south_gap,
     resolve_origin_west_gap,
     validate_ready,
     validate_submit,
@@ -205,10 +208,14 @@ def test_capsule_map_keys_are_dock_suggestion_labels():
     assert ACCEPT_LAST_CHIP not in CAPSULE_MAP
     assert "画个方块" in CAPSULE_MAP
     assert "按现有阵列再往北放一排" in CAPSULE_MAP
+    assert "按现有阵列再往南放一排" in CAPSULE_MAP
+    assert "按现有阵列再往东放一排" in CAPSULE_MAP
     assert "画个方块" not in prompts
     assert CHIP_LABELS["按已有单元放置"] == "放置单元"
     assert CHIP_LABELS["按现有阵列再放一排"] == "西侧再放一排"
     assert CHIP_LABELS["按现有阵列再往北放一排"] == "北侧再放一排"
+    assert CHIP_LABELS["按现有阵列再往南放一排"] == "南侧再放一排"
+    assert CHIP_LABELS["按现有阵列再往东放一排"] == "东侧再放一排"
     for full, short in CHIP_LABELS.items():
         assert short != full
         assert short not in CAPSULE_MAP
@@ -357,6 +364,9 @@ def test_fill_skips_aux_when_local_bbox_cannot_be_reversed():
 def test_origin_policies_include_north_gap():
     assert "north_gap" in ORIGIN_POLICIES
     assert "west_gap" in ORIGIN_POLICIES
+    assert "south_gap" in ORIGIN_POLICIES
+    assert "east_gap" in ORIGIN_POLICIES
+    assert GAP_POLICIES == frozenset(("west_gap", "north_gap", "south_gap", "east_gap"))
 
 
 def test_child_local_bbox_orthogonal_row_matches_fixture():
@@ -480,7 +490,7 @@ def test_inspect_capsule_tools_and_need_model_are_named_capsules():
     for name, tool in INSPECT_CAPSULE_TOOLS.items():
         assert name in CAPSULE_MAP
         assert CAPSULE_MAP[name]["intent"] == "inspect"
-        assert tool in ("layout_info", "zoom_fit", "read_project")
+        assert tool in ("layout_info", "zoom_fit", "read_project", "selection_get", "highlight_box")
     for name in CAPSULE_NEED_MODEL:
         assert name in CAPSULE_MAP
     assert "按已有单元放置" not in CAPSULE_NEED_MODEL
@@ -497,6 +507,27 @@ def test_inspect_capsule_tools_and_need_model_are_named_capsules():
     assert north.intent == "place"
     assert north.array.nb == 4
     assert north.aux_geom is not None
+    south = card_from_capsule("按现有阵列再往南放一排")
+    assert south.origin_policy == "south_gap"
+    assert south.intent == "place"
+    assert south.array.nb == 4
+    assert south.aux_geom is not None
+    east = card_from_capsule("按现有阵列再往东放一排")
+    assert east.origin_policy == "east_gap"
+    assert east.intent == "place"
+    assert east.array.nb == 4
+    assert east.aux_geom is not None
+    assert "当前选中" in CAPSULE_MAP
+    assert "高亮视口" in CAPSULE_MAP
+    assert resolve_capsule("高亮当前视口") == "高亮视口"
+    assert resolve_capsule("当前选中了什么") == "当前选中"
+    assert resolve_capsule("南侧再放一排") == "按现有阵列再往南放一排"
+    assert resolve_capsule("东侧再放一排") == "按现有阵列再往东放一排"
+    prompts = [p for _l, p in SUGGESTIONS]
+    assert "当前选中" not in prompts
+    assert "高亮视口" not in prompts
+    assert "按现有阵列再往南放一排" not in prompts
+    assert "按现有阵列再往东放一排" not in prompts
 
 
 def test_pick_selected_child_skips_shapes_and_uses_target_cell():
@@ -622,5 +653,57 @@ def test_fill_north_gap_uses_instance_bbox_top_when_info_has_no_top():
     assert abs(card.origin_um[1] - want_y) <= 0.02
     assert abs(card.origin_um[0] - LIVE_ORIGIN[0]) <= 0.02
     assert card.origin_policy == "north_gap"
+    assert card.child == CHILD
+    assert card.array.nb == 4
+
+
+def test_resolve_origin_south_gap_keeps_x_and_uses_card_nb():
+    snap = {
+        "existing_bottom_um": -673.33,
+        "dbu": 0.001,
+        "instances": [_pitch_instance(na=1, nb=LIVE_NB)],
+    }
+    card = _west_card(origin_policy="south_gap", pitch_um=[PITCH_X, 0.0])
+    x, y = resolve_origin_south_gap(snap, card)
+    assert abs(x - LIVE_ORIGIN[0]) <= 0.02
+    want_y = -673.33 - 100.0 - 30.0 - LOCAL[3]
+    assert abs(y - want_y) <= 0.02
+
+
+def test_fill_south_gap_uses_instance_bbox_bottom_when_info_has_no_bottom():
+    card = JobCard.from_dict(dict(CAPSULE_MAP["按现有阵列再往南放一排"]))
+    inst = _pitch_instance()
+    fill_from_klink_raw(card, {"cell": "00_new", "dbu": 0.001}, [inst], None)
+    bottom = inst["bbox_um"][1]
+    want_y = bottom - 100.0 - 30.0 - LOCAL[3]
+    assert abs(card.origin_um[1] - want_y) <= 0.02
+    assert abs(card.origin_um[0] - LIVE_ORIGIN[0]) <= 0.02
+    assert card.origin_policy == "south_gap"
+    assert card.child == CHILD
+    assert card.array.nb == 4
+
+
+def test_resolve_origin_east_gap_keeps_y_and_uses_card_nb():
+    snap = {
+        "existing_right_um": -1693.54,
+        "dbu": 0.001,
+        "instances": [_pitch_instance(na=1, nb=LIVE_NB)],
+    }
+    card = _west_card(origin_policy="east_gap", pitch_um=[PITCH_X, 0.0])
+    x, y = resolve_origin_east_gap(snap, card)
+    assert abs(y - LIVE_ORIGIN[1]) <= 0.02
+    want_x = -1693.54 + 100.0 + 30.0 - LOCAL[0]
+    assert abs(x - want_x) <= 0.02
+
+
+def test_fill_east_gap_uses_instance_bbox_right_when_info_has_no_right():
+    card = JobCard.from_dict(dict(CAPSULE_MAP["按现有阵列再往东放一排"]))
+    inst = _pitch_instance()
+    fill_from_klink_raw(card, {"cell": "00_new", "dbu": 0.001}, [inst], None)
+    right = inst["bbox_um"][2]
+    want_x = right + 100.0 + 30.0 - LOCAL[0]
+    assert abs(card.origin_um[0] - want_x) <= 0.02
+    assert abs(card.origin_um[1] - LIVE_ORIGIN[1]) <= 0.02
+    assert card.origin_policy == "east_gap"
     assert card.child == CHILD
     assert card.array.nb == 4

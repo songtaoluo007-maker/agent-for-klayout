@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
-from job_card import DEFAULT_CHECKS, JobCard
+from job_card import DEFAULT_CHECKS, GAP_POLICIES, JobCard
 
 TOL_UM = 0.02
 
@@ -314,7 +314,7 @@ def _check_child_name(card: JobCard, snap: LayoutSnapshot) -> tuple:
 
 def _check_not_west_south_collision(card: JobCard, snap: LayoutSnapshot) -> tuple:
     policy = str(card.origin_policy or "")
-    need_gap = policy in ("west_gap", "north_gap") or card.min_gap_um is not None
+    need_gap = policy in GAP_POLICIES or card.min_gap_um is not None
     if not need_gap:
         return True, True, "no gap required"
     dut = _dut_bbox(snap)
