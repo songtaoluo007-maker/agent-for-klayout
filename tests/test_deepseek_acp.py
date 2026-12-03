@@ -584,6 +584,167 @@ def test_fake_pad_reason_rejects_similar_area_and_skips_unknown():
     assert fake_pad_reason([far], child_local_bbox=local, origin_um=origin, array=array, margin_um=30) == ""
 
 
+def _tool_call(name, args, ident="c1"):
+    return {
+        "id": ident,
+        "type": "function",
+        "function": {"name": name, "arguments": json.dumps(args, ensure_ascii=False)},
+    }
+
+
+def test_v2_prefetch_not_counted_injects_origin_keeps_write_ok(monkeypatch, tmp_path):
+    sys.path.insert(0, str(PY_DIR))
+    monkeypatch.setenv("AGENT_CHANNEL_HOME", str(tmp_path))
+    monkeypatch.setenv("AGENT_CHANNEL_LAYOUT", str(tmp_path / "x.gds"))
+    monkeypatch.setenv("AGENT_CHANNEL_LOOP", "v2")
+    monkeypatch.delenv("AGENT_CHANNEL_DEEPSEEK_FAKE", raising=False)
+    import deepseek_acp as ds
+
+    live_origin = [-3209.89, -693.88]
+    local = [-3.65, 20.55, 197.35, 388.95]
+    live_nb = 8
+    pitch_x = 190.0
+    live_bbox = [
+        live_origin[0] + local[0],
+        live_origin[1] + local[1],
+        live_origin[0] + local[2] + (live_nb - 1) * pitch_x,
+        live_origin[1] + local[3],
+    ]
+    klink_calls = []
+    completes = []
+
+    def fake_klink(method, params=None, timeout=20.0):
+        payload = dict(params or {})
+        klink_calls.append((method, payload))
+        if method == "layout.info":
+            return {
+                "has_view": True,
+                "cell": "00_new",
+                "file": str(tmp_path / "x.gds"),
+                "dbu": 0.001,
+                "layers": [{"layer": 2, "datatype": 0}],
+                "top_cells": ["00_new"],
+            }
+        if method == "cell.list":
+            return {"total": 2, "cells": [{"name": "00_new"}, {"name": "ESD_CT_Pad_33"}]}
+        if method == "instance.query":
+            return {
+                "parent": "00_new",
+                "returned": 1,
+                "instances": [
+                    {
+                        "child": "ESD_CT_Pad_33",
+                        "origin_um": list(live_origin),
+                        "position_um": list(live_origin),
+                        "bbox_um": live_bbox,
+                        "array": {
+                            "na": 1,
+                            "nb": live_nb,
+                            "a_um": [0.0, 347.3],
+                            "b_um": [pitch_x, 0.0],
+                        },
+                    }
+                ],
+            }
+        if method in ("instance.insert", "shape.insert_box", "view.highlight"):
+            return {"child": "ESD_CT_Pad_33", "parent": "00_new", "bbox_dbu": [0, 0, 1, 1]}
+        return {}
+
+    def fake_complete(messages, effort="none", tools=None, tool_choice=None):
+        names = [t["function"]["name"] for t in (tools or [])]
+        completes.append(list(names))
+        if names == ["submit_job_card"]:
+            return {
+                "content": "",
+                "reasoning": "",
+                "tool_calls": [
+                    _tool_call(
+                        "submit_job_card",
+                        {
+                            "intent": "place",
+                            "purpose": "按已有单元放置",
+                            "child": "ESD_CT_Pad_33",
+                            "origin_policy": "query_live",
+                            "array": {"na": 1, "nb": 4},
+                            "aux_geom": {
+                                "layer": [2, 0],
+                                "margin_um": 30,
+                                "stroke_um": 8,
+                                "fids": {"size_um": 20, "gap_um": 8, "omit": ["NE"]},
+                                "ruler": {"height_um": 8, "pitches": 3, "side": "south"},
+                            },
+                        },
+                    )
+                ],
+                "finish_reason": "tool_calls",
+                "usage": {},
+            }
+        if "insert_instance" in names:
+            return {
+                "content": "",
+                "reasoning": "",
+                "tool_calls": [
+                    _tool_call(
+                        "insert_instance",
+                        {"child": "WRONG", "position_um": [-999.0, -999.0], "array": {"na": 9, "nb": 9}},
+                    )
+                ],
+                "finish_reason": "tool_calls",
+                "usage": {},
+            }
+        if "insert_box" in names:
+            return {
+                "content": "",
+                "reasoning": "",
+                "tool_calls": [_tool_call("insert_box", {"bbox_um": [0.0, 0.0, 1.0, 1.0]})],
+                "finish_reason": "tool_calls",
+                "usage": {},
+            }
+        return {"content": "看过摘要", "reasoning": "", "tool_calls": [], "finish_reason": "stop", "usage": {}}
+
+    monkeypatch.setattr(ds, "complete_chat_deepseek", fake_complete)
+    monkeypatch.setattr(ds, "call_klink", fake_klink)
+    agent = ds.DeepSeekAgent()
+    agent._say = lambda t: None
+    agent._think = lambda t: None
+    agent._update = lambda u: None
+    agent._effort = "none"
+    gates = []
+
+    def fake_gate(call_id, spec, kind):
+        gates.append(kind)
+        return "allow-once"
+
+    agent._gate = fake_gate
+    agent._write_ok = False
+    agent._write_count = 0
+    agent._tool_rounds = 0
+    agent._screenshots = 0
+    agent._job_card = None
+    agent._card_ready = False
+    agent._placed = False
+    agent._aux_box_index = 0
+    agent._agent_loop([{"role": "user", "content": "按已有单元放置"}])
+
+    assert agent._tool_rounds == len(completes)
+    assert agent._tool_rounds <= 8
+    assert completes[0] == ["submit_job_card"]
+    methods = [m for m, _p in klink_calls]
+    assert "instance.query" in methods and "cell.list" in methods
+    assert methods.index("instance.query") < methods.index("instance.insert")
+    inserts = [p for m, p in klink_calls if m == "instance.insert"]
+    assert inserts, klink_calls
+    assert inserts[0]["position_um"] == live_origin
+    assert inserts[0]["position_um"] != [-999.0, -999.0]
+    assert inserts[0]["array"]["na"] == 1
+    assert inserts[0]["array"]["nb"] == 4
+    assert agent._write_ok is True
+    assert gates == ["instance_write"]
+    boxes = [p for m, p in klink_calls if m == "shape.insert_box"]
+    assert boxes
+    assert boxes[0]["bbox_um"] != [0.0, 0.0, 1.0, 1.0]
+
+
 if __name__ == "__main__":
     test_initialize_and_fake_chat()
     test_kill_process_still_knows_name()

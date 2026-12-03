@@ -451,7 +451,6 @@ V2_STAGE_CAPS = {
     "chat": 3,
     "place": 2,
     "draw": 2,
-    "undo": 2,
 }
 _FAKE_PAD_LO = 0.5
 _FAKE_PAD_HI = 2.0
@@ -549,13 +548,6 @@ def _parse_boxes_um(raw) -> Optional[list]:
     return out
 
 
-def _box_area(box) -> float:
-    target = _as_box4(box)
-    if target is None:
-        return 0.0
-    return max(0.0, target[2] - target[0]) * max(0.0, target[3] - target[1])
-
-
 def fake_pad_reason(
     boxes,
     child_local_bbox=None,
@@ -567,34 +559,26 @@ def fake_pad_reason(
     child = _as_box4(child_local_bbox)
     if child is None:
         return ""
-    child_area = _box_area(child)
+    cl, cb, cr, ct = child
+    child_area = max(0.0, cr - cl) * max(0.0, ct - cb)
     if child_area <= 0:
         return ""
     origin = _as_xy(origin_um)
     if origin is None:
         return ""
-    na, nb, a_um, b_um = 1, 1, [0.0, 0.0], [0.0, 0.0]
-    if array is not None and not isinstance(array, dict):
-        array = {
-            "na": getattr(array, "na", 1),
-            "nb": getattr(array, "nb", 1),
-            "a_um": getattr(array, "a_um", None),
-            "b_um": getattr(array, "b_um", None),
-        }
-    if isinstance(array, dict):
-        try:
-            na = max(1, int(array.get("na") or 1))
-            nb = max(1, int(array.get("nb") or 1))
-        except (TypeError, ValueError):
-            na, nb = 1, 1
-        a_um = _as_xy(array.get("a_um")) or [0.0, 0.0]
-        b_um = _as_xy(array.get("b_um")) or [0.0, 0.0]
+    get = array.get if isinstance(array, dict) else (lambda k, d=None: getattr(array, k, d) if array is not None else d)
+    try:
+        na = max(1, int(get("na") or 1))
+        nb = max(1, int(get("nb") or 1))
+    except (TypeError, ValueError):
+        na, nb = 1, 1
+    a_um = _as_xy(get("a_um")) or [0.0, 0.0]
+    b_um = _as_xy(get("b_um")) or [0.0, 0.0]
     try:
         margin = _FAKE_PAD_MARGIN_UM if margin_um is None else float(margin_um)
     except (TypeError, ValueError):
         margin = _FAKE_PAD_MARGIN_UM
     ox, oy = origin
-    cl, cb, cr, ct = child
     xs: list = []
     ys: list = []
     for j in range(na):
@@ -608,7 +592,7 @@ def fake_pad_reason(
         target = _as_box4(box)
         if target is None:
             continue
-        ratio = _box_area(target) / child_area
+        ratio = (max(0.0, target[2] - target[0]) * max(0.0, target[3] - target[1])) / child_area
         if ratio < _FAKE_PAD_LO or ratio > _FAKE_PAD_HI:
             continue
         cx = (target[0] + target[2]) / 2.0
@@ -1566,7 +1550,14 @@ class DeepSeekAgent(StubAgent):
         return "已收下作业卡 intent=%s purpose=%s。" % (card.intent, card.purpose)
 
     def _prefetch_and_fill(self, card) -> tuple:
-        from job_card import child_local_bbox_um, fill_from_klink_raw, pick_pitch_instance, validate_ready
+        from job_card import (
+            ArraySpec,
+            child_local_bbox_um,
+            expand_aux_geom,
+            fill_from_klink_raw,
+            pick_pitch_instance,
+            validate_ready,
+        )
 
         try:
             info = call_klink("layout.info", {"verbosity": "normal"}) or {}
@@ -1591,21 +1582,43 @@ class DeepSeekAgent(StubAgent):
             fill_from_klink_raw(card, info, instances, cells)
         except ValueError as exc:
             return False, "库中没有可放置的单元（%s）。不是模型漏读。" % exc
-        ready_errors = validate_ready(card)
-        if ready_errors:
-            return False, "库中没有可放置的单元（%s）。不是模型漏读。" % "；".join(ready_errors)
+        inst = pick_pitch_instance(instances, card.child)
+        rows = instances.get("instances") if isinstance(instances, dict) else instances
+        if inst is None:
+            if not isinstance(rows, list):
+                rows = []
+            for item in rows:
+                if not isinstance(item, dict):
+                    continue
+                if str(item.get("child") or item.get("cell") or item.get("name") or "") == child:
+                    inst = item
+                    break
+        if card.origin_policy == "query_live" and _as_xy(card.origin_um) is None and isinstance(inst, dict):
+            origin = _as_xy(inst.get("origin_um")) or _as_xy(inst.get("position_um"))
+            if origin is None and isinstance(inst.get("trans"), dict):
+                origin = _as_xy(inst.get("trans", {}).get("disp_um"))
+            if origin is not None:
+                card.origin_um = origin
+        if _as_xy(card.origin_um) is None:
+            return False, "现场没有可注入的原点 origin_um，已中止。不是模型漏读。"
         try:
             dbu = float(info.get("dbu") or 0.001)
         except (TypeError, ValueError):
             dbu = 0.001
-        inst = pick_pitch_instance(instances, card.child)
-        if inst is None and isinstance(instances, dict):
-            for item in instances.get("instances") or []:
-                if isinstance(item, dict) and str(item.get("child") or "") == str(card.child or ""):
-                    inst = item
-                    break
         if inst is not None:
             self._child_local_bbox = child_local_bbox_um(inst, dbu)
+            if (
+                card.aux_geom is not None
+                and card.origin_um is not None
+                and not card.aux_geom.boxes_um
+                and self._child_local_bbox is not None
+            ):
+                card.aux_geom.boxes_um = expand_aux_geom(
+                    card.aux_geom, self._child_local_bbox, card.origin_um, card.array or ArraySpec()
+                )
+        ready_errors = validate_ready(card)
+        if ready_errors:
+            return False, "库中没有可放置的单元（%s）。不是模型漏读。" % "；".join(ready_errors)
         summary = "\n".join(
             [
                 summarize_layout_info(info if isinstance(info, dict) else {}),
@@ -1669,19 +1682,11 @@ class DeepSeekAgent(StubAgent):
                     args["layer"] = layer[0]
                 if args.get("datatype") is None:
                     args["datatype"] = layer[1]
+        elif name == "insert_polygon":
+            args.pop("points_um", None)
+        elif name == "transform_instances":
+            args.pop("move_um", None)
         return args
-
-    def _fake_pad_reject(self, box) -> str:
-        card = getattr(self, "_job_card", None)
-        aux = getattr(card, "aux_geom", None) if card is not None else None
-        margin = getattr(aux, "margin_um", None) if aux is not None else None
-        return fake_pad_reason(
-            [box] if box is not None else [],
-            child_local_bbox=getattr(self, "_child_local_bbox", None),
-            origin_um=getattr(card, "origin_um", None) if card is not None else None,
-            array=getattr(card, "array", None) if card is not None else None,
-            margin_um=margin,
-        )
 
     def _parse_tool_args(self, call: dict) -> dict:
         fn = call.get("function") if isinstance(call.get("function"), dict) else {}
@@ -1772,7 +1777,15 @@ class DeepSeekAgent(StubAgent):
             )
             return spoken, ""
         if name == "insert_box":
-            refused = self._fake_pad_reject(args.get("bbox_um"))
+            card = getattr(self, "_job_card", None)
+            aux = getattr(card, "aux_geom", None) if card is not None else None
+            refused = fake_pad_reason(
+                [args.get("bbox_um")] if args.get("bbox_um") is not None else [],
+                child_local_bbox=getattr(self, "_child_local_bbox", None),
+                origin_um=getattr(card, "origin_um", None) if card is not None else None,
+                array=getattr(card, "array", None) if card is not None else None,
+                margin_um=getattr(aux, "margin_um", None) if aux is not None else None,
+            )
             if refused:
                 self._update(
                     {
@@ -1823,10 +1836,10 @@ class DeepSeekAgent(StubAgent):
         try:
             before = int(getattr(self, "_write_count", 0) or 0)
             spoken, shot = self._exec_model_tool(name, args, kind)
-            if name in ("insert_instance", "transform_instances") and int(
-                getattr(self, "_write_count", 0) or 0
-            ) > before:
-                self._placed = True
+            if name == "insert_instance" and int(getattr(self, "_write_count", 0) or 0) > before:
+                intent = str(getattr(getattr(self, "_job_card", None), "intent", "") or "")
+                if intent in ("place", "replicate"):
+                    self._placed = True
             self._update(
                 {
                     "sessionUpdate": "tool_call_update",
@@ -1995,7 +2008,7 @@ class DeepSeekAgent(StubAgent):
                 return "本轮写入已达上限。", ""
             pts = args.get("points_um")
             if not (isinstance(pts, list) and len(pts) >= 3):
-                return "insert_polygon 需要至少 3 个 points_um。", ""
+                return "insert_polygon 需要至少 3 个 points_um，不会代填顶点。", ""
             layer = int(args.get("layer") if args.get("layer") is not None else 2)
             datatype = int(args.get("datatype") if args.get("datatype") is not None else 0)
             info = call_klink("layout.info", {"verbosity": "summary"}) or {}

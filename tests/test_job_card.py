@@ -86,6 +86,10 @@ def test_validate_submit_only_intent_purpose():
     assert validate_submit({"purpose": "缺 intent"}) != []
     assert validate_submit({"intent": "place"}) != []
     assert validate_submit("nope") != []
+    assert validate_submit({"intent": "place", "purpose": "x", "origin_um": [0, 0]}) != []
+    assert validate_submit({"intent": "place", "purpose": "x", "pitch_um": [190, 0]}) != []
+    assert validate_submit({"intent": "place", "purpose": "x", "boxes_um": [[0, 0, 1, 1]]}) != []
+    assert validate_submit({"intent": "place", "purpose": "x", "aux_geom": {"boxes_um": [[0, 0, 1, 1]]}}) != []
 
 
 def test_validate_ready_requires_full_fields_and_west_gap_origin():

@@ -326,6 +326,12 @@ def validate_submit(payload: Any) -> list:
         errors.append("purpose is required")
     elif len(str(purpose)) > 200:
         errors.append("purpose exceeds 200 characters")
+    for key in ("origin_um", "pitch_um", "boxes_um"):
+        if key in payload:
+            errors.append("%s must not be set on submit" % key)
+    aux = payload.get("aux_geom")
+    if isinstance(aux, dict) and "boxes_um" in aux:
+        errors.append("boxes_um must not be set on submit")
     return errors
 
 
