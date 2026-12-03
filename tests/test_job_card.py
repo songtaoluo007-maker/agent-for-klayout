@@ -14,6 +14,7 @@ sys.path.insert(0, str(ROOT / "plugin" / "python"))
 from job_card import (  # noqa: E402
     ACCEPT_LAST_CHIP,
     SAVE_CHIP,
+    SEE_CHIP,
     CAPSULE_ALIASES,
     CAPSULE_MAP,
     CAPSULE_NEED_MODEL,
@@ -211,6 +212,8 @@ def test_capsule_map_keys_are_dock_suggestion_labels():
     assert ACCEPT_LAST_CHIP not in CAPSULE_MAP
     assert SAVE_CHIP not in labels
     assert SAVE_CHIP not in CAPSULE_MAP
+    assert SEE_CHIP not in labels
+    assert SEE_CHIP not in CAPSULE_MAP
     assert "画个方块" in CAPSULE_MAP
     assert "按现有阵列再往北放一排" in CAPSULE_MAP
     assert "按现有阵列再往南放一排" in CAPSULE_MAP
@@ -241,11 +244,13 @@ def test_capsule_map_keys_are_dock_suggestion_labels():
         assert key in CAPSULE_MAP
     assert resolve_capsule("验收刚才") is None
     assert resolve_capsule("保存版图") is None
+    assert resolve_capsule("当前画布里是什么") is None
     assert resolve_capsule("画多边形 0,0 30,0 15,25 到 2/0") is None
     assert resolve_capsule("把 ESD_CT_Pad_33 按现有 190 µm 列距放到左侧空地") is None
     assert "画多边形" not in CAPSULE_MAP
     assert ACCEPT_LAST_CHIP not in CAPSULE_ALIASES
     assert SAVE_CHIP not in CAPSULE_ALIASES
+    assert SEE_CHIP not in CAPSULE_ALIASES
 
 
 def test_parse_typed_place_pins_child_and_west_gap():

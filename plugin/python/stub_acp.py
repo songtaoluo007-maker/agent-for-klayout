@@ -240,6 +240,12 @@ class StubAgent:
             return "draw_box"
         if any(k in t for k in ("保存版图", "保存gds", "保存 gds", "layout.save")):
             return "save_gds"
+        try:
+            from job_card import SEE_CHIP
+        except Exception:
+            SEE_CHIP = "当前画布里是什么"
+        if intent_text(text).strip() == SEE_CHIP:
+            return "see"
         if any(k in t for k in ("当前选中", "选中了什么", "选了什么", "有没有选中", "看选中")):
             return "selection"
         if any(k in t for k in ("搜索", "上网搜", "网上搜", "网上查", "联网搜", "google", "bing")):
@@ -337,10 +343,15 @@ class StubAgent:
 
     def _craft_reply(self, text: str) -> Optional[str]:
         from craft import dispatch
-        from job_card import ACCEPT_LAST_CHIP, SAVE_CHIP, parse_typed_place, resolve_capsule
+        from job_card import ACCEPT_LAST_CHIP, SAVE_CHIP, SEE_CHIP, parse_typed_place, resolve_capsule
 
         blob = (text or "").strip()
-        if not blob or blob in (ACCEPT_LAST_CHIP, SAVE_CHIP) or resolve_capsule(blob) or parse_typed_place(blob):
+        if (
+            not blob
+            or blob in (ACCEPT_LAST_CHIP, SAVE_CHIP, SEE_CHIP)
+            or resolve_capsule(blob)
+            or parse_typed_place(blob)
+        ):
             return None
         try:
             from klink_bridge import parse_typed_polygon

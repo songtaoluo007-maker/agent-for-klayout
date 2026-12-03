@@ -1357,11 +1357,11 @@ class DeepSeekAgent(StubAgent):
 
     def _try_craft_howto(self, messages, spoken_bits=None) -> Optional[str]:
         from craft import dispatch
-        from job_card import ACCEPT_LAST_CHIP, SAVE_CHIP, parse_typed_place, resolve_capsule
+        from job_card import ACCEPT_LAST_CHIP, SAVE_CHIP, SEE_CHIP, parse_typed_place, resolve_capsule
 
         name = self._user_prompt_text(messages)
         if (
-            name in (ACCEPT_LAST_CHIP, SAVE_CHIP)
+            name in (ACCEPT_LAST_CHIP, SAVE_CHIP, SEE_CHIP)
             or resolve_capsule(name)
             or parse_typed_polygon(name)
             or parse_typed_place(name)
@@ -1392,6 +1392,9 @@ class DeepSeekAgent(StubAgent):
             self._emit_usage()
             return spoken or "已结束这一轮。"
         spoken_bits = []
+        if self._try_see_chip(messages, spoken_bits):
+            self._emit_usage()
+            return "\n".join(bit for bit in spoken_bits if bit).strip() or "已结束这一轮。"
         for _round in range(MAX_TOOL_ROUNDS):
             if getattr(self, "_cancelled", False):
                 break
@@ -1713,6 +1716,41 @@ class DeepSeekAgent(StubAgent):
         )
         return spoken or ""
 
+    def _try_see_chip(self, messages, spoken_bits: list) -> bool:
+        from job_card import SEE_CHIP
+
+        raw = self._user_prompt_text(messages)
+        if raw != SEE_CHIP:
+            return False
+        self._capsule_exact = True
+        before = int(getattr(self, "_screenshots", 0) or 0)
+        spoken, shot = self._run_model_tool(self._synthetic_call("screenshot", {}, "capsule_see"))
+        if not shot:
+            note = spoken or "没有截到当前视口。"
+            spoken_bits.append(note)
+            self._say(note)
+            refused = int(getattr(self, "_screenshots", 0) or 0) == before
+            self._stage = "aborted" if refused else "done"
+            return True
+        extra = (
+            "[当前视口截图只作辅助判断，无多边形坐标]\n"
+            + (spoken or "")
+            + "\n只描述你真正看见的当前视口：图形、文字、走线、焊盘、标注；看不清就说看不清。"
+            "不要发明客户 PDK，不要假装看见视口以外，不要建议改 GDS。"
+        )
+        messages.append({"role": "user", "content": extra})
+        messages[:] = with_deepseek_image(messages, shot)
+        turn = self._complete_turn(messages, tools=[], tool_choice=None)
+        content = (turn.get("content") or "").strip()
+        if content:
+            self._say(content)
+            spoken_bits.append(content)
+        else:
+            spoken_bits.append(spoken)
+            self._say(spoken)
+        self._stage = "done"
+        return True
+
     def _try_exact_capsule(self, messages, spoken_bits: list) -> bool:
         from job_card import (
             ACCEPT_LAST_CHIP,
@@ -1745,6 +1783,8 @@ class DeepSeekAgent(StubAgent):
                 self._say(spoken)
             self._stage = "done"
             self._capsule_exact = True
+            return True
+        if self._try_see_chip(messages, spoken_bits):
             return True
         parsed_poly = parse_typed_polygon(raw)
         if parsed_poly:

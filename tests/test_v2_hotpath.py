@@ -837,6 +837,153 @@ def test_v2_draw_short_capsule_zero_model_rounds(monkeypatch, tmp_path):
         assert any(m == "shape.insert_box" for m, _p in klink_calls)
 
 
+def test_v2_see_chip_screenshot_then_one_describe(monkeypatch, tmp_path):
+    sys.path.insert(0, str(PY_DIR))
+    monkeypatch.setenv("AGENT_CHANNEL_HOME", str(tmp_path))
+    monkeypatch.setenv("AGENT_CHANNEL_LAYOUT", str(tmp_path / "x.gds"))
+    monkeypatch.setenv("AGENT_CHANNEL_LOOP", "v2")
+    monkeypatch.delenv("AGENT_CHANNEL_DEEPSEEK_FAKE", raising=False)
+    import deepseek_acp as ds
+
+    klink_calls = []
+    completes = []
+    gated = []
+    spoken = []
+
+    def fake_klink(method, params=None, timeout=20.0):
+        klink_calls.append((method, dict(params or {})))
+        if method == "view.viewport":
+            return {"bbox_um": [0.0, 0.0, 10.0, 10.0], "width_px": 100, "height_px": 40}
+        if method == "view.screenshot":
+            return {
+                "mode": "base64",
+                "width_px": 100,
+                "height_px": 40,
+                "bytes": 12,
+                "data_url": "data:image/png;base64,QUJD",
+            }
+        return {}
+
+    def fake_complete(messages, effort="none", tools=None, tool_choice=None):
+        names = [t["function"]["name"] for t in (tools or [])]
+        completes.append(list(names))
+        if names:
+            raise AssertionError("see chip must not choose tools %s" % names)
+        blob = json.dumps(messages, ensure_ascii=False)
+        assert "image_url" in blob or "data:image" in blob
+        return {
+            "content": "看见一排焊盘。",
+            "reasoning": "",
+            "tool_calls": [],
+            "finish_reason": "stop",
+            "usage": {},
+        }
+
+    monkeypatch.setattr(ds, "complete_chat_deepseek", fake_complete)
+    monkeypatch.setattr(ds, "call_klink", fake_klink)
+    agent = ds.DeepSeekAgent()
+    agent._say = lambda t: spoken.append(t)
+    agent._think = lambda t: None
+    agent._update = lambda u: None
+    agent._effort = "none"
+    agent._gate = lambda call_id, spec, kind: gated.append(kind) or "allow-once"
+    reply = agent._agent_loop([{"role": "user", "content": "当前画布里是什么"}])
+
+    assert agent._stage == "done"
+    assert agent._tool_rounds == 1
+    assert completes == [[]]
+    assert "see" in gated
+    assert any(m == "view.screenshot" for m, _p in klink_calls)
+    blob = "\n".join(spoken) + "\n" + (reply or "")
+    assert "看见一排焊盘" in blob
+    assert "已收下作业卡" not in blob
+    assert agent._screenshots == 1
+    stored = agent._store.load_cards()
+    assert not any(str(c.get("intent") or "") == "inspect" for c in stored)
+
+
+def test_v2_see_chip_denied_skips_model(monkeypatch, tmp_path):
+    sys.path.insert(0, str(PY_DIR))
+    monkeypatch.setenv("AGENT_CHANNEL_HOME", str(tmp_path))
+    monkeypatch.setenv("AGENT_CHANNEL_LAYOUT", str(tmp_path / "x.gds"))
+    monkeypatch.setenv("AGENT_CHANNEL_LOOP", "v2")
+    monkeypatch.delenv("AGENT_CHANNEL_DEEPSEEK_FAKE", raising=False)
+    import deepseek_acp as ds
+
+    klink_calls = []
+    completes = []
+    spoken = []
+
+    def fake_klink(method, params=None, timeout=20.0):
+        klink_calls.append((method, dict(params or {})))
+        if method == "view.screenshot":
+            return {"data_url": "data:image/png;base64,QUJD"}
+        return {}
+
+    def fake_complete(messages, effort="none", tools=None, tool_choice=None):
+        names = [t["function"]["name"] for t in (tools or [])]
+        completes.append(list(names))
+        raise AssertionError("denied see chip must not call the model, got %s" % names)
+
+    monkeypatch.setattr(ds, "complete_chat_deepseek", fake_complete)
+    monkeypatch.setattr(ds, "call_klink", fake_klink)
+    agent = ds.DeepSeekAgent()
+    agent._say = lambda t: spoken.append(t)
+    agent._think = lambda t: None
+    agent._update = lambda u: None
+    agent._effort = "none"
+    agent._gate = lambda call_id, spec, kind: "denied"
+    reply = agent._agent_loop([{"role": "user", "content": "当前画布里是什么"}])
+
+    assert agent._tool_rounds == 0
+    assert agent._stage == "aborted"
+    assert completes == []
+    assert not any(m == "view.screenshot" for m, _p in klink_calls)
+    blob = "\n".join(spoken) + "\n" + (reply or "")
+    assert blob.strip()
+    assert "看见一排焊盘" not in blob
+
+
+def test_v2_tailed_canvas_question_is_not_see_chip(monkeypatch, tmp_path):
+    sys.path.insert(0, str(PY_DIR))
+    monkeypatch.setenv("AGENT_CHANNEL_HOME", str(tmp_path))
+    monkeypatch.setenv("AGENT_CHANNEL_LAYOUT", str(tmp_path / "x.gds"))
+    monkeypatch.setenv("AGENT_CHANNEL_LOOP", "v2")
+    monkeypatch.delenv("AGENT_CHANNEL_DEEPSEEK_FAKE", raising=False)
+    import deepseek_acp as ds
+
+    klink_calls = []
+    completes = []
+
+    def fake_klink(method, params=None, timeout=20.0):
+        klink_calls.append((method, dict(params or {})))
+        return {}
+
+    def fake_complete(messages, effort="none", tools=None, tool_choice=None):
+        names = [t["function"]["name"] for t in (tools or [])]
+        completes.append(list(names))
+        return {
+            "content": "请先查询版图。",
+            "reasoning": "",
+            "tool_calls": [],
+            "finish_reason": "stop",
+            "usage": {},
+        }
+
+    monkeypatch.setattr(ds, "complete_chat_deepseek", fake_complete)
+    monkeypatch.setattr(ds, "call_klink", fake_klink)
+    agent = ds.DeepSeekAgent()
+    agent._say = lambda t: None
+    agent._think = lambda t: None
+    agent._update = lambda u: None
+    agent._effort = "none"
+    agent._gate = lambda call_id, spec, kind: "allow-once"
+    agent._agent_loop([{"role": "user", "content": "你能告诉我当前画布里的是什么东西吗"}])
+
+    assert completes
+    assert not any(m == "view.screenshot" for m, _p in klink_calls)
+
+
 def test_v2_save_chip_zero_model_rounds(monkeypatch, tmp_path):
     sys.path.insert(0, str(PY_DIR))
     monkeypatch.setenv("AGENT_CHANNEL_HOME", str(tmp_path))

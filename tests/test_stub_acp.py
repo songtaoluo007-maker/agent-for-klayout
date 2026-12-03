@@ -136,6 +136,7 @@ def test_canvas_question_is_info():
 
     agent = StubAgent()
     assert agent._classify("目前画布上你看到了什么") == "project"
+    assert agent._classify("当前画布里是什么") == "see"
     assert agent._classify("你能告诉我当前画布里的是什么东西吗") == "project"
     assert agent._classify("读一下当前工程源码") == "project"
     assert agent._classify("识别当前视口") == "see"

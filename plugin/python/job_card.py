@@ -383,6 +383,7 @@ CAPSULE_NEED_MODEL = frozenset()
 
 ACCEPT_LAST_CHIP = "验收刚才"
 SAVE_CHIP = "保存版图"
+SEE_CHIP = "当前画布里是什么"
 # Button text; click still sends the CAPSULE_MAP key (exact match).
 CHIP_LABELS = {
     "按已有单元放置": "放置单元",

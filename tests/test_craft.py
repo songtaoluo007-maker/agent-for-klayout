@@ -48,6 +48,7 @@ def test_dispatch_skips_exact_capsules():
     assert dispatch("读一下当前工程源码") is None
     assert dispatch("验收刚才") is None
     assert dispatch("保存版图") is None
+    assert dispatch("当前画布里是什么") is None
     assert dispatch("放置单元") is None
     assert dispatch("在当前视口中心画一个 10 微米的方块到 2/0") is None
     assert dispatch("看选中") is None
