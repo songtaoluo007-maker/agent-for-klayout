@@ -1,0 +1,185 @@
+"""L1.5 layout-craft skill: practitioner rules as retrieval + guards.
+
+Not the official KLayout manual. Not a customer PDK.
+Injected as an extra system message; L0 SYSTEM stays byte-frozen.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from typing import Optional
+
+CRAFT_MARK = "【版图师心得】"
+CRAFT_MAX_CHARS = 900
+
+CORE = (
+    CRAFT_MARK
+    + "传统洁净间/论坛做法，不是客户 PDK，也不是官网手册。\n"
+    "- 重复结构用已有 cell 的 insert_instance（Array Instance），不要复制多边形或手画大矩形冒充焊盘。\n"
+    "- 阵列的是 cell，不是某一层。\n"
+    "- 默认 Edit in place：点进去改的是子 cell，所有实例一起变。改位置/行列要改实例本身。\n"
+    "- GDS 没有圆图元；文字工具默认不上掩模。本助手不能 insert_text / insert_pcell / cell.create / flatten。\n"
+    "- GDS 阵列是整块 AREF，不能改其中一颗；不要默认存盘，不要改 dbu。"
+)
+
+_EXTRAS = (
+    (
+        re.compile(r"lyp|层颜色|图层颜色|layer\s*propert", re.I),
+        "- 层颜色在 .lyp / Save Layer Properties，不进 GDS。",
+    ),
+    (
+        re.compile(r"oasis|\.oas\b|gds\s*vs", re.I),
+        "- OASIS 通常更小且保留层名；有的机台仍要 GDS，编辑用 OAS、导出前再转。",
+    ),
+    (
+        re.compile(r"\bdbu\b|数据库单位", re.I),
+        "- 画完不要改 Database Unit，多边形会按比例缩放。",
+    ),
+)
+
+_ANSWER_EDIT = (
+    "这是 Edit in place：默认点进去改的是子 cell 定义，所有实例一起变。"
+    "要改这一颗的位置、旋转或阵列，先 View → Select top level objects，"
+    "或把层次降到能看见 cell 框再点实例。"
+    "本助手不能替你点工具栏，也不能改 AREF 里的单独一颗。"
+)
+_ANSWER_ARRAY = (
+    "阵列的是 cell，不是某一层。先做一个单元，再 Instance → Array Instance。"
+    "往被阵列的 cell 里加图形，整排都会出现。"
+    "把某层拿去阵列不会得到另一层的阵列。周期必须大于 cell 尺寸，且不要重叠。"
+)
+_ANSWER_TEXT = (
+    "文字工具默认是注释，只有多边形才上掩模。"
+    "传统做法是 Convert to PCell → BASIC.TEXT。"
+    "本助手不开放 insert_text / insert_pcell，不能替你把字变成掩模多边形。"
+)
+_ANSWER_CIRCLE = (
+    "GDS 没有圆图元。洁净间做法是方块 → Convert to PCell → BASIC.CIRCLE，"
+    "送光罩前再 Convert to Static Cell。"
+    "本助手不能 insert_pcell，也不会用手画大方块冒充圆。"
+)
+_ANSWER_AREF = (
+    "GDS 阵列是一整块 AREF，不能单独改其中一颗。"
+    "人工会 Edit → Selection → Resolve Arrays 或 Make Cell Variants。"
+    "本助手不能点这些菜单，也不能 flatten；要再放一排请用已有 cell 的 insert_instance。"
+)
+_ANSWER_INSTANCE = (
+    "不要靠复制粘贴铺相同多边形。正确做法是先做一个 cell，再在父 cell 里 Instance 它。"
+    "改子 cell 里的图形，所有实例一起变。本助手放置已有单元走 insert_instance，不手画焊盘。"
+)
+_ANSWER_LYP = (
+    "Layers / Layer Toolbox 只改显示，不改 GDS。"
+    "要记住颜色：File → Save Layer Properties（.lyp），或让同名 .lyp 跟 GDS 一起自动加载。"
+)
+_ANSWER_DBU = (
+    "画完不要改 Database Unit，多边形会按比例缩放。"
+    "本机样例 dbu=0.001（1 nm）。本助手不会改 dbu。"
+)
+_ANSWER_SAVE = (
+    "默认可撤销、默认不存盘。关掉 KLayout 且不保存，磁盘上的 GDS 不变。"
+    "只有你明确说「保存版图」才 save_gds。"
+)
+_ANSWER_EDIT_MODE = (
+    "默认经常是只读查看器。要改图必须进编辑模式：klayout_app.exe -e，"
+    "或 Preferences → Editing mode → Use Editing Mode by default 后重启。"
+)
+
+_HOWTO = (
+    (re.compile(r"edit\s*in\s*place|就地编辑|改一个.{0,6}全变|点进去.{0,6}全变|所有实例一起", re.I), _ANSWER_EDIT),
+    (re.compile(r"改实例|实例属性|select\s*top\s*level|层次.*(阵列|实例)", re.I), _ANSWER_EDIT),
+    (re.compile(r"阵列.{0,8}(层|图层)|把.{0,6}层.{0,8}阵列|(层|图层).{0,8}阵列", re.I), _ANSWER_ARRAY),
+    (re.compile(r"怎么.{0,6}(阵列|instance\s*array)|如何.{0,6}阵列|array\s*instance", re.I), _ANSWER_ARRAY),
+    (re.compile(r"文字.{0,8}(掩模|上板|上图|打印)|文本工具|insert_text|印字", re.I), _ANSWER_TEXT),
+    (re.compile(r"画圆|圆形|pcell|basic\.circle|没有圆", re.I), _ANSWER_CIRCLE),
+    (re.compile(r"阵列里的?(一颗|一个|单个)|拆阵列|打散阵列|resolve\s*arrays|cell\s*variants", re.I), _ANSWER_AREF),
+    (re.compile(r"复制粘贴|copy\s*paste|实例和单元|cell.{0,4}instance", re.I), _ANSWER_INSTANCE),
+    (re.compile(r"层颜色|\.lyp|layer\s*propert", re.I), _ANSWER_LYP),
+    (re.compile(r"\bdbu\b|数据库单位", re.I), _ANSWER_DBU),
+    (re.compile(r"默认存盘|会不会保存|不保存|save_gds", re.I), _ANSWER_SAVE),
+    (re.compile(r"编辑模式|viewer\s*only|只读查看", re.I), _ANSWER_EDIT_MODE),
+)
+
+_REFUSE = (
+    (re.compile(r"画(个|一个)?圆|转成圆|basic\.circle|insert_pcell", re.I), _ANSWER_CIRCLE),
+    (re.compile(r"(写|插|加|做)(个)?(文字|文本)|文字上(掩模|板)|insert_text", re.I), _ANSWER_TEXT),
+    (re.compile(r"拆(开|掉)?阵列|打散阵列|resolve\s*arrays|只改(阵列里)?(的)?(一颗|一个)", re.I), _ANSWER_AREF),
+    (re.compile(r"新建(一个)?(cell|单元)|创建单元|cell\.create", re.I), "本助手不开放 cell.create。请用已有单元 insert_instance。"),
+    (re.compile(r"改(数据库单位|dbu)|把 dbu", re.I), _ANSWER_DBU),
+    (re.compile(r"flatten|打平层次|打平版图", re.I), "本助手不开放 flatten。层次要留着；重复结构用 instance，不要打平再复制多边形。"),
+    (re.compile(r"(把|将)?.{0,8}(层|图层|[0-9]+/[0-9]+).{0,8}(做)?阵列", re.I), _ANSWER_ARRAY),
+)
+
+_QUESTION = re.compile(r"怎么|如何|为什么|为何|什么意思|是不是|吗\b|？|\?")
+
+
+@dataclass(frozen=True)
+class CraftHit:
+    kind: str
+    spoken: str
+    rule: str = ""
+
+
+def _capsule_like(text: str) -> bool:
+    blob = (text or "").strip()
+    if not blob:
+        return False
+    try:
+        from job_card import CAPSULE_MAP
+    except Exception:
+        return False
+    if blob in CAPSULE_MAP:
+        return True
+    for name in CAPSULE_MAP:
+        if len(name) >= 4 and name in blob:
+            return True
+    return False
+
+
+def format_craft(user_text: str = "") -> str:
+    lines = [CORE]
+    blob = user_text or ""
+    extra = 0
+    for pattern, line in _EXTRAS:
+        if extra >= 2:
+            break
+        if pattern.search(blob):
+            lines.append(line)
+            extra += 1
+    text = "\n".join(lines)
+    if len(text) > CRAFT_MAX_CHARS:
+        return text[: CRAFT_MAX_CHARS - 1] + "…"
+    return text
+
+
+def dispatch(user_text: str) -> Optional[CraftHit]:
+    blob = " ".join((user_text or "").split())
+    if not blob or _capsule_like(blob):
+        return None
+    for pattern, spoken in _REFUSE:
+        if pattern.search(blob):
+            return CraftHit("refuse", spoken, "refuse")
+    if _QUESTION.search(blob) or blob.startswith("心得"):
+        for pattern, spoken in _HOWTO:
+            if pattern.search(blob):
+                return CraftHit("howto", spoken, "howto")
+    for pattern, spoken in _HOWTO:
+        if pattern.search(blob) and not re.search(r"画|放|插入|保存|平移", blob):
+            return CraftHit("howto", spoken, "howto")
+    return None
+
+
+def guard_submit(args: Optional[dict], user_text: str = "") -> tuple[Optional[dict], Optional[str]]:
+    """Return (patched_args, abort_spoken). Either may be None."""
+    raw = dict(args or {})
+    purpose = str(raw.get("purpose") or "")
+    intent = str(raw.get("intent") or "")
+    blob = " ".join((user_text or purpose).split())
+    if intent in ("inspect", "chat", "undo"):
+        return None, None
+    for pattern, spoken in _REFUSE:
+        if pattern.search(blob) or pattern.search(purpose):
+            return None, spoken
+    if intent == "draw" and re.search(r"阵列|复刻|拷贝单元|insert_instance", purpose):
+        return None, _ANSWER_INSTANCE
+    return None, None

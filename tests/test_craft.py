@@ -1,0 +1,167 @@
+"""L1.5 craft skill: practitioner 心得 as retrieval, 0-round answers, submit guards."""
+
+from __future__ import annotations
+
+import hashlib
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "plugin" / "python"))
+
+from craft import (  # noqa: E402
+    CRAFT_MARK,
+    CraftHit,
+    dispatch,
+    format_craft,
+    guard_submit,
+)
+from job_card import CAPSULE_MAP  # noqa: E402
+
+
+def test_format_craft_is_practitioner_not_manual_or_pdk():
+    text = format_craft("查询版图")
+    assert text.startswith(CRAFT_MARK)
+    assert "官网手册" in text
+    assert "客户 PDK" in text
+    assert "insert_instance" in text
+    assert "Edit in place" in text
+    assert "AREF" in text
+    assert "doc.html" not in text
+    assert "不得重叠" not in text
+    assert "设计规则" not in text
+    assert len(text) <= 900
+
+
+def test_format_craft_retrieves_lyp_extra():
+    text = format_craft("层颜色怎么存")
+    assert ".lyp" in text
+    assert text.count("- ") >= 6
+
+
+def test_dispatch_skips_exact_capsules():
+    for name in CAPSULE_MAP:
+        assert dispatch(name) is None
+    assert dispatch("按现有阵列再放一排") is None
+    assert dispatch("帮我按已有单元放置") is None
+
+
+def test_dispatch_howto_edit_in_place():
+    hit = dispatch("为什么改一个全变了")
+    assert isinstance(hit, CraftHit)
+    assert hit.kind == "howto"
+    assert "Edit in place" in hit.spoken
+    assert "Select top level objects" in hit.spoken
+
+
+def test_dispatch_refuse_circle_and_layer_array():
+    circle = dispatch("画个圆")
+    assert circle is not None
+    assert "没有圆图元" in circle.spoken
+    assert "insert_pcell" in circle.spoken
+    layer = dispatch("把 2/0 层阵列一下")
+    assert layer is not None
+    assert "不是某一层" in layer.spoken or "不是某一层" in format_craft()
+    assert "cell" in layer.spoken
+
+
+def test_dispatch_aref_and_text():
+    aref = dispatch("怎么只改阵列里的一颗")
+    assert aref is not None
+    assert "AREF" in aref.spoken
+    assert "flatten" in aref.spoken
+    text = dispatch("文字为什么不上掩模")
+    assert text is not None
+    assert "多边形" in text.spoken
+    assert "insert_text" in text.spoken
+
+
+def test_guard_submit_aborts_circle_draw_not_box_capsule():
+    patched, abort = guard_submit({"intent": "draw", "purpose": "画个圆"}, "画个圆")
+    assert patched is None
+    assert abort and "圆" in abort
+    patched, abort = guard_submit({"intent": "draw", "purpose": "在当前视口中心画一个 10 微米的方块到 2/0"}, "画个方块")
+    assert abort is None
+    patched, abort = guard_submit({"intent": "inspect", "purpose": "查询当前版图"}, "查询版图")
+    assert abort is None
+
+
+def test_v2_craft_howto_zero_model_rounds(monkeypatch, tmp_path):
+    monkeypatch.setenv("AGENT_CHANNEL_HOME", str(tmp_path))
+    monkeypatch.setenv("AGENT_CHANNEL_LAYOUT", str(tmp_path / "x.gds"))
+    monkeypatch.setenv("AGENT_CHANNEL_LOOP", "v2")
+    monkeypatch.delenv("AGENT_CHANNEL_DEEPSEEK_FAKE", raising=False)
+    import deepseek_acp as ds
+
+    completes = []
+    spoken = []
+
+    def boom(*_a, **_k):
+        completes.append("called")
+        raise AssertionError("craft howto must not call the model")
+
+    monkeypatch.setattr(ds, "complete_chat_deepseek", boom)
+    agent = ds.DeepSeekAgent()
+    agent._say = lambda t: spoken.append(t)
+    agent._think = lambda t: None
+    agent._update = lambda u: None
+    agent._effort = "none"
+    reply = agent._agent_loop([{"role": "user", "content": "为什么改一个全变了"}])
+    assert completes == []
+    assert agent._tool_rounds == 0
+    assert "Edit in place" in reply
+    assert "Edit in place" in "\n".join(spoken)
+    assert agent._stage == "done"
+    assert agent._capsule_exact is True
+
+
+def test_v2_craft_does_not_steal_inspect_capsule(monkeypatch, tmp_path):
+    monkeypatch.setenv("AGENT_CHANNEL_HOME", str(tmp_path))
+    monkeypatch.setenv("AGENT_CHANNEL_LAYOUT", str(tmp_path / "x.gds"))
+    monkeypatch.setenv("AGENT_CHANNEL_LOOP", "v2")
+    import deepseek_acp as ds
+
+    klink_calls = []
+
+    def fake_klink(method, params=None, timeout=20.0):
+        klink_calls.append(method)
+        if method == "layout.info":
+            return {
+                "has_view": True,
+                "cell": "00_new",
+                "file": str(tmp_path / "x.gds"),
+                "dbu": 0.001,
+                "layers": [{"layer": 2, "datatype": 0}],
+                "top_cells": ["00_new"],
+            }
+        return {}
+
+    monkeypatch.setattr(ds, "complete_chat_deepseek", lambda *a, **k: (_ for _ in ()).throw(AssertionError("no model")))
+    monkeypatch.setattr(ds, "call_klink", fake_klink)
+    agent = ds.DeepSeekAgent()
+    agent._say = lambda t: None
+    agent._think = lambda t: None
+    agent._update = lambda u: None
+    agent._effort = "none"
+    agent._gate = lambda call_id, spec, kind: "allow-once"
+    reply = agent._agent_loop([{"role": "user", "content": "查询版图"}])
+    assert "layout.info" in klink_calls
+    assert "Edit in place" not in (reply or "")
+
+
+def test_assemble_injects_craft_without_rewriting_l0(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENT_CHANNEL_HOME", str(tmp_path))
+    from memory_store import MemoryStore
+
+    l0 = "L0-SYSTEM-MUST-NOT-CHANGE"
+    store = MemoryStore(str(tmp_path / "chip.gds"), root=tmp_path)
+    msgs = store.assemble_messages(l0, "怎么做阵列", loop_mode="v2")
+    assert msgs[0]["content"] == l0
+    assert msgs[0]["content"] is l0
+    extra = [m["content"] for m in msgs[1:] if m["role"] == "system"]
+    assert any(CRAFT_MARK in text for text in extra)
+    from deepseek_acp import SYSTEM
+
+    assert hashlib.sha256(SYSTEM.encode("utf-8")).hexdigest() == (
+        "3278e01f7c0cdcee77715ff1a069bef90848b2c79efcfb0bf5acfaadb312eb23"
+    )

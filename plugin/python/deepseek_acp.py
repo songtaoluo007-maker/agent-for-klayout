@@ -1354,9 +1354,30 @@ class DeepSeekAgent(StubAgent):
             self._last_thought = (self._last_thought or "") + reasoning
         return turn
 
+    def _try_craft_howto(self, messages, spoken_bits=None) -> Optional[str]:
+        from craft import dispatch
+        from job_card import CAPSULE_MAP
+
+        name = self._user_prompt_text(messages)
+        if name in CAPSULE_MAP:
+            return None
+        hit = dispatch(name)
+        if hit is None:
+            return None
+        self._say(hit.spoken)
+        if spoken_bits is not None:
+            spoken_bits.append(hit.spoken)
+        self._stage = "done"
+        self._capsule_exact = True
+        return hit.spoken
+
     def _agent_loop(self, messages: list) -> str:
         if _agent_loop_mode() == "v2":
             return self._agent_loop_v2(messages)
+        howto = self._try_craft_howto(messages)
+        if howto:
+            self._emit_usage()
+            return howto
         spoken_bits = []
         for _round in range(MAX_TOOL_ROUNDS):
             if getattr(self, "_cancelled", False):
@@ -1469,6 +1490,8 @@ class DeepSeekAgent(StubAgent):
                             self._say(spoken_bits[-1])
                         return finish()
                     continue
+                if self._try_craft_howto(messages, spoken_bits):
+                    return finish()
                 turn = self._complete_turn(
                     messages,
                     tools=[SUBMIT_JOB_CARD_TOOL],
@@ -1730,8 +1753,15 @@ class DeepSeekAgent(StubAgent):
             self._stage = "done"
 
     def _accept_job_card(self, args: dict) -> str:
+        from craft import guard_submit
         from job_card import JobCard, validate_submit
 
+        _patched, abort = guard_submit(args, self._user_prompt_text())
+        if abort:
+            self._job_card = None
+            self._card_ready = False
+            self._stage = "aborted"
+            return abort
         errors = validate_submit(args)
         if errors:
             self._job_card = None

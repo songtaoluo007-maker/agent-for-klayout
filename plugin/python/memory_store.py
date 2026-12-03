@@ -682,6 +682,14 @@ class MemoryStore:
     ) -> list[dict]:
         # L0 is the caller's SYSTEM string; do not rewrite it.
         messages = [{"role": "system", "content": system}]
+        try:
+            from craft import format_craft
+
+            craft = format_craft(user_text)
+        except Exception:
+            craft = ""
+        if craft:
+            messages.append({"role": "system", "content": craft})
         cards = format_cards(self.load_cards())
         if cards:
             messages.append({"role": "system", "content": cards})

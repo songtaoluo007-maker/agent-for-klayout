@@ -60,6 +60,8 @@ plugin/python/qwen_acp.py      本机千问 ACP（Ollama qwen2.5vl:3b / CPU）
 plugin/python/project_files.py 当前 GDS 工程文本只读沙箱（不是终端）
 plugin/python/access_policy.py 完全本地 / 审批 / 安全 三级授权
 plugin/python/klink_mcp.py     给 agy 用的 klink MCP（只暴露 hello/info/zoom/highlight）
+plugin/python/craft.py     版图师心得 skill（检索注入 + 0 轮问答 + 提交护栏）
+plugin/python/aci.py       按阶段裁工具（SWE-agent 式 ACI）
 docs/architecture.md
 docs/user-guide.md          使用文档（含独立安装前提）
 docs/klayout-usage-notes.md KLayout 人工使用心得
@@ -76,7 +78,7 @@ docs/agent-channel-concept.html
 
 **KLayout 传统人工心得**
 
-实验室 / 洁净间 / 论坛里的人怎么用，不是官方 User Manual。本仓摘录：[docs/klayout-usage-notes.md](docs/klayout-usage-notes.md)
+实验室 / 洁净间 / 论坛里的人怎么用，不是官方 User Manual。本仓摘录：[docs/klayout-usage-notes.md](docs/klayout-usage-notes.md)。v2 把这些心得编进 `plugin/python/craft.py`，和 LangGraph 式状态机、SWE-agent 式 ACI 裁工具一起跑，不是只放链接。
 
 - UCSB Nanofab 洁净间笔记（编辑模式、原点、dbu、圆/文字上掩模、cell 与 instance、OASIS、斜阵列先 Resolve）：<https://wiki.nanofab.ucsb.edu/wiki/KLayout_Design_Tips>
 - Eric Le Brasseur 教程（先做 cell 再 Array Instance；层次 Level 1 改阵列，更深层次改的是子 cell）：<https://github.com/ericlebrasseur/klayout-tutorial>

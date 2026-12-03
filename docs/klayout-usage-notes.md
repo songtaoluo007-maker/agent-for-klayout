@@ -1,6 +1,6 @@
 # KLayout 人工使用心得
 
-给每天开 KLayout 的人看：实验室 / 论坛 / 洁净间教程里的传统做法，不是官网手册，也不是客户 PDK。本机验证：Windows，KLayout **0.30.13**，可执行文件一般是 `klayout_app.exe`。
+给每天开 KLayout 的人看：实验室 / 论坛 / 洁净间教程里的传统做法，不是官网手册，也不是客户 PDK。这些条目已编进 v2 控制环 `plugin/python/craft.py`（问答 0 轮模型，非法写入提交前拦住）。本机验证：Windows，KLayout **0.30.13**，可执行文件一般是 `klayout_app.exe`。
 
 ## 怎么开
 

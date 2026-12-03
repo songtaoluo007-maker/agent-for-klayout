@@ -27,6 +27,8 @@ KLayout GUI
 | ④ 版图 | klink 0.7.0 | hello / layout.info / view.screenshot（视口 PNG，只作辅助判断）/ selection.get / view.zoom_fit / view.zoom_box（选中并集）/ view.highlight / edit.undo | 不重写 klink；不默认把多边形坐标送进 prompt；截图不进 JSONL；不发明客户 PDK；不改 `00_new.gds` 原文件；不开放 `exec.python`；不跑任意终端 |
 | ⑤ 工程文本 | 本机只读沙箱 `project_files` | 从当前 GDS 上溯工程根，ls/read 文本（说明、README、脚本、`.drc`） | 不读 GDS/OAS/截图字节；路径不能出工程根；不是 cmd/powershell |
 
+垂直专家环（grain 0.2.1，不改 L0 `SYSTEM`）：传统版图师心得编进 `plugin/python/craft.py`，控制环按公认开源 Agent 架构拆开——LangGraph 式状态机（card → inspect → place → draw → check）、SWE-agent 式 ACI 按阶段裁工具、Claude 式 skill 检索注入、写入仍人在环上 ASK。心得问答 0 轮模型；圆 / 文字 / 拆阵列 / 把层拿去阵列 在提交前拦住并说明。不是官网手册，不是客户 PDK。链接见 README「参考资料」。
+
 ## 为什么不是只做 MCP
 
 MCP 已经能让外面的对话框驱动 klink。本仓库补的是**宿主**：对话发生在版图师正在用的窗口里，授权发生在图旁边，后端可换。两边互补：agy 仍可通过 MCP 调 klink。
@@ -50,4 +52,4 @@ MCP 已经能让外面的对话框驱动 klink。本仓库补的是**宿主**：
 
 ## grain 0.2.1 与 loop_mode
 
-插件可独立安装：前提与步骤见 `docs/user-guide.md` §1；对话切换 Agent 见 `docs/switch-agent.md`（模型药丸换子进程，配方模式只换 v2/v1 循环）。内置 DeepSeek profile（`profile=="deepseek"`）默认 `loop_mode=v2`。Qwen / stub / agy / 自定义 OpenAI 兼容后端默认 `v1`，除非用户打开配方模式。优先级：`AGENT_CHANNEL_LOOP` → `config.json` 的 `loop_mode` → 上述默认。回退扁平 21 工具：`AGENT_CHANNEL_LOOP=v1` 或关掉配方模式。grain 0.2.1 **不改** `SYSTEM`，不暴露 `cell.create` / `insert_text`，不把 `00_new.gds` 当客户验收。v2 热路径在作业卡 `validate_ready` 之后跳过 Inspect complete；Place/Draw 由控制环注入卡上坐标（1× `insert_instance` + 1× `insert_boxes`，undo 2 步），不再让模型连发 `insert_box`。用户原文精确匹配胶囊名时跳过 `submit_job_card` complete：Inspect 胶囊直接跑只读工具，不说「已收下作业卡」，inspect/chat 作业卡不落盘、不注入【本图作业卡】、不占 12 张上限；空状态不摊写入胶囊；西侧放置/复刻选中由现场选阵列或当前选中后写入（单个子实例也可），「按现有阵列再往北放一排」走 `north_gap`，成功后不再跑配方提炼。draw 预读取不跑 `instance.query`；预读取回复只留一行 parent/child/origin；无 coupon 的画方块自检只跑 `no_save` / `cell_count` / `layer_count` / `box_written`。自检报告不列出跳过项。「验收刚才」重放 `last_check.json` 快照，不对空 `LayoutSnapshot` 再评。
+插件可独立安装：前提与步骤见 `docs/user-guide.md` §1；对话切换 Agent 见 `docs/switch-agent.md`（模型药丸换子进程，配方模式只换 v2/v1 循环）。内置 DeepSeek profile（`profile=="deepseek"`）默认 `loop_mode=v2`。Qwen / stub / agy / 自定义 OpenAI 兼容后端默认 `v1`，除非用户打开配方模式。优先级：`AGENT_CHANNEL_LOOP` → `config.json` 的 `loop_mode` → 上述默认。回退扁平 21 工具：`AGENT_CHANNEL_LOOP=v1` 或关掉配方模式。grain 0.2.1 **不改** `SYSTEM`，不暴露 `cell.create` / `insert_text`，不把 `00_new.gds` 当客户验收。v2 热路径在作业卡 `validate_ready` 之后跳过 Inspect complete；Place/Draw 由控制环注入卡上坐标（1× `insert_instance` + 1× `insert_boxes`，undo 2 步），不再让模型连发 `insert_box`。用户原文精确匹配胶囊名时跳过 `submit_job_card` complete：Inspect 胶囊直接跑只读工具，不说「已收下作业卡」，inspect/chat 作业卡不落盘、不注入【本图作业卡】、不占 12 张上限；空状态不摊写入胶囊；西侧放置/复刻选中由现场选阵列或当前选中后写入（单个子实例也可），「按现有阵列再往北放一排」走 `north_gap`，成功后不再跑配方提炼。draw 预读取不跑 `instance.query`；预读取回复只留一行 parent/child/origin；无 coupon 的画方块自检只跑 `no_save` / `cell_count` / `layer_count` / `box_written`。自检报告不列出跳过项。「验收刚才」重放 `last_check.json` 快照，不对空 `LayoutSnapshot` 再评。`craft.py` 把传统心得注入为额外 system（L0 不动）；心得问答与圆/文字/拆阵列拒绝 0 轮模型。

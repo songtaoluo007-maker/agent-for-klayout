@@ -1,6 +1,6 @@
 # Agent Channel 能力边界（grain 0.2.1）
 
-这是画图 / 放置 / 复刻的边界，不是全芯片设计师，也不是 PDK 编译器。grain 0.2.1 不改 `SYSTEM`。回退：`loop_mode=v1` 或关配方模式。热路径由控制环 `insert_instance` + 一批 `insert_boxes`，精确匹配胶囊可 0 轮模型且不跑配方提炼。Inspect/chat 作业卡不写入 `layout_cards.json`，也不占 12 张上限。空状态只放查询版图 / 看全图 / 读工程；写入配方打完整胶囊名。KLayout 心得与开源 Agent 架构链接见仓库 README「参考资料」。复刻选中必须先有子实例选中（阵列或 1×1）。draw 不查实例表；无 coupon 的画方块自检不跑 origin/pitch/aux。北侧再放一排走 `north_gap`。自检报告不列出跳过项。「验收刚才」重放上一轮写入快照。不开放 `insert_many`。
+这是画图 / 放置 / 复刻的边界，不是全芯片设计师，也不是 PDK 编译器。grain 0.2.1 不改 `SYSTEM`。回退：`loop_mode=v1` 或关配方模式。热路径由控制环 `insert_instance` + 一批 `insert_boxes`，精确匹配胶囊可 0 轮模型且不跑配方提炼。Inspect/chat 作业卡不写入 `layout_cards.json`，也不占 12 张上限。空状态只放查询版图 / 看全图 / 读工程；写入配方打完整胶囊名。传统版图师心得编进 `plugin/python/craft.py`（检索注入 + 0 轮问答 + 提交护栏），链接见 README「参考资料」。复刻选中必须先有子实例选中（阵列或 1×1）。draw 不查实例表；无 coupon 的画方块自检不跑 origin/pitch/aux。北侧再放一排走 `north_gap`。自检报告不列出跳过项。「验收刚才」重放上一轮写入快照。不开放 `insert_many`。
 
 ## 做得到
 
@@ -15,6 +15,7 @@
 - 读当前 GDS 工程根内的说明/README/脚本（只读沙箱）。
 - 允许后 Bing 搜索（只回标题和链接）。
 - 按 GDS 隔离的本机记忆；「我是谁」能记住本机事实。
+- 传统心得问答（Edit in place、阵列是单元不是层、文字不上掩模、AREF 不能改一颗）：0 轮模型，直接说明，不编客户规则。
 
 ## 做不到 / 明确禁止
 
@@ -25,7 +26,7 @@
 | 改 KLayout C++ / 当鼠标工具 | 侧栏是 `QDockWidget`，不是 `pya.Plugin` |
 | 重写 klink | 只 RPC 已装 0.7.0 |
 | 默认存盘 | 除非用户说「保存版图」 |
-| 新建 cell / 插文本 | 永不暴露 `cell.create`、`shape.insert_text`、`insert_many`、`insert_pcell` |
+| 新建 cell / 插文本 / 圆 PCell / 拆阵列 | 永不暴露 `cell.create`、`shape.insert_text`、`insert_many`、`insert_pcell`、flatten；不能点 Resolve Arrays；画圆/印字/把层拿去阵列会说明传统做法后拒绝 |
 | 把 `00_new.gds` 当客户签收 | 仓库样例不是验收标准 |
 | 点工具栏或画布 Qt 控件 | 不能替你点 Select/Move |
 | 把画面或坐标打进 JSONL | 截图 data_url 和 `points_dbu` 会剥离 |
