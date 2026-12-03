@@ -1,0 +1,210 @@
+"""JobCard schema, validation, west_gap origin, and aux expand (no klink)."""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "plugin" / "python"))
+
+from job_card import (  # noqa: E402
+    DEFAULT_CHECKS,
+    ArraySpec,
+    JobCard,
+    card_from_capsule,
+    expand_aux_geom,
+    fill_from_klink_raw,
+    resolve_origin_west_gap,
+    validate_ready,
+    validate_submit,
+)
+
+CHILD = "ESD_CT_Pad_33"
+LOCAL = [-3.65, 20.55, 197.35, 388.95]
+LIVE_ORIGIN = [-3209.89, -693.88]
+LIVE_NB = 8
+PITCH_X = 190.0
+
+
+def _live_bbox_um():
+    ox, oy = LIVE_ORIGIN
+    l, b, r, t = LOCAL
+    return [
+        ox + l,
+        oy + b,
+        ox + r + (LIVE_NB - 1) * PITCH_X,
+        oy + t,
+    ]
+
+
+def _pitch_instance(na=1, nb=LIVE_NB):
+    return {
+        "child": CHILD,
+        "origin_um": list(LIVE_ORIGIN),
+        "bbox_um": _live_bbox_um(),
+        "array": {
+            "na": na,
+            "nb": nb,
+            "a_um": [0.0, 347.3],
+            "b_um": [PITCH_X, 0.0],
+        },
+    }
+
+
+def _west_card(**kwargs):
+    data = {
+        "id": "t-west",
+        "intent": "place",
+        "purpose": "按现有阵列再放一排",
+        "child": CHILD,
+        "origin_policy": "west_gap",
+        "pitch_source": "instance_query",
+        "pitch_um": [PITCH_X, 0.0],
+        "array": {"na": 1, "nb": 4},
+        "min_gap_um": 100,
+        "aux_geom": {
+            "layer": [2, 0],
+            "margin_um": 30,
+            "stroke_um": 8,
+            "corner_policy": "no_overlap",
+            "fids": {"size_um": 20, "gap_um": 8, "omit": ["NE"]},
+            "ruler": {"height_um": 8, "pitches": 3, "side": "south"},
+        },
+    }
+    data.update(kwargs)
+    return JobCard.from_dict(data)
+
+
+def test_validate_submit_only_intent_purpose():
+    assert validate_submit({"intent": "place", "purpose": "再放一排"}) == []
+    assert validate_submit({"intent": "draw", "purpose": "方块", "parent": None}) == []
+    assert validate_submit({"intent": "place", "purpose": "x"}) == []
+    assert validate_submit({"purpose": "缺 intent"}) != []
+    assert validate_submit({"intent": "place"}) != []
+    assert validate_submit("nope") != []
+
+
+def test_validate_ready_requires_full_fields_and_west_gap_origin():
+    incomplete = JobCard.from_dict(
+        {"id": "j1", "intent": "place", "purpose": "再放一排", "origin_policy": "west_gap"}
+    )
+    errs = validate_ready(incomplete)
+    assert any("parent" in e for e in errs)
+    assert any("origin_um" in e for e in errs)
+    assert any("pitch_um" in e for e in errs)
+
+    ready = _west_card(parent="00_new", origin_um=[-4416.24, -693.88])
+    assert validate_ready(ready) == []
+
+
+def test_capsule_omitted_checks_are_filled():
+    card = card_from_capsule("按现有阵列再放一排")
+    for item in DEFAULT_CHECKS:
+        assert item in card.checks
+    assert card.intent == "place"
+    assert card.origin_policy == "west_gap"
+    assert card.array.na == 1
+    assert card.array.nb == 4
+    assert card.min_gap_um == 100
+    assert card.aux_geom.layer == [2, 0]
+    assert card.aux_geom.margin_um == 30
+    assert card.aux_geom.stroke_um == 8
+    assert card.aux_geom.corner_policy == "no_overlap"
+    assert card.aux_geom.fids.size_um == 20
+    assert card.aux_geom.fids.gap_um == 8
+    assert card.aux_geom.fids.omit == ["NE"]
+    assert card.aux_geom.ruler.height_um == 8
+    assert card.aux_geom.ruler.pitches == 3
+    assert card.aux_geom.ruler.side == "south"
+    json.dumps(card.to_dict())
+
+
+def test_resolve_origin_west_gap_uses_card_nb():
+    snap = {
+        "existing_left_um": -3518.89,
+        "dbu": 0.001,
+        "instances": [_pitch_instance(na=1, nb=LIVE_NB)],
+    }
+    card = _west_card()
+    x, y = resolve_origin_west_gap(snap, card)
+    assert y == -693.88
+    assert abs(x - (-4416.24)) <= 0.02
+
+
+def test_job_card_source_has_no_minus_4500_literal():
+    text = (ROOT / "plugin" / "python" / "job_card.py").read_text(encoding="utf-8")
+    assert "-4500" not in text
+
+
+def test_fill_from_klink_raw_keeps_card_nb_and_reads_live_pitch():
+    card = JobCard.from_dict(
+        {
+            "id": "t-fill",
+            "intent": "place",
+            "purpose": "再放一排",
+            "child": CHILD,
+            "origin_policy": "query_live",
+            "pitch_source": "instance_query",
+            "array": {"na": 1, "nb": 4},
+        }
+    )
+    info = {"cell": "00_new", "dbu": 0.001}
+    instances = [
+        _pitch_instance(na=2, nb=LIVE_NB),
+        {
+            "child": "OTHER",
+            "origin_um": [0.0, 0.0],
+            "bbox_um": [0.0, 0.0, 10.0, 10.0],
+            "array": {"na": 1, "nb": 4, "a_um": [0.0, 10.0], "b_um": [50.0, 0.0]},
+        },
+    ]
+    fill_from_klink_raw(card, info, instances, {"cells": []})
+    assert card.parent == "00_new"
+    assert card.array.nb == 4
+    assert card.array.na == 1
+    assert card.pitch_um[0] == 190
+    assert card.array.b_um[0] == 190
+    assert card.array.a_um == [0.0, 347.3]
+
+
+def test_expand_aux_geom_known_local_bbox_eight_boxes():
+    origin = [0.0, 0.0]
+    array = ArraySpec(na=1, nb=4, a_um=[0.0, 347.3], b_um=[PITCH_X, 0.0])
+    aux = {
+        "layer": [2, 0],
+        "margin_um": 30,
+        "stroke_um": 8,
+        "corner_policy": "no_overlap",
+        "fids": {"size_um": 20, "gap_um": 8, "omit": ["NE"]},
+        "ruler": {"height_um": 8, "pitches": 3, "side": "south"},
+    }
+    boxes = expand_aux_geom(aux, LOCAL, origin, array)
+    assert len(boxes) == 8
+    for box in boxes:
+        assert len(box) == 4
+        assert box[0] < box[2]
+        assert box[1] < box[3]
+
+    ol, ob, oright, ot = -33.65, -9.45, 797.35, 418.95
+    s = 8.0
+    frame_bottom, frame_top, frame_left, frame_right = boxes[:4]
+    assert frame_bottom == [ol, ob, oright, ob + s]
+    assert frame_top == [ol, ot - s, oright, ot]
+    assert frame_left == [ol, ob + s, ol + s, ot - s]
+    assert frame_right == [oright - s, ob + s, oright, ot - s]
+    # Shared edges only — no positive-area corner overlap.
+    assert not (frame_left[1] < frame_bottom[3] and frame_bottom[1] < frame_left[1])
+    assert not (frame_left[3] > frame_top[1] and frame_left[3] > frame_top[3])
+
+    g, z = 8.0, 20.0
+    fid_sw, fid_se, fid_nw = boxes[4:7]
+    assert fid_sw == [ol - g - z, ob - g - z, ol - g, ob - g]
+    assert fid_se == [oright + g, ob - g - z, oright + g + z, ob - g]
+    assert fid_nw == [ol - g - z, ot + g, ol - g, ot + g + z]
+    fid_ne = [oright + g, ot + g, oright + g + z, ot + g + z]
+    assert fid_ne not in boxes
+
+    ruler = boxes[7]
+    assert ruler == [0.0, ob - 10.0 - 8.0, 3 * PITCH_X, ob - 10.0]
