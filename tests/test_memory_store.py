@@ -13,10 +13,15 @@ PY_DIR = ROOT / "plugin" / "python"
 sys.path.insert(0, str(PY_DIR))
 
 from memory_store import (  # noqa: E402
+    HISTORY_CHAR_BUDGET,
+    RECENT_MESSAGES,
+    V2_HISTORY_CHAR_BUDGET,
+    V2_RECENT_MESSAGES,
     MemoryStore,
     digest_from_info,
     extract_user_facts,
     is_identity_assistant,
+    load_loop_mode,
     project_id,
     sanitize_text,
     strip_identity_prefix,
@@ -232,6 +237,126 @@ def test_project_id_stable():
     assert p1 != p3
 
 
+def test_layout_cards_roundtrip(tmp_path: Path):
+    os.environ["AGENT_CHANNEL_HOME"] = str(tmp_path)
+    layout = str(tmp_path / "00_new.gds")
+    store = MemoryStore(layout, root=tmp_path)
+    assert store.load_cards() == []
+    assert store.load_card("missing") is None
+    assert not store.cards_path.exists()
+    assert store.cards_path == store.project_dir / "layout_cards.json"
+    assert store.cards_path.parent == store.session_path.parent
+    card = {
+        "id": "teg-esd-ct-pitch-a",
+        "intent": "place",
+        "purpose": "西侧再放4列",
+        "child": "ESD_CT_Pad_33",
+        "origin_um": [-4416.24, -693.88],
+        "array": {"na": 1, "nb": 4},
+    }
+    stored = store.upsert_card(card)
+    assert stored["id"] == "teg-esd-ct-pitch-a"
+    assert store.cards_path.exists()
+    raw = store.cards_path.read_text(encoding="utf-8")
+    assert "-4416.24" in raw
+    loaded = store.load_card("teg-esd-ct-pitch-a")
+    assert loaded["child"] == "ESD_CT_Pad_33"
+    assert loaded["origin_um"] == [-4416.24, -693.88]
+    assert loaded["array"]["nb"] == 4
+    store.upsert_card({"id": "teg-esd-ct-pitch-a", "intent": "place", "purpose": "更新", "child": "ESD_CT_Pad_33"})
+    assert len(store.load_cards()) == 1
+    assert store.load_card("teg-esd-ct-pitch-a")["purpose"] == "更新"
+    again = MemoryStore(layout, root=tmp_path)
+    assert again.load_card("teg-esd-ct-pitch-a")["child"] == "ESD_CT_Pad_33"
+    other = MemoryStore(str(tmp_path / "B.gds"), root=tmp_path)
+    assert other.project_id != store.project_id
+    assert other.load_cards() == []
+
+
+def test_clear_playbook(tmp_path: Path):
+    os.environ["AGENT_CHANNEL_HOME"] = str(tmp_path)
+    store = MemoryStore(str(tmp_path / "chip.gds"), root=tmp_path)
+    store.playbook_path.write_text(
+        json.dumps({"schema": 1, "project_id": store.project_id, "bullets": [{"id": "b001", "text": "旧配方"}]}),
+        encoding="utf-8",
+    )
+    assert store.load_playbook()
+    store.clear_playbook()
+    data = json.loads(store.playbook_path.read_text(encoding="utf-8"))
+    assert data["bullets"] == []
+    assert store.load_playbook() == []
+
+
+def test_v1_window_constants_and_v2_assemble(tmp_path: Path):
+    os.environ["AGENT_CHANNEL_HOME"] = str(tmp_path)
+    os.environ.pop("AGENT_CHANNEL_LOOP", None)
+    assert RECENT_MESSAGES == 16
+    assert HISTORY_CHAR_BUDGET == 8000
+    assert V2_RECENT_MESSAGES == 8
+    assert V2_HISTORY_CHAR_BUDGET == 4000
+    assert load_loop_mode() == "v1"
+    store = MemoryStore(str(tmp_path / "chip.gds"), root=tmp_path)
+    for i in range(20):
+        store.append("user", "用户句-%02d-%s" % (i, "u" * 80))
+        store.append("assistant", "助手句-%02d-%s" % (i, "a" * 80))
+    l0 = "L0-SYSTEM-MUST-NOT-CHANGE"
+    v1 = store.assemble_messages(l0, "当前问题")
+    v2 = store.assemble_messages(l0, "当前问题", loop_mode="v2")
+    assert v1[0]["content"] == l0
+    assert v2[0]["content"] == l0
+    assert v1[0]["content"] is l0
+
+    def hist(msgs):
+        return [m for m in msgs[1:-1] if m["role"] != "system"]
+
+    h1, h2 = hist(v1), hist(v2)
+    assert len(h1) <= RECENT_MESSAGES
+    assert len(h2) <= V2_RECENT_MESSAGES
+    assert len(h1) > len(h2)
+    assert sum(len(m["content"] or "") for m in h2) <= V2_HISTORY_CHAR_BUDGET
+    store.upsert_card({"id": "teg", "intent": "place", "child": "ESD_CT_Pad_33", "origin_um": [-4416.24, -693.88]})
+    injected = store.assemble_messages(l0, "hello")
+    assert injected[0]["content"] == l0
+    extra = "\n".join(m["content"] for m in injected[1:] if m["role"] == "system")
+    assert "teg" in extra
+    assert "ESD_CT_Pad_33" in extra
+
+
+def test_v2_char_budget_smaller_than_v1(tmp_path: Path):
+    os.environ["AGENT_CHANNEL_HOME"] = str(tmp_path)
+    store = MemoryStore(str(tmp_path / "wide.gds"), root=tmp_path)
+    for i in range(12):
+        store.append("user", "U%d " % i + ("u" * 900))
+        store.append("assistant", "A%d " % i + ("a" * 900))
+    v1 = store.assemble_messages("sys", "now")
+    v2 = store.assemble_messages("sys", "now", loop_mode="v2")
+    assert v1[0]["content"] == "sys"
+    assert v2[0]["content"] == "sys"
+
+    def hist(msgs):
+        return [m for m in msgs[1:-1] if m["role"] != "system"]
+
+    h1, h2 = hist(v1), hist(v2)
+    size1 = sum(len(m["content"] or "") for m in h1)
+    size2 = sum(len(m["content"] or "") for m in h2)
+    assert size1 <= HISTORY_CHAR_BUDGET
+    assert size2 <= V2_HISTORY_CHAR_BUDGET
+    assert size1 > size2
+    assert len(h1) <= RECENT_MESSAGES
+    assert len(h2) <= V2_RECENT_MESSAGES
+
+
+def test_load_loop_mode_env_and_config(tmp_path: Path):
+    os.environ["AGENT_CHANNEL_HOME"] = str(tmp_path)
+    os.environ.pop("AGENT_CHANNEL_LOOP", None)
+    assert load_loop_mode() == "v1"
+    (tmp_path / "config.json").write_text(json.dumps({"loop_mode": "v2"}), encoding="utf-8")
+    assert load_loop_mode() == "v2"
+    os.environ["AGENT_CHANNEL_LOOP"] = "v1"
+    assert load_loop_mode() == "v1"
+    os.environ.pop("AGENT_CHANNEL_LOOP", None)
+
+
 def format_join(store: MemoryStore) -> str:
     return " ".join(item.get("text") or "" for item in store.load_facts())
 
@@ -252,4 +377,9 @@ if __name__ == "__main__":
     test_strip_identity_prefix()
     test_clear_transcript_keeps_facts(tmp / "clr")
     test_project_id_stable()
+    test_layout_cards_roundtrip(tmp / "cards")
+    test_clear_playbook(tmp / "play")
+    test_v1_window_constants_and_v2_assemble(tmp / "win")
+    test_v2_char_budget_smaller_than_v1(tmp / "budget")
+    test_load_loop_mode_env_and_config(tmp / "loop")
     print("ok")

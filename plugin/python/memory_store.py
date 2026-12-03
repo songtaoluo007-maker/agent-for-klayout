@@ -18,6 +18,12 @@ from typing import Any, Optional
 SCHEMA = 1
 RECENT_MESSAGES = 16
 HISTORY_CHAR_BUDGET = 8000
+# v2 L3 window only; v1 assemble keeps 16/8000.
+V2_RECENT_MESSAGES = 8
+V2_HISTORY_CHAR_BUDGET = 4000
+MAX_LAYOUT_CARDS = 12
+CARD_INJECT_CHARS = 400
+PLAYBOOK_INJECT_MAX = 8
 
 _NAME_PATTERNS = (
     re.compile(r"我叫\s*([^\s，。,!！？?]{1,20})"),
@@ -229,6 +235,54 @@ def format_facts(facts: list[dict]) -> str:
     return "【本图持久记忆】（换一张 GDS 不会带过来）\n- " + "\n- ".join(lines[:12])
 
 
+def format_cards(cards: list) -> str:
+    chunks = []
+    for card in (cards or [])[:MAX_LAYOUT_CARDS]:
+        if not isinstance(card, dict):
+            continue
+        blob = json.dumps(card, ensure_ascii=False, separators=(",", ":"))
+        if len(blob) > CARD_INJECT_CHARS:
+            blob = blob[:CARD_INJECT_CHARS] + "…"
+        chunks.append(blob)
+    if not chunks:
+        return ""
+    return "【本图作业卡】\n" + "\n".join(chunks)
+
+
+def format_playbook(bullets: list) -> str:
+    lines = []
+    for item in (bullets or [])[:PLAYBOOK_INJECT_MAX]:
+        if not isinstance(item, dict):
+            continue
+        text = str(item.get("text") or "").strip()
+        if not text:
+            continue
+        if len(text) > 200:
+            text = text[:200] + "…"
+        lines.append("- " + text)
+    if not lines:
+        return ""
+    return "【本图配方】\n" + "\n".join(lines)
+
+
+def load_loop_mode() -> str:
+    """AGENT_CHANNEL_LOOP → config.json loop_mode → v1. Not the v2 agent loop."""
+    raw = (os.environ.get("AGENT_CHANNEL_LOOP") or "").strip().lower()
+    if raw in ("v1", "v2"):
+        return raw
+    path = config_path()
+    if path.exists():
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            data = None
+        if isinstance(data, dict):
+            mode = str(data.get("loop_mode") or "").strip().lower()
+            if mode in ("v1", "v2"):
+                return mode
+    return "v1"
+
+
 def _atomic_write(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=path.name + ".", dir=str(path.parent), text=True)
@@ -256,6 +310,8 @@ class MemoryStore:
         self.session_path = self.project_dir / "session.jsonl"
         self.memory_path = self.project_dir / "memory.json"
         self.digest_path = self.project_dir / "layout_digest.json"
+        self.cards_path = self.project_dir / "layout_cards.json"
+        self.playbook_path = self.project_dir / "playbook.json"
         self.meta_path = self.project_dir / "meta.json"
         self.project_dir.mkdir(parents=True, exist_ok=True)
         self._write_meta()
@@ -366,13 +422,13 @@ class MemoryStore:
             cleaned.append({"role": mapped, "content": text, "kind": role})
         return cleaned
 
-    def load_recent(self, limit: int = RECENT_MESSAGES) -> list[dict]:
+    def load_recent(self, limit: int = RECENT_MESSAGES, budget: int = HISTORY_CHAR_BUDGET) -> list[dict]:
         facts = self.load_facts()
         has_name = any("用户自称" in (item.get("text") or "") for item in facts)
         out = [{"role": item["role"], "content": item["content"]} for item in self._cleaned_records(strip_identity=has_name)]
         if limit > 0:
             out = out[-limit:]
-        return _trim_history(out, HISTORY_CHAR_BUDGET)
+        return _trim_history(out, budget)
 
     def display_turns(self, limit: int = 12) -> list[dict]:
         rows = []
@@ -509,15 +565,98 @@ class MemoryStore:
         except OSError:
             pass
 
-    def assemble_messages(self, system: str, user_text: str, extra_user: str = "") -> list[dict]:
+    def load_cards(self) -> list[dict]:
+        data = self._read_json(self.cards_path)
+        cards = data.get("cards") if isinstance(data, dict) else None
+        if not isinstance(cards, list):
+            return []
+        return [item for item in cards if isinstance(item, dict)]
+
+    def save_cards(self, cards: list) -> None:
+        clean = [item for item in (cards or []) if isinstance(item, dict)]
+        payload = {
+            "schema": SCHEMA,
+            "project_id": self.project_id,
+            "cards": clean[-MAX_LAYOUT_CARDS:],
+            "updated": _now(),
+        }
+        try:
+            _atomic_write(self.cards_path, json.dumps(payload, ensure_ascii=False, indent=2))
+        except OSError:
+            pass
+
+    def load_card(self, card_id: str) -> Optional[dict]:
+        wanted = str(card_id or "").strip()
+        if not wanted:
+            return None
+        for item in self.load_cards():
+            if str(item.get("id") or "") == wanted:
+                return item
+        return None
+
+    def upsert_card(self, card: dict) -> Optional[dict]:
+        if not isinstance(card, dict):
+            return None
+        payload = dict(card)
+        ident = str(payload.get("id") or "").strip()
+        cards = self.load_cards()
+        if not ident:
+            ident = "c%03d" % (len(cards) + 1)
+        payload["id"] = ident
+        for i, item in enumerate(cards):
+            if str(item.get("id") or "") == ident:
+                cards[i] = payload
+                self.save_cards(cards)
+                return payload
+        cards.append(payload)
+        self.save_cards(cards)
+        return payload
+
+    def load_playbook(self) -> list[dict]:
+        data = self._read_json(self.playbook_path)
+        bullets = data.get("bullets") if isinstance(data, dict) else None
+        if not isinstance(bullets, list):
+            return []
+        return [item for item in bullets if isinstance(item, dict)]
+
+    def clear_playbook(self) -> None:
+        payload = {
+            "schema": SCHEMA,
+            "project_id": self.project_id,
+            "bullets": [],
+            "updated": _now(),
+        }
+        try:
+            _atomic_write(self.playbook_path, json.dumps(payload, ensure_ascii=False, indent=2))
+        except OSError:
+            pass
+
+    def assemble_messages(
+        self,
+        system: str,
+        user_text: str,
+        extra_user: str = "",
+        *,
+        loop_mode: str = "v1",
+    ) -> list[dict]:
+        # L0 is the caller's SYSTEM string; do not rewrite it.
         messages = [{"role": "system", "content": system}]
+        cards = format_cards(self.load_cards())
+        if cards:
+            messages.append({"role": "system", "content": cards})
+        playbook = format_playbook(self.load_playbook())
+        if playbook:
+            messages.append({"role": "system", "content": playbook})
         facts = format_facts(self.load_facts())
         if facts:
             messages.append({"role": "system", "content": facts})
         digest = format_digest(self.load_digest())
         if digest:
             messages.append({"role": "system", "content": digest})
-        messages.extend(self.load_recent())
+        if str(loop_mode or "").strip().lower() == "v2":
+            messages.extend(self.load_recent(V2_RECENT_MESSAGES, V2_HISTORY_CHAR_BUDGET))
+        else:
+            messages.extend(self.load_recent())
         content = user_text
         if extra_user:
             content = user_text + "\n\n" + extra_user

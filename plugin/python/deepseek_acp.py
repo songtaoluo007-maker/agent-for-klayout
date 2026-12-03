@@ -20,6 +20,7 @@ from memory_store import (
     digest_from_info,
     layout_from_params,
     load_deepseek_settings,
+    load_loop_mode,
     recall_name_reply,
 )
 from klink_bridge import (
@@ -864,6 +865,11 @@ class DeepSeekAgent(StubAgent):
             self._store = self._store.rebind(path)
         os.environ["AGENT_CHANNEL_USER_HASH"] = self._store.project_id
 
+    def _assemble_messages(self, user_text: str, extra_user: str = "") -> list:
+        return self._store.assemble_messages(
+            SYSTEM, user_text, extra_user, loop_mode=load_loop_mode()
+        )
+
     def _remember(self, user: str, assistant: str, tool: str = "") -> None:
         if user:
             self._store.append("user", user)
@@ -933,7 +939,7 @@ class DeepSeekAgent(StubAgent):
                 "不要发明客户 PDK 或设计规则，不要报多边形坐标，不要建议跑终端或 exec.python。"
                 "不要把工具结果原样复述成一行。"
             )
-            messages = self._store.assemble_messages(SYSTEM, question, extra)
+            messages = self._assemble_messages(question, extra)
         elif kind == "see":
             extra = (
                 "[当前视口截图只作辅助判断，无多边形坐标]\n"
@@ -946,7 +952,7 @@ class DeepSeekAgent(StubAgent):
                 "不要发明客户 PDK 或设计规则，不要假装看见视口以外的内容。"
             )
             messages = with_deepseek_image(
-                self._store.assemble_messages(SYSTEM, question, extra),
+                self._assemble_messages(question, extra),
                 (result.get("data_url") if isinstance(result, dict) else "") or "",
             )
         else:
@@ -960,7 +966,7 @@ class DeepSeekAgent(StubAgent):
                 "可做的是读工程、查询版图、看全图、高亮视口。"
                 "不要再问项目名称，不要把工具结果原样复述成一行。"
             )
-            messages = self._store.assemble_messages(SYSTEM, question, extra)
+            messages = self._assemble_messages(question, extra)
         try:
             reply = self._stream_reply(messages)
         except Exception as exc:
@@ -1025,7 +1031,7 @@ class DeepSeekAgent(StubAgent):
         text = "\n".join(text_parts).strip() or "请看我发的图。"
         self._last_user = text
         try:
-            messages = self._store.assemble_messages(SYSTEM, text)
+            messages = self._assemble_messages(text)
             for item in params.get("attachments") or []:
                 if not isinstance(item, dict) or item.get("kind") != "image":
                     continue
