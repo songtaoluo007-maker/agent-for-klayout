@@ -20,6 +20,7 @@ from memory_store import (  # noqa: E402
     MemoryStore,
     digest_from_info,
     extract_user_facts,
+    format_cards,
     is_identity_assistant,
     load_loop_mode,
     project_id,
@@ -237,12 +238,19 @@ def test_project_id_stable():
     assert p1 != p3
 
 
+def _card_by_id(cards, card_id):
+    for item in cards:
+        if item.get("id") == card_id:
+            return item
+    return None
+
+
 def test_layout_cards_roundtrip(tmp_path: Path):
     os.environ["AGENT_CHANNEL_HOME"] = str(tmp_path)
     layout = str(tmp_path / "00_new.gds")
     store = MemoryStore(layout, root=tmp_path)
     assert store.load_cards() == []
-    assert store.load_card("missing") is None
+    assert _card_by_id(store.load_cards(), "missing") is None
     assert not store.cards_path.exists()
     assert store.cards_path == store.project_dir / "layout_cards.json"
     assert store.cards_path.parent == store.session_path.parent
@@ -259,18 +267,78 @@ def test_layout_cards_roundtrip(tmp_path: Path):
     assert store.cards_path.exists()
     raw = store.cards_path.read_text(encoding="utf-8")
     assert "-4416.24" in raw
-    loaded = store.load_card("teg-esd-ct-pitch-a")
+    loaded = _card_by_id(store.load_cards(), "teg-esd-ct-pitch-a")
     assert loaded["child"] == "ESD_CT_Pad_33"
     assert loaded["origin_um"] == [-4416.24, -693.88]
     assert loaded["array"]["nb"] == 4
     store.upsert_card({"id": "teg-esd-ct-pitch-a", "intent": "place", "purpose": "更新", "child": "ESD_CT_Pad_33"})
     assert len(store.load_cards()) == 1
-    assert store.load_card("teg-esd-ct-pitch-a")["purpose"] == "更新"
+    assert _card_by_id(store.load_cards(), "teg-esd-ct-pitch-a")["purpose"] == "更新"
     again = MemoryStore(layout, root=tmp_path)
-    assert again.load_card("teg-esd-ct-pitch-a")["child"] == "ESD_CT_Pad_33"
+    assert _card_by_id(again.load_cards(), "teg-esd-ct-pitch-a")["child"] == "ESD_CT_Pad_33"
     other = MemoryStore(str(tmp_path / "B.gds"), root=tmp_path)
     assert other.project_id != store.project_id
     assert other.load_cards() == []
+
+
+def test_layout_cards_cap_keeps_newest_twelve(tmp_path: Path):
+    os.environ["AGENT_CHANNEL_HOME"] = str(tmp_path)
+    store = MemoryStore(str(tmp_path / "chip.gds"), root=tmp_path)
+    for i in range(13):
+        store.upsert_card({"id": "card-%02d" % i, "purpose": "p%d" % i})
+    cards = store.load_cards()
+    assert len(cards) == 12
+    ids = [item.get("id") for item in cards]
+    assert "card-00" not in ids
+    assert ids[-1] == "card-12"
+    injected = format_cards(cards)
+    assert "card-00" not in injected
+    assert "card-12" in injected
+    overflow = format_cards([{"id": "old-%02d" % i} for i in range(13)])
+    assert "old-00" not in overflow
+    assert "old-12" in overflow
+    fresh = MemoryStore(str(tmp_path / "auto.gds"), root=tmp_path)
+    for _ in range(12):
+        fresh.upsert_card({})
+    fresh.upsert_card({})
+    fresh.upsert_card({})
+    auto_ids = [item.get("id") for item in fresh.load_cards()]
+    assert len(auto_ids) == 12
+    assert len(set(auto_ids)) == 12
+    assert "c001" not in auto_ids
+    assert "c002" not in auto_ids
+    assert auto_ids[-2] == "c013"
+    assert auto_ids[-1] == "c014"
+
+
+def test_upsert_coords_stay_off_session_jsonl(tmp_path: Path):
+    os.environ["AGENT_CHANNEL_HOME"] = str(tmp_path)
+    store = MemoryStore(str(tmp_path / "chip.gds"), root=tmp_path)
+    store.upsert_card(
+        {
+            "id": "teg-esd-ct-pitch-a",
+            "intent": "place",
+            "child": "ESD_CT_Pad_33",
+            "origin_um": [-4416.24, -693.88],
+        }
+    )
+    assert "-4416.24" in store.cards_path.read_text(encoding="utf-8")
+    if store.session_path.exists():
+        assert "-4416.24" not in store.session_path.read_text(encoding="utf-8")
+    store.append("user", "再放一排")
+    store.append("assistant", "已记下作业卡。")
+    assert "-4416.24" not in store.session_path.read_text(encoding="utf-8")
+
+
+def test_system_l0_sha256_pin():
+    import hashlib
+
+    from deepseek_acp import SYSTEM
+
+    assert (
+        hashlib.sha256(SYSTEM.encode("utf-8")).hexdigest()
+        == "3278e01f7c0cdcee77715ff1a069bef90848b2c79efcfb0bf5acfaadb312eb23"
+    )
 
 
 def test_clear_playbook(tmp_path: Path):
@@ -378,6 +446,9 @@ if __name__ == "__main__":
     test_clear_transcript_keeps_facts(tmp / "clr")
     test_project_id_stable()
     test_layout_cards_roundtrip(tmp / "cards")
+    test_layout_cards_cap_keeps_newest_twelve(tmp / "cap")
+    test_upsert_coords_stay_off_session_jsonl(tmp / "nocoord")
+    test_system_l0_sha256_pin()
     test_clear_playbook(tmp / "play")
     test_v1_window_constants_and_v2_assemble(tmp / "win")
     test_v2_char_budget_smaller_than_v1(tmp / "budget")

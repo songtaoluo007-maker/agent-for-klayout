@@ -235,11 +235,34 @@ def format_facts(facts: list[dict]) -> str:
     return "【本图持久记忆】（换一张 GDS 不会带过来）\n- " + "\n- ".join(lines[:12])
 
 
+def _newest_cards(cards: list) -> list[dict]:
+    clean = [item for item in (cards or []) if isinstance(item, dict)]
+    return clean[-MAX_LAYOUT_CARDS:]
+
+
+def _next_auto_card_id(cards: list) -> str:
+    used = set()
+    max_n = 0
+    for item in cards or []:
+        if not isinstance(item, dict):
+            continue
+        ident = str(item.get("id") or "")
+        if not ident:
+            continue
+        used.add(ident)
+        if ident.startswith("c") and ident[1:].isdigit():
+            max_n = max(max_n, int(ident[1:]))
+    n = max_n + 1
+    while True:
+        ident = "c%03d" % n
+        if ident not in used:
+            return ident
+        n += 1
+
+
 def format_cards(cards: list) -> str:
     chunks = []
-    for card in (cards or [])[:MAX_LAYOUT_CARDS]:
-        if not isinstance(card, dict):
-            continue
+    for card in _newest_cards(cards):
         blob = json.dumps(card, ensure_ascii=False, separators=(",", ":"))
         if len(blob) > CARD_INJECT_CHARS:
             blob = blob[:CARD_INJECT_CHARS] + "…"
@@ -570,29 +593,19 @@ class MemoryStore:
         cards = data.get("cards") if isinstance(data, dict) else None
         if not isinstance(cards, list):
             return []
-        return [item for item in cards if isinstance(item, dict)]
+        return _newest_cards(cards)
 
     def save_cards(self, cards: list) -> None:
-        clean = [item for item in (cards or []) if isinstance(item, dict)]
         payload = {
             "schema": SCHEMA,
             "project_id": self.project_id,
-            "cards": clean[-MAX_LAYOUT_CARDS:],
+            "cards": _newest_cards(cards),
             "updated": _now(),
         }
         try:
             _atomic_write(self.cards_path, json.dumps(payload, ensure_ascii=False, indent=2))
         except OSError:
             pass
-
-    def load_card(self, card_id: str) -> Optional[dict]:
-        wanted = str(card_id or "").strip()
-        if not wanted:
-            return None
-        for item in self.load_cards():
-            if str(item.get("id") or "") == wanted:
-                return item
-        return None
 
     def upsert_card(self, card: dict) -> Optional[dict]:
         if not isinstance(card, dict):
@@ -601,7 +614,7 @@ class MemoryStore:
         ident = str(payload.get("id") or "").strip()
         cards = self.load_cards()
         if not ident:
-            ident = "c%03d" % (len(cards) + 1)
+            ident = _next_auto_card_id(cards)
         payload["id"] = ident
         for i, item in enumerate(cards):
             if str(item.get("id") or "") == ident:
