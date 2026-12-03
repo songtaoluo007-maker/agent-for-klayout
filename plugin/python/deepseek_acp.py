@@ -1768,7 +1768,8 @@ class DeepSeekAgent(StubAgent):
             query = {"parent": parent, "limit": 200} if parent else {"limit": 200}
             if card.child:
                 query["child"] = card.child
-            instances = call_klink("instance.query", query) if parent else {}
+            need_instances = str(card.intent or "") in ("place", "replicate")
+            instances = call_klink("instance.query", query) if parent and need_instances else {}
             instances = instances or {}
         except Exception as exc:
             return False, "预读取版图失败：%s" % exc
@@ -1838,14 +1839,17 @@ class DeepSeekAgent(StubAgent):
         ready_errors = validate_ready(card)
         if ready_errors:
             return False, "库中没有可放置的单元（%s）。不是模型漏读。" % "；".join(ready_errors)
-        summary = "\n".join(
-            [
-                summarize_layout_info(info if isinstance(info, dict) else {}),
-                summarize_cells(cells if isinstance(cells, dict) else {}, dbu),
-                summarize_instances(instances if isinstance(instances, dict) else {}, dbu),
-            ]
+        arr = getattr(card, "array", None)
+        na = getattr(arr, "na", None) if arr is not None else None
+        nb = getattr(arr, "nb", None) if arr is not None else None
+        note = "已预读取现场。parent=%s child=%s origin_um=%s" % (
+            card.parent or "—",
+            card.child or "—",
+            card.origin_um,
         )
-        return True, "已预读取现场。\n" + summary
+        if na is not None:
+            note += " array=%sx%s" % (na, nb)
+        return True, note
 
     def _card_array_payload(self, card) -> Optional[dict]:
         arr = getattr(card, "array", None) if card is not None else None

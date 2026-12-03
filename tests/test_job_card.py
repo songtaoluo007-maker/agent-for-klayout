@@ -26,6 +26,7 @@ from job_card import (  # noqa: E402
     child_local_bbox_um,
     expand_aux_geom,
     fill_from_klink_raw,
+    pick_child_instance,
     pick_pitch_instance,
     pick_selected_child,
     resolve_origin_north_gap,
@@ -110,7 +111,30 @@ def test_validate_ready_requires_full_fields_and_west_gap_origin():
     errs = validate_ready(incomplete)
     assert any("parent" in e for e in errs)
     assert any("origin_um" in e for e in errs)
-    assert any("pitch_um" in e for e in errs)
+    spread = JobCard.from_dict(
+        {
+            "id": "j2",
+            "intent": "place",
+            "purpose": "再放一排",
+            "parent": "00_new",
+            "origin_policy": "west_gap",
+            "origin_um": [0.0, 0.0],
+            "array": {"na": 1, "nb": 4},
+        }
+    )
+    assert any("pitch_um" in e for e in validate_ready(spread))
+    single = JobCard.from_dict(
+        {
+            "id": "j3",
+            "intent": "replicate",
+            "purpose": "复刻选中",
+            "parent": "00_new",
+            "origin_policy": "west_gap",
+            "origin_um": [-10.0, 0.0],
+            "array": {"na": 1, "nb": 1},
+        }
+    )
+    assert not any("pitch_um" in e for e in validate_ready(single))
 
     ready = _west_card(parent="00_new", origin_um=[-4416.24, -693.88])
     assert validate_ready(ready) == []
@@ -412,6 +436,61 @@ def test_pick_selected_child_skips_shapes_and_uses_target_cell():
     assert pick_selected_child(sel) == "ESD_CT_Pad_33"
     assert pick_selected_child({"objects": []}) is None
     assert pick_selected_child(None) is None
+
+
+def test_pick_child_instance_accepts_1x1():
+    single = {
+        "child": CHILD,
+        "origin_um": [0.0, 0.0],
+        "bbox_um": [0.0, 0.0, 10.0, 20.0],
+    }
+    assert pick_pitch_instance([single], CHILD) is None
+    assert pick_child_instance([single], CHILD) is single
+    assert pick_child_instance([single], "OTHER") is None
+
+
+def test_west_gap_single_instance_without_array():
+    inst = {
+        "child": CHILD,
+        "origin_um": [100.0, 50.0],
+        "bbox_um": [100.0, 50.0, 110.0, 70.0],
+    }
+    card = JobCard.from_dict(
+        {
+            "intent": "replicate",
+            "purpose": "复刻选中",
+            "child": CHILD,
+            "origin_policy": "west_gap",
+            "min_gap_um": 100,
+            "array": {"na": 1, "nb": 1},
+        }
+    )
+    x, y = resolve_origin_west_gap(
+        {"dbu": 0.001, "existing_left_um": 100.0, "instances": [inst]},
+        card,
+    )
+    assert y == 50.0
+    assert abs(x - (-10.0)) <= 0.02
+
+
+def test_fill_replicate_1x1_keeps_na_nb_one():
+    inst = {
+        "child": CHILD,
+        "origin_um": [0.0, 0.0],
+        "bbox_um": [0.0, 0.0, 10.0, 20.0],
+    }
+    card = JobCard.from_dict(dict(CAPSULE_MAP["复刻选中"]))
+    card.child = CHILD
+    fill_from_klink_raw(
+        card,
+        {"cell": "00_new", "dbu": 0.001, "existing_left_um": 0.0},
+        [inst],
+        None,
+    )
+    assert card.array.na == 1
+    assert card.array.nb == 1
+    assert card.origin_um is not None
+    assert card.origin_um[0] < 0
 
 
 def test_fill_replicate_copies_live_na_nb_place_does_not():

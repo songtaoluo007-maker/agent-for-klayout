@@ -442,7 +442,7 @@ def validate_ready(card: Any) -> list:
     if card.origin_policy in ("west_gap", "north_gap"):
         if _as_float_pair(card.origin_um) is None:
             errors.append("origin_um is required when origin_policy=%s" % card.origin_policy)
-        if _as_float_pair(card.pitch_um) is None:
+        if _array_spreads(card) and _as_float_pair(card.pitch_um) is None:
             errors.append("pitch_um is required when origin_policy=%s" % card.origin_policy)
     return errors
 
@@ -506,6 +506,41 @@ def pick_pitch_instance(instances: Any, child: Optional[str]) -> Any:
         if na > 1 and fallback is None:
             fallback = inst
     return fallback
+
+
+def pick_child_instance(instances: Any, child: Optional[str]) -> Any:
+    """First same-child instance, array or 1x1. Empty child → first instance."""
+    want = str(child or "").strip()
+    for inst in _instance_list(instances):
+        if not isinstance(inst, dict):
+            continue
+        if want and _inst_child(inst) != want:
+            continue
+        return inst
+    return None
+
+
+def _array_spreads(obj: Any) -> bool:
+    if obj is None:
+        return False
+    src = obj
+    nested = getattr(obj, "array", None)
+    if nested is not None:
+        src = nested
+    elif isinstance(obj, dict) and "na" not in obj and "nb" not in obj:
+        nested = obj.get("array")
+        if nested is not None:
+            src = nested
+    try:
+        if isinstance(src, dict):
+            na = int(src.get("na") or 1)
+            nb = int(src.get("nb") or 1)
+        else:
+            na = int(getattr(src, "na", 1) or 1)
+            nb = int(getattr(src, "nb", 1) or 1)
+    except (TypeError, ValueError):
+        return False
+    return na > 1 or nb > 1
 
 
 def pick_selected_child(selection: Any) -> Optional[str]:
@@ -591,7 +626,9 @@ def resolve_origin_west_gap(snap: Any, card: JobCard) -> list:
     instances = snap.get("instances") if isinstance(snap.get("instances"), list) else []
     inst = pick_pitch_instance(instances, card.child)
     if inst is None:
-        raise ValueError("west_gap needs a live same-child array with na>1 or nb>1")
+        inst = pick_child_instance(instances, card.child)
+    if inst is None:
+        raise ValueError("west_gap needs a live same-child instance")
     origin = _inst_origin_um(inst)
     if origin is None:
         raise ValueError("pitch instance is missing origin_um")
@@ -599,7 +636,9 @@ def resolve_origin_west_gap(snap: Any, card: JobCard) -> list:
     if local is None:
         raise ValueError("pitch instance is missing bbox_um")
     arr = _gap_array(card, inst, dbu)
-    if _as_float_pair(card.pitch_um) is None and (arr.b_um is None or arr.b_um == [0.0, 0.0]):
+    if _array_spreads(arr) and _as_float_pair(card.pitch_um) is None and (
+        arr.b_um is None or arr.b_um == [0.0, 0.0]
+    ) and (arr.a_um is None or arr.a_um == [0.0, 0.0]):
         raise ValueError("west_gap needs pitch_um")
     margin = float(card.aux_geom.margin_um) if card.aux_geom is not None else 0.0
     min_gap = 0.0 if card.min_gap_um is None else float(card.min_gap_um)
@@ -623,7 +662,9 @@ def resolve_origin_north_gap(snap: Any, card: JobCard) -> list:
     instances = snap.get("instances") if isinstance(snap.get("instances"), list) else []
     inst = pick_pitch_instance(instances, card.child)
     if inst is None:
-        raise ValueError("north_gap needs a live same-child array with na>1 or nb>1")
+        inst = pick_child_instance(instances, card.child)
+    if inst is None:
+        raise ValueError("north_gap needs a live same-child instance")
     origin = _inst_origin_um(inst)
     if origin is None:
         raise ValueError("pitch instance is missing origin_um")
@@ -631,9 +672,9 @@ def resolve_origin_north_gap(snap: Any, card: JobCard) -> list:
     if local is None:
         raise ValueError("pitch instance is missing bbox_um")
     arr = _gap_array(card, inst, dbu)
-    if _as_float_pair(card.pitch_um) is None and (arr.b_um is None or arr.b_um == [0.0, 0.0]) and (
-        arr.a_um is None or arr.a_um == [0.0, 0.0]
-    ):
+    if _array_spreads(arr) and _as_float_pair(card.pitch_um) is None and (
+        arr.b_um is None or arr.b_um == [0.0, 0.0]
+    ) and (arr.a_um is None or arr.a_um == [0.0, 0.0]):
         raise ValueError("north_gap needs pitch_um")
     margin = float(card.aux_geom.margin_um) if card.aux_geom is not None else 0.0
     min_gap = 0.0 if card.min_gap_um is None else float(card.min_gap_um)
@@ -789,6 +830,8 @@ def fill_from_klink_raw(card: JobCard, info: Any, instances: Any, cells: Any = N
     want_child = str(card.child or "").strip()
     place_like = str(card.intent or "") in ("place", "replicate")
     inst = pick_pitch_instance(inst_list, card.child) if (want_child or place_like) else None
+    if inst is None and (want_child or place_like):
+        inst = pick_child_instance(inst_list, card.child)
     if inst is not None:
         if not want_child:
             name = _inst_child(inst)
@@ -799,15 +842,16 @@ def fill_from_klink_raw(card: JobCard, info: Any, instances: Any, cells: Any = N
         a_um = _vec_um(arr, "a_um", "a_dbu", dbu)
         spec = _ensure_array_for_fill(card)
         spec = _unswap_1d_array(spec, arr)
-        if str(card.intent or "") == "replicate" and isinstance(arr, dict):
-            try:
-                live_na = int(arr.get("na") or 1)
-                live_nb = int(arr.get("nb") or 1)
-            except (TypeError, ValueError):
-                live_na, live_nb = spec.na, spec.nb
-            if live_na > 1 or live_nb > 1:
-                spec.na = max(1, live_na)
-                spec.nb = max(1, live_nb)
+        if str(card.intent or "") == "replicate":
+            live_na, live_nb = 1, 1
+            if isinstance(arr, dict):
+                try:
+                    live_na = int(arr.get("na") or 1)
+                    live_nb = int(arr.get("nb") or 1)
+                except (TypeError, ValueError):
+                    live_na, live_nb = 1, 1
+            spec.na = max(1, live_na)
+            spec.nb = max(1, live_nb)
         if a_um is not None:
             spec.a_um = [float(a_um[0]), float(a_um[1])]
         if b_um is not None:
