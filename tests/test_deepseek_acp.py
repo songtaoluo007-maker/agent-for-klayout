@@ -612,6 +612,9 @@ def test_v2_prefetch_not_counted_injects_origin_keeps_write_ok(monkeypatch, tmp_
     ]
     klink_calls = []
     completes = []
+    complete_stages = []
+    spoken = []
+    undo_calls = []
 
     def fake_klink(method, params=None, timeout=20.0):
         payload = dict(params or {})
@@ -653,6 +656,7 @@ def test_v2_prefetch_not_counted_injects_origin_keeps_write_ok(monkeypatch, tmp_
     def fake_complete(messages, effort="none", tools=None, tool_choice=None):
         names = [t["function"]["name"] for t in (tools or [])]
         completes.append(list(names))
+        complete_stages.append(getattr(agent, "_stage", ""))
         if names == ["submit_job_card"]:
             return {
                 "content": "",
@@ -693,10 +697,19 @@ def test_v2_prefetch_not_counted_injects_origin_keeps_write_ok(monkeypatch, tmp_
                 "usage": {},
             }
         if "insert_box" in names:
+            remain = 8
+            card = getattr(agent, "_job_card", None)
+            boxes = getattr(getattr(card, "aux_geom", None), "boxes_um", None) if card is not None else None
+            idx = int(getattr(agent, "_aux_box_index", 0) or 0)
+            if isinstance(boxes, list) and boxes:
+                remain = max(1, len(boxes) - idx)
             return {
                 "content": "",
                 "reasoning": "",
-                "tool_calls": [_tool_call("insert_box", {"bbox_um": [0.0, 0.0, 1.0, 1.0]})],
+                "tool_calls": [
+                    _tool_call("insert_box", {"bbox_um": [0.0, 0.0, 1.0, 1.0]}, ident="box%d" % i)
+                    for i in range(remain)
+                ],
                 "finish_reason": "tool_calls",
                 "usage": {},
             }
@@ -704,8 +717,10 @@ def test_v2_prefetch_not_counted_injects_origin_keeps_write_ok(monkeypatch, tmp_
 
     monkeypatch.setattr(ds, "complete_chat_deepseek", fake_complete)
     monkeypatch.setattr(ds, "call_klink", fake_klink)
+    real_undos = ds.run_undos
+    monkeypatch.setattr(ds, "run_undos", lambda times: undo_calls.append(times) or real_undos(times))
     agent = ds.DeepSeekAgent()
-    agent._say = lambda t: None
+    agent._say = lambda t: spoken.append(t)
     agent._think = lambda t: None
     agent._update = lambda u: None
     agent._effort = "none"
@@ -729,6 +744,7 @@ def test_v2_prefetch_not_counted_injects_origin_keeps_write_ok(monkeypatch, tmp_
     assert agent._tool_rounds == len(completes)
     assert agent._tool_rounds <= 8
     assert completes[0] == ["submit_job_card"]
+    assert "check" not in complete_stages
     methods = [m for m, _p in klink_calls]
     assert "instance.query" in methods and "cell.list" in methods
     assert methods.index("instance.query") < methods.index("instance.insert")
@@ -739,10 +755,15 @@ def test_v2_prefetch_not_counted_injects_origin_keeps_write_ok(monkeypatch, tmp_
     assert inserts[0]["array"]["na"] == 1
     assert inserts[0]["array"]["nb"] == 4
     assert agent._write_ok is True
+    assert agent._stage == "done"
     assert gates == ["instance_write"]
     boxes = [p for m, p in klink_calls if m == "shape.insert_box"]
     assert boxes
     assert boxes[0]["bbox_um"] != [0.0, 0.0, 1.0, 1.0]
+    blob = "\n".join(spoken)
+    assert "自检通过" in blob
+    assert "待自检" not in blob
+    assert undo_calls == []
 
 
 def test_v2_draw_without_origin_does_not_abort_prefetch(monkeypatch, tmp_path):
@@ -800,6 +821,139 @@ def test_v2_draw_without_origin_does_not_abort_prefetch(monkeypatch, tmp_path):
     assert agent._card_ready is True
     assert getattr(agent._job_card, "intent", "") == "draw"
     assert agent._stage == "done"
+    assert "自检通过" in blob
+    assert agent._write_ok is False
+
+
+def test_v2_check_fail_undos_by_txn_count(monkeypatch, tmp_path):
+    sys.path.insert(0, str(PY_DIR))
+    monkeypatch.setenv("AGENT_CHANNEL_HOME", str(tmp_path))
+    monkeypatch.setenv("AGENT_CHANNEL_LAYOUT", str(tmp_path / "x.gds"))
+    monkeypatch.setenv("AGENT_CHANNEL_LOOP", "v2")
+    monkeypatch.delenv("AGENT_CHANNEL_DEEPSEEK_FAKE", raising=False)
+    import klink_bridge
+    import layout_check
+    import deepseek_acp as ds
+
+    klink_calls = []
+    completes = []
+    complete_stages = []
+    spoken = []
+    undo_calls = []
+    write_count_at_check = []
+
+    def fake_klink(method, params=None, timeout=20.0):
+        payload = dict(params or {})
+        klink_calls.append((method, payload))
+        if method == "layout.info":
+            return {
+                "has_view": True,
+                "cell": "00_new",
+                "file": str(tmp_path / "x.gds"),
+                "dbu": 0.001,
+                "layers": [{"layer": 2, "datatype": 0}],
+                "top_cells": ["00_new"],
+            }
+        if method == "cell.list":
+            return {"total": 2, "cells": [{"name": "00_new"}, {"name": "ESD_CT_Pad_33"}]}
+        if method == "instance.query":
+            return {
+                "parent": "00_new",
+                "returned": 1,
+                "instances": [
+                    {
+                        "child": "ESD_CT_Pad_33",
+                        "origin_um": [-3209.89, -693.88],
+                        "position_um": [-3209.89, -693.88],
+                        "bbox_um": [-3213.54, -673.33, -1682.54, -304.93],
+                        "array": {"na": 1, "nb": 8, "a_um": [0.0, 347.3], "b_um": [190.0, 0.0]},
+                    }
+                ],
+            }
+        if method == "instance.insert":
+            return {"child": "ESD_CT_Pad_33", "parent": "00_new", "bbox_um": [0.0, 0.0, 1.0, 1.0]}
+        if method == "edit.status":
+            return {"has_undo": True, "undo_label": "insert"}
+        if method == "edit.undo":
+            return {
+                "before": {"has_undo": True, "undo_label": "insert"},
+                "after": {"has_undo": True, "undo_label": "insert"},
+            }
+        return {}
+
+    def fake_complete(messages, effort="none", tools=None, tool_choice=None):
+        names = [t["function"]["name"] for t in (tools or [])]
+        completes.append(list(names))
+        complete_stages.append(getattr(agent, "_stage", ""))
+        if names == ["submit_job_card"]:
+            return {
+                "content": "",
+                "reasoning": "",
+                "tool_calls": [
+                    _tool_call(
+                        "submit_job_card",
+                        {
+                            "intent": "place",
+                            "purpose": "按已有单元放置",
+                            "child": "ESD_CT_Pad_33",
+                            "origin_policy": "query_live",
+                            "array": {"na": 1, "nb": 4},
+                        },
+                    )
+                ],
+                "finish_reason": "tool_calls",
+                "usage": {},
+            }
+        if "insert_instance" in names:
+            return {
+                "content": "",
+                "reasoning": "",
+                "tool_calls": [_tool_call("insert_instance", {"child": "ESD_CT_Pad_33"})],
+                "finish_reason": "tool_calls",
+                "usage": {},
+            }
+        return {"content": "看过摘要", "reasoning": "", "tool_calls": [], "finish_reason": "stop", "usage": {}}
+
+    def fake_evaluate(card, snap):
+        write_count_at_check.append(int(getattr(agent, "_write_count", 0) or 0))
+        return layout_check.CheckReport(
+            ok=False,
+            checks=[
+                {"id": "origin_matches", "ok": False, "skipped": False, "detail": "origin differs > 0.02 um"},
+                {"id": "no_save", "ok": True, "skipped": False, "detail": ""},
+            ],
+            undo_recommended=True,
+            undo_txn_count=2,
+        )
+
+    monkeypatch.setattr(ds, "complete_chat_deepseek", fake_complete)
+    monkeypatch.setattr(ds, "call_klink", fake_klink)
+    monkeypatch.setattr(klink_bridge, "call_klink", fake_klink)
+    monkeypatch.setattr(layout_check, "evaluate", fake_evaluate)
+    real_undos = ds.run_undos
+
+    def wrapped_undos(times):
+        undo_calls.append(times)
+        return real_undos(times)
+
+    monkeypatch.setattr(ds, "run_undos", wrapped_undos)
+    agent = ds.DeepSeekAgent()
+    agent._say = lambda t: spoken.append(t)
+    agent._think = lambda t: None
+    agent._update = lambda u: None
+    agent._effort = "none"
+    agent._gate = lambda call_id, spec, kind: "allow-once"
+    agent._agent_loop([{"role": "user", "content": "按已有单元放置"}])
+
+    blob = "\n".join(spoken)
+    assert undo_calls == [2]
+    assert agent._write_ok is False
+    assert write_count_at_check and agent._write_count == max(0, write_count_at_check[0] - 2)
+    assert agent._stage == "aborted"
+    assert "check" not in complete_stages
+    assert "自检未通过" in blob
+    assert "origin_matches 未通过" in blob
+    assert "待自检" not in blob
 
 
 if __name__ == "__main__":

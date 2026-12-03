@@ -548,6 +548,28 @@ def _parse_boxes_um(raw) -> Optional[list]:
     return out
 
 
+def _layout_counts(info, cells) -> tuple:
+    n_cells = None
+    if isinstance(cells, dict):
+        raw = cells.get("total")
+        if raw is not None:
+            try:
+                n_cells = int(raw)
+            except (TypeError, ValueError):
+                n_cells = None
+        if n_cells is None:
+            rows = cells.get("cells")
+            if isinstance(rows, list):
+                n_cells = len(rows)
+    layers = []
+    for ly in (info.get("layers") or []) if isinstance(info, dict) else []:
+        if isinstance(ly, dict) and ly.get("layer") is not None:
+            layers.append("%s/%s" % (ly.get("layer"), ly.get("datatype", 0)))
+        elif ly is not None:
+            layers.append(str(ly))
+    return n_cells, layers
+
+
 def fake_pad_reason(
     boxes,
     child_local_bbox=None,
@@ -1041,6 +1063,11 @@ class DeepSeekAgent(StubAgent):
         self._write_ok = False
         self._write_count = 0
         self._write_txn_count = 0
+        self._this_turn_writes = []
+        self._n_cells_before = None
+        self._layers_before = None
+        self._existing_bbox_um = None
+        self._saved_this_turn = False
         self._turn_usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
 
     def _bind_layout(self, params: dict) -> None:
@@ -1201,6 +1228,11 @@ class DeepSeekAgent(StubAgent):
         self._write_ok = False
         self._write_count = 0
         self._write_txn_count = 0
+        self._this_turn_writes = []
+        self._n_cells_before = None
+        self._layers_before = None
+        self._existing_bbox_um = None
+        self._saved_this_turn = False
         self._tool_rounds = 0
         self._screenshots = 0
         self._stage = ""
@@ -1394,9 +1426,10 @@ class DeepSeekAgent(StubAgent):
 
         while self._stage not in ("done", "aborted") and not getattr(self, "_cancelled", False):
             if self._stage == "check":
-                self._say("待自检")
-                spoken_bits.append("待自检")
-                self._stage = "done"
+                spoken = self._run_layout_check()
+                if spoken:
+                    self._say(spoken)
+                    spoken_bits.append(spoken)
                 break
             if over_global():
                 self._stage = "aborted"
@@ -1570,6 +1603,12 @@ class DeepSeekAgent(StubAgent):
             instances = instances or {}
         except Exception as exc:
             return False, "预读取版图失败：%s" % exc
+        n_cells, layers = _layout_counts(
+            info if isinstance(info, dict) else {},
+            cells if isinstance(cells, dict) else {},
+        )
+        self._n_cells_before = n_cells
+        self._layers_before = layers
         child = str(card.child or "").strip()
         if child:
             names = set()
@@ -1593,6 +1632,13 @@ class DeepSeekAgent(StubAgent):
                 if str(item.get("child") or item.get("cell") or item.get("name") or "") == child:
                     inst = item
                     break
+        if isinstance(inst, dict):
+            box = inst.get("bbox_um")
+            if isinstance(box, (list, tuple)) and len(box) >= 4:
+                try:
+                    self._existing_bbox_um = [float(box[0]), float(box[1]), float(box[2]), float(box[3])]
+                except (TypeError, ValueError):
+                    self._existing_bbox_um = None
         if card.origin_policy == "query_live" and _as_xy(card.origin_um) is None and isinstance(inst, dict):
             origin = _as_xy(inst.get("origin_um")) or _as_xy(inst.get("position_um"))
             if origin is None and isinstance(inst.get("trans"), dict):
@@ -1646,6 +1692,88 @@ class DeepSeekAgent(StubAgent):
             payload["b_um"] = list(arr.b_um)
         return payload
 
+    def _record_write(self, rec: dict) -> None:
+        log = getattr(self, "_this_turn_writes", None)
+        if log is None:
+            self._this_turn_writes = []
+            log = self._this_turn_writes
+        item = dict(rec)
+        item["txn_index"] = len(log)
+        log.append(item)
+
+    def _run_layout_check(self) -> str:
+        from klink_bridge import summarize_undo
+        from layout_check import LayoutSnapshot, evaluate
+
+        writes = list(getattr(self, "_this_turn_writes", None) or [])
+        n_cells = None
+        layers = None
+        try:
+            info = call_klink("layout.info", {"verbosity": "normal"}) or {}
+            cells = call_klink("cell.list", {"with_bbox": True, "limit": 200}) or {}
+            n_cells, layers = _layout_counts(info, cells)
+        except Exception:
+            pass
+        dut = None
+        for item in writes:
+            if not isinstance(item, dict):
+                continue
+            if str(item.get("kind") or "") not in ("instance_write", "instance"):
+                continue
+            box = item.get("bbox_um")
+            if isinstance(box, (list, tuple)) and len(box) >= 4:
+                dut = list(box)
+                break
+        card = getattr(self, "_job_card", None)
+        if card is None:
+            self._stage = "done"
+            return ""
+        report = evaluate(
+            card,
+            LayoutSnapshot.from_dict(
+                {
+                    "this_turn_writes": writes,
+                    "n_cells": n_cells,
+                    "n_cells_before": getattr(self, "_n_cells_before", None),
+                    "layers": layers,
+                    "layers_before": getattr(self, "_layers_before", None),
+                    "saved": bool(getattr(self, "_saved_this_turn", False)),
+                    "undo_txn_count": len(writes),
+                    "existing_bbox_um": getattr(self, "_existing_bbox_um", None),
+                    "dut_bbox_um": dut,
+                }
+            ),
+        )
+        lines = ["自检通过。" if report.ok else "自检未通过。"]
+        for item in report.checks:
+            cid = str(item.get("id") or "")
+            if item.get("skipped"):
+                status = "跳过"
+            elif item.get("ok"):
+                status = "通过"
+            else:
+                status = "未通过"
+            detail = str(item.get("detail") or "").strip()
+            lines.append("%s %s%s" % (cid, status, (" " + detail) if detail else ""))
+        lines.append("undo_txn_count=%s" % int(report.undo_txn_count or 0))
+        spoken = "\n".join(lines)
+        if report.ok:
+            self._stage = "done"
+            return spoken
+        n = int(report.undo_txn_count or 0)
+        # run_undos clamps max(1, times); 0 would undo 1.
+        if n > 0:
+            results = run_undos(n)
+            done = sum(
+                1
+                for item in results
+                if "没有可撤销" not in summarize_undo(item if isinstance(item, dict) else {})
+            )
+            self._write_count = max(0, int(getattr(self, "_write_count", 0) or 0) - done)
+        self._write_ok = False
+        self._stage = "aborted"
+        return spoken
+
     def _next_aux_box(self) -> Optional[list]:
         card = getattr(self, "_job_card", None)
         boxes = getattr(getattr(card, "aux_geom", None), "boxes_um", None) if card is not None else None
@@ -1686,6 +1814,17 @@ class DeepSeekAgent(StubAgent):
                     args["layer"] = layer[0]
                 if args.get("datatype") is None:
                     args["datatype"] = layer[1]
+        elif name == "insert_boxes":
+            args.pop("boxes_um", None)
+            boxes, _err = self._boxes_um_for_draw({})
+            if boxes:
+                args["boxes_um"] = boxes
+            layer = getattr(getattr(card, "aux_geom", None), "layer", None)
+            if isinstance(layer, (list, tuple)) and len(layer) >= 2:
+                if args.get("layer") is None:
+                    args["layer"] = layer[0]
+                if args.get("datatype") is None:
+                    args["datatype"] = layer[1]
         elif name == "insert_polygon":
             args.pop("points_um", None)
         elif name == "transform_instances":
@@ -1720,13 +1859,23 @@ class DeepSeekAgent(StubAgent):
 
     def _boxes_um_for_draw(self, args: dict):
         card = getattr(self, "_job_card", None)
-        aux = card.get("aux_geom") if isinstance(card, dict) else None
-        if isinstance(aux, dict) and "boxes_um" in aux:
-            parsed = _parse_boxes_um(aux.get("boxes_um"))
+        aux = None
+        if isinstance(card, dict):
+            aux = card.get("aux_geom")
+        elif card is not None:
+            aux = getattr(card, "aux_geom", None)
+        boxes_um = None
+        if isinstance(aux, dict):
+            if "boxes_um" in aux:
+                boxes_um = aux.get("boxes_um")
+        elif aux is not None:
+            boxes_um = getattr(aux, "boxes_um", None)
+        if boxes_um is not None:
+            parsed = _parse_boxes_um(boxes_um)
             if not parsed:
                 return None, "JobCard aux_geom.boxes_um 无效或为空，已忽略模型坐标。"
             return parsed, ""
-        parsed = _parse_boxes_um(args.get("boxes_um"))
+        parsed = _parse_boxes_um((args or {}).get("boxes_um"))
         if not parsed:
             return None, "insert_boxes 需要 boxes_um，每项 [left,bottom,right,top]。"
         return parsed, ""
@@ -1946,6 +2095,13 @@ class DeepSeekAgent(StubAgent):
             }
             result = call_klink("shape.insert_box", params)
             self._note_write(1)
+            self._record_write(
+                {
+                    "kind": "draw_box",
+                    "bbox_um": list(params["bbox_um"]),
+                    "layer": [layer, datatype],
+                }
+            )
             try:
                 call_klink(
                     "view.highlight",
@@ -1963,21 +2119,39 @@ class DeepSeekAgent(StubAgent):
             if self._write_count + n > MAX_WRITES:
                 return "本轮写入已达上限。", ""
             card = getattr(self, "_job_card", None)
-            if not isinstance(card, dict):
-                card = {}
-            aux = card.get("aux_geom") if isinstance(card.get("aux_geom"), dict) else {}
+            aux = None
+            origin_um = None
+            array = None
+            child_bbox = getattr(self, "_child_local_bbox", None)
+            if isinstance(card, dict):
+                aux = card.get("aux_geom") if isinstance(card.get("aux_geom"), dict) else {}
+                origin_um = card.get("origin_um")
+                array = card.get("array")
+                if child_bbox is None:
+                    child_bbox = card.get("child_local_bbox_um")
+            elif card is not None:
+                aux = getattr(card, "aux_geom", None)
+                origin_um = getattr(card, "origin_um", None)
+                array = getattr(card, "array", None)
+            margin = None
+            aux_layer = None
+            if isinstance(aux, dict):
+                margin = aux.get("margin_um")
+                aux_layer = aux.get("layer")
+            elif aux is not None:
+                margin = getattr(aux, "margin_um", None)
+                aux_layer = getattr(aux, "layer", None)
             refused = fake_pad_reason(
                 boxes,
-                child_local_bbox=card.get("child_local_bbox_um"),
-                origin_um=card.get("origin_um"),
-                array=card.get("array"),
-                margin_um=aux.get("margin_um"),
+                child_local_bbox=child_bbox,
+                origin_um=origin_um,
+                array=array,
+                margin_um=margin,
             )
             if refused:
                 return refused, ""
             layer = int(args.get("layer") if args.get("layer") is not None else 2)
             datatype = int(args.get("datatype") if args.get("datatype") is not None else 0)
-            aux_layer = aux.get("layer")
             if isinstance(aux_layer, (list, tuple)) and len(aux_layer) >= 2:
                 try:
                     layer = int(aux_layer[0])
@@ -1993,6 +2167,14 @@ class DeepSeekAgent(StubAgent):
             }
             result = call_klink("shape.insert_boxes", params)
             self._note_write(n)
+            for box in boxes:
+                self._record_write(
+                    {
+                        "kind": "draw_box",
+                        "bbox_um": list(box),
+                        "layer": [layer, datatype],
+                    }
+                )
             try:
                 call_klink(
                     "view.highlight",
@@ -2025,6 +2207,7 @@ class DeepSeekAgent(StubAgent):
             }
             result = call_klink("shape.insert_polygon", params)
             self._note_write(1)
+            self._record_write({"kind": "draw_polygon", "layer": [layer, datatype]})
             plan = {"layer": layer, "datatype": datatype, "params": params}
             return summarize_draw("draw_polygon", plan, result), ""
         if name == "undo":
@@ -2049,6 +2232,7 @@ class DeepSeekAgent(StubAgent):
             if not path:
                 return "当前版图还没有文件路径，无法保存。", ""
             call_klink("layout.save_file", {"path": path})
+            self._saved_this_turn = True
             return "已保存当前版图到磁盘。", ""
         if name == "read_project":
             _payload, spoken = inspect_project(self._layout_path, self._last_user or "")
@@ -2152,6 +2336,22 @@ class DeepSeekAgent(StubAgent):
                 params["array"] = args.get("array")
             result = call_klink("instance.insert", params) or {}
             self._note_write(1)
+            rec = {
+                "kind": "instance_write",
+                "child": result.get("child") or child,
+                "origin_um": list(pos),
+                "trans": {
+                    "rotation_deg": float(params.get("rotation") or 0),
+                    "mirror": bool(params.get("mirror") or False),
+                    "magnification": 1,
+                },
+            }
+            if isinstance(params.get("array"), dict):
+                rec["array"] = params.get("array")
+            bbox_um = result.get("bbox_um") if isinstance(result, dict) else None
+            if isinstance(bbox_um, (list, tuple)) and len(bbox_um) >= 4:
+                rec["bbox_um"] = [float(v) for v in bbox_um[:4]]
+            self._record_write(rec)
             box = result.get("bbox_dbu")
             return (
                 "已放置单元 %s 到 %s，pos_um=%s，bbox_dbu=%s。可撤销。"
@@ -2187,6 +2387,7 @@ class DeepSeekAgent(StubAgent):
                 return "transform_shapes 需要 layers 或 bbox_um，避免改到整张单元。", ""
             result = call_klink("shape.transform", params) or {}
             self._note_write(1)
+            self._record_write({"kind": "transform"})
             return (
                 "已变换 %s 个图形，bbox_um=%s。可撤销。"
                 % (result.get("transformed"), result.get("bbox_um"))
@@ -2221,6 +2422,7 @@ class DeepSeekAgent(StubAgent):
                 return "transform_instances 需要 child 或 bbox_um。", ""
             result = call_klink("instance.transform", params) or {}
             self._note_write(1)
+            self._record_write({"kind": "transform"})
             return (
                 "已变换 %s 个子实例，bbox_um=%s。可撤销。"
                 % (result.get("transformed"), result.get("bbox_um"))
