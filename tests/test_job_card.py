@@ -217,6 +217,9 @@ def test_accept_last_chip_is_non_model():
     assert "没有上一张作业卡可验收" in check
     assert "streaming" in src
     assert "LayoutSnapshot()" not in src
+    bind = src.split("def _bind_chip", 1)[1].split("def ", 1)[0]
+    assert "setToolTip" in bind
+    assert "prompt" in bind
 
 
 def test_fill_from_klink_raw_keeps_card_nb_and_reads_live_pitch():

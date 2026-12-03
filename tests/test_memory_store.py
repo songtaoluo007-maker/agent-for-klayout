@@ -329,6 +329,37 @@ def test_format_cards_skips_inspect_and_chat():
     assert '"intent":"chat"' not in injected
     assert format_cards([{"id": "i2", "intent": "inspect"}]) == ""
     assert format_cards([{"id": "c2", "intent": "chat"}]) == ""
+    crowded = [{"id": "place-keep", "intent": "place", "purpose": "西侧"}]
+    crowded.extend({"id": "insp-%02d" % i, "intent": "inspect"} for i in range(12))
+    injected_keep = format_cards(crowded)
+    assert "place-keep" in injected_keep
+    assert "insp-" not in injected_keep
+
+
+def test_layout_cards_drop_inspect_chat_from_cap(tmp_path: Path):
+    os.environ["AGENT_CHANNEL_HOME"] = str(tmp_path)
+    store = MemoryStore(str(tmp_path / "chip.gds"), root=tmp_path)
+    raw = [{"id": "place-old", "intent": "place", "purpose": "西侧"}]
+    raw.extend({"id": "insp-%02d" % i, "intent": "inspect", "purpose": "查询版图"} for i in range(12))
+    store.cards_path.parent.mkdir(parents=True, exist_ok=True)
+    store.cards_path.write_text(
+        json.dumps({"schema": 1, "project_id": store.project_id, "cards": raw}, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+    assert '"intent": "inspect"' in store.cards_path.read_text(encoding="utf-8")
+    loaded = store.load_cards()
+    assert [item.get("id") for item in loaded] == ["place-old"]
+    assert not any(str(item.get("intent") or "") in ("inspect", "chat") for item in loaded)
+    assert "insp-" not in format_cards(loaded)
+    assert store.upsert_card({"id": "insp-new", "intent": "inspect"}) is None
+    assert store.upsert_card({"id": "chat-new", "intent": "chat"}) is None
+    assert [item.get("id") for item in store.load_cards()] == ["place-old"]
+    store.upsert_card({"id": "place-new", "intent": "place", "purpose": "北侧"})
+    assert [item.get("id") for item in store.load_cards()] == ["place-old", "place-new"]
+    disk = store.cards_path.read_text(encoding="utf-8")
+    assert '"intent": "inspect"' not in disk
+    assert '"intent": "chat"' not in disk
+    assert "place-new" in disk
 
 
 def test_upsert_coords_stay_off_session_jsonl(tmp_path: Path):
@@ -497,6 +528,7 @@ if __name__ == "__main__":
     test_layout_cards_roundtrip(tmp / "cards")
     test_layout_cards_cap_keeps_newest_twelve(tmp / "cap")
     test_format_cards_skips_inspect_and_chat()
+    test_layout_cards_drop_inspect_chat_from_cap(tmp / "dropinsp")
     test_upsert_coords_stay_off_session_jsonl(tmp / "nocoord")
     test_last_check_roundtrip_stays_off_session_and_card_inject(tmp / "lastchk")
     test_system_l0_sha256_pin()

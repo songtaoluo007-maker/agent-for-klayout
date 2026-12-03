@@ -24,6 +24,7 @@ V2_HISTORY_CHAR_BUDGET = 4000
 MAX_LAYOUT_CARDS = 12
 CARD_INJECT_CHARS = 400
 PLAYBOOK_INJECT_MAX = 8
+TRANSIENT_CARD_INTENTS = frozenset(("inspect", "chat"))
 
 _NAME_PATTERNS = (
     re.compile(r"我叫\s*([^\s，。,!！？?]{1,20})"),
@@ -236,7 +237,13 @@ def format_facts(facts: list[dict]) -> str:
 
 
 def _newest_cards(cards: list) -> list[dict]:
-    clean = [item for item in (cards or []) if isinstance(item, dict)]
+    clean = []
+    for item in cards or []:
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("intent") or "") in TRANSIENT_CARD_INTENTS:
+            continue
+        clean.append(item)
     return clean[-MAX_LAYOUT_CARDS:]
 
 
@@ -263,8 +270,7 @@ def _next_auto_card_id(cards: list) -> str:
 def format_cards(cards: list) -> str:
     chunks = []
     for card in _newest_cards(cards):
-        intent = str(card.get("intent") or "")
-        if intent in ("inspect", "chat"):
+        if str(card.get("intent") or "") in TRANSIENT_CARD_INTENTS:
             continue
         blob = json.dumps(card, ensure_ascii=False, separators=(",", ":"))
         if len(blob) > CARD_INJECT_CHARS:
@@ -603,6 +609,8 @@ class MemoryStore:
 
     def upsert_card(self, card: dict) -> Optional[dict]:
         if not isinstance(card, dict):
+            return None
+        if str(card.get("intent") or "") in TRANSIENT_CARD_INTENTS:
             return None
         payload = dict(card)
         ident = str(payload.get("id") or "").strip()

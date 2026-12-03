@@ -1302,6 +1302,11 @@ class AgentChannelWidget(pya.QWidget):
         self._set_chips_enabled(True)
 
     def _bind_chip(self, btn, prompt):
+        try:
+            btn.setToolTip(str(prompt or ""))
+        except Exception:
+            pass
+
         def _go(*_args):
             self._run_suggestion(prompt)
 
