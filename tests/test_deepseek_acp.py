@@ -741,7 +741,8 @@ def test_v2_prefetch_not_counted_injects_origin_keeps_write_ok(monkeypatch, tmp_
     agent._aux_box_index = 0
     agent._agent_loop([{"role": "user", "content": "按已有单元放置"}])
 
-    assert agent._tool_rounds == len(completes)
+    drawing = [s for s in complete_stages if s in ("card", "inspect", "place", "draw")]
+    assert agent._tool_rounds == len(drawing)
     assert agent._tool_rounds <= 8
     assert completes[0] == ["submit_job_card"]
     assert "check" not in complete_stages

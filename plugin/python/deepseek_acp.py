@@ -1069,6 +1069,8 @@ class DeepSeekAgent(StubAgent):
         self._existing_bbox_um = None
         self._saved_this_turn = False
         self._turn_usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+        self._reflect_tokens = 0
+        self._turn_tool_names = []
 
     def _bind_layout(self, params: dict) -> None:
         path = layout_from_params(params)
@@ -1243,6 +1245,8 @@ class DeepSeekAgent(StubAgent):
         self._placed = False
         self._ask_rejected = False
         self._turn_usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+        self._reflect_tokens = 0
+        self._turn_tool_names = []
         _log(
             "thinking=%s effort=%s param=%s effort_param=%s tools=on"
             % (self._thinking, self._effort, params.get("thinking"), params.get("reasoning_effort"))
@@ -1300,18 +1304,20 @@ class DeepSeekAgent(StubAgent):
         used = int(bag.get("total_tokens") or 0)
         rounds = int(getattr(self, "_tool_rounds", 0) or 0)
         shots = int(getattr(self, "_screenshots", 0) or 0)
-        if used <= 0 and rounds <= 0 and shots <= 0:
+        reflect = int(getattr(self, "_reflect_tokens", 0) or 0)
+        if used <= 0 and rounds <= 0 and shots <= 0 and reflect <= 0:
             return
-        self._update(
-            {
-                "sessionUpdate": "usage_update",
-                "usedTokens": used,
-                "promptTokens": int(bag.get("prompt_tokens") or 0),
-                "completionTokens": int(bag.get("completion_tokens") or 0),
-                "toolRounds": rounds,
-                "screenshots": shots,
-            }
-        )
+        payload = {
+            "sessionUpdate": "usage_update",
+            "usedTokens": used,
+            "promptTokens": int(bag.get("prompt_tokens") or 0),
+            "completionTokens": int(bag.get("completion_tokens") or 0),
+            "toolRounds": rounds,
+            "screenshots": shots,
+        }
+        if reflect:
+            payload["reflectTokens"] = reflect
+        self._update(payload)
 
     def _complete_turn(self, messages: list, tools=None, tool_choice=None) -> dict:
         turn = complete_chat_deepseek(
@@ -1430,6 +1436,7 @@ class DeepSeekAgent(StubAgent):
                 if spoken:
                     self._say(spoken)
                     spoken_bits.append(spoken)
+                self._reflect_once(spoken)
                 break
             if over_global():
                 self._stage = "aborted"
@@ -1774,6 +1781,66 @@ class DeepSeekAgent(StubAgent):
         self._stage = "aborted"
         return spoken
 
+    def _reflect_once(self, check_spoken: str) -> None:
+        """One none/800 complete after Check. Not a tool round."""
+        if os.environ.get("AGENT_CHANNEL_DEEPSEEK_FAKE"):
+            return
+        from playbook import forget_user_phrase, record_bullet
+
+        user_text = (self._last_user or "").strip()
+        if forget_user_phrase(self._store, user_text):
+            return
+        card = getattr(self, "_job_card", None)
+        if card is not None:
+            card_blob = "intent=%s purpose=%s child=%s" % (
+                getattr(card, "intent", "") or "",
+                getattr(card, "purpose", "") or "",
+                getattr(card, "child", None) or "",
+            )
+        else:
+            card_blob = "(无)"
+        tools = getattr(self, "_turn_tool_names", None) or []
+        ok = getattr(self, "_stage", "") == "done"
+        messages = [
+            {
+                "role": "system",
+                "content": (
+                    "你是配方提炼器。根据作业卡和自检抽出 0 或 1 条可复用短句。"
+                    "不要调用工具，不要重写对话，不要提 PDK、DRC、设计规则、层用途或客户规则。"
+                    "没有可记的就输出空行。"
+                ),
+            },
+            {
+                "role": "user",
+                "content": (
+                    "作业卡：%s\n自检：\n%s\n用户：%s\n本轮工具：%s\n"
+                    "只输出一条不超过 200 字的配方正文，或空行。"
+                )
+                % (card_blob, (check_spoken or "").strip(), user_text, ",".join(str(n) for n in tools)),
+            },
+        ]
+        try:
+            turn = complete_chat_deepseek(messages, effort="none", tools=[], tool_choice=None)
+        except Exception:
+            return
+        usage = _usage_from_api(turn.get("usage"))
+        self._reflect_tokens = int(usage.get("total_tokens") or 0)
+        if turn.get("tool_calls"):
+            return
+        line = (turn.get("content") or "").strip().splitlines()
+        text = line[0].strip() if line else ""
+        if not text or text in ("无", "无。", "none", "None", "0", "[]"):
+            return
+        lower = text.lower()
+        for prefix in ("failure:", "recipe:", "cell_card:", "failure：", "recipe：", "cell_card："):
+            if lower.startswith(prefix):
+                text = text[len(prefix) :].strip()
+                break
+        if not text:
+            return
+        kind = "recipe" if ok else "failure"
+        record_bullet(self._store, kind, text, "execution")
+
     def _next_aux_box(self) -> Optional[list]:
         card = getattr(self, "_job_card", None)
         boxes = getattr(getattr(card, "aux_geom", None), "boxes_um", None) if card is not None else None
@@ -1885,6 +1952,11 @@ class DeepSeekAgent(StubAgent):
 
         fn = call.get("function") if isinstance(call.get("function"), dict) else {}
         name = str(fn.get("name") or "")
+        names = getattr(self, "_turn_tool_names", None)
+        if names is None:
+            self._turn_tool_names = []
+            names = self._turn_tool_names
+        names.append(name)
         args = self._apply_card_inject(name, self._parse_tool_args(call))
         kind = TOOL_KIND.get(name) or "info"
         title = TOOL_TITLE.get(name, name)

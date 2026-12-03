@@ -274,8 +274,14 @@ def format_cards(cards: list) -> str:
 
 def format_playbook(bullets: list) -> str:
     lines = []
-    for item in (bullets or [])[:PLAYBOOK_INJECT_MAX]:
+    for item in bullets or []:
         if not isinstance(item, dict):
+            continue
+        try:
+            strikes = int(item.get("strikes") or 0)
+        except (TypeError, ValueError):
+            strikes = 0
+        if strikes < 3:
             continue
         text = str(item.get("text") or "").strip()
         if not text:
@@ -283,6 +289,8 @@ def format_playbook(bullets: list) -> str:
         if len(text) > 200:
             text = text[:200] + "…"
         lines.append("- " + text)
+        if len(lines) >= PLAYBOOK_INJECT_MAX:
+            break
     if not lines:
         return ""
     return "【本图配方】\n" + "\n".join(lines)
@@ -632,17 +640,31 @@ class MemoryStore:
             return []
         return [item for item in bullets if isinstance(item, dict)]
 
-    def clear_playbook(self) -> None:
+    def save_playbook(self, bullets: list) -> None:
+        clean = [item for item in (bullets or []) if isinstance(item, dict)]
         payload = {
             "schema": SCHEMA,
             "project_id": self.project_id,
-            "bullets": [],
+            "bullets": clean[-PLAYBOOK_INJECT_MAX:],
             "updated": _now(),
         }
         try:
             _atomic_write(self.playbook_path, json.dumps(payload, ensure_ascii=False, indent=2))
         except OSError:
             pass
+
+    def clear_playbook(self) -> None:
+        self.save_playbook([])
+
+    def record_bullet(self, kind: str, text: str, source: str = "execution"):
+        from playbook import record_bullet as _record
+
+        return _record(self, kind, text, source)
+
+    def forget_key(self, key: str) -> bool:
+        from playbook import forget_key as _forget
+
+        return _forget(self, key)
 
     def assemble_messages(
         self,
