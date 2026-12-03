@@ -1,6 +1,7 @@
 """stdio MCP server wrapping klink TCP. Spawned by agy/codex via session/new.
 
-v1 surface is read + view overlay only. No shape.delete, no exec, no GDS write.
+v1 MCP surface is still read + view overlay. Dock Agent can also call
+shape.insert_box / shape.insert_polygon after human allow. No exec.python.
 """
 
 from __future__ import annotations
@@ -10,7 +11,13 @@ import sys
 import traceback
 from typing import Any
 
-from klink_bridge import call_klink, summarize_layout_info
+from klink_bridge import (
+    call_klink,
+    selection_union_bbox_dbu,
+    summarize_layout_info,
+    summarize_selection,
+    summarize_undo,
+)
 
 TOOLS = [
     {
@@ -46,6 +53,21 @@ TOOLS = [
             "Draw a transient highlight on the current viewport. "
             "Does not modify GDS."
         ),
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "klink_selection_get",
+        "description": "Summarize the current selection (counts/kinds/layers, no polygon points).",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "klink_zoom_selection",
+        "description": "Zoom the viewport to the union bbox of the current selection.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "klink_undo",
+        "description": "Undo the last undoable KLayout edit (Edit > Undo).",
         "inputSchema": {"type": "object", "properties": {}},
     },
 ]
@@ -95,6 +117,19 @@ def _call_tool(name: str, arguments: dict) -> dict:
             },
         )
         return _tool_text("highlighted current viewport; not written to GDS")
+    if name == "klink_selection_get":
+        info = call_klink("selection.get", {"limit": 80})
+        return _tool_text(summarize_selection(info))
+    if name == "klink_zoom_selection":
+        sel = call_klink("selection.get", {"limit": 80})
+        bbox = selection_union_bbox_dbu(sel)
+        if not bbox:
+            return _tool_text("no selection; viewport unchanged")
+        call_klink("view.zoom_box", {"bbox_dbu": bbox})
+        return _tool_text("zoomed to current selection")
+    if name == "klink_undo":
+        info = call_klink("edit.undo", {})
+        return _tool_text(summarize_undo(info))
     raise ValueError("unknown tool: %s" % name)
 
 

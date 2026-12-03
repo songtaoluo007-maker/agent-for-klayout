@@ -39,6 +39,9 @@ def test_initialize_and_list():
         "klink_layout_info",
         "klink_zoom_fit",
         "klink_highlight_viewport",
+        "klink_selection_get",
+        "klink_zoom_selection",
+        "klink_undo",
     ]
 
 

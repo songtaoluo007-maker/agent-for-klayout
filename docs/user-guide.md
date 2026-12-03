@@ -1,0 +1,68 @@
+# Agent Channel 使用文档（grain 0.1.26）
+
+给每天开 KLayout 的版图师用。人留在画布上，右侧对话栏发中文；查图、缩放、高亮、写入都走已装的 klink，**写入必须在侧栏点允许**。插件不是模型，也不替代 MCP。
+
+## 1. 安装
+
+本机需要：
+
+- KLayout 0.30.13（编辑模式 `klayout_app.exe -e`）
+- klink 0.7.0（TCP `127.0.0.1:8765`）
+- 系统 Python 3.12 + `klink` 客户端
+- 默认模型：DeepSeek 中国开放 API（`deepseek-flash`）。密钥只放本机 `%USERPROFILE%\KLayout\agent_channel\config.json` 或环境变量 `DEEPSEEK_API_KEY`，**不要写进仓库**
+
+拷贝整个仓库（不要只拷 `plugin/`），在仓库根：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install.ps1
+& "$env:APPDATA\KLayout\klayout_app.exe" -e
+```
+
+`install.ps1` 把 `plugin\` 结到 `%USERPROFILE%\KLayout\salt\agent_for_klayout`。
+
+打开后：Cells / Layers / Layer Toolbox 在左；右侧整列是 **Agent**。工具栏有 Agent 按钮。面板可拖回。
+
+## 2. 第一次上手
+
+1. 用编辑模式打开一张 GDS（本机样例是 `00_new.gds`）。
+2. 侧栏自动接通 **DeepSeek V4.1 Flash**。无密钥时改「本地 stub」。
+3. 空状态有四个胶囊：查询版图 / 看全图 / 当前选中 / 读工程。点一下即发送。
+4. **完全本地访问**下：查图、看全图、高亮、选中、读工程、撤销会直接跑；**视口截图、上网、所有写入**仍要点允许。
+5. 审批访问：每次工具都出允许/拒绝卡。
+6. 安全访问：拒绝出网和把画面送出本机。
+
+输入框：Enter 发送，Shift+Enter 换行。支持 Ctrl+V / 拖入 /「+」导入图片或文本（GDS 和可执行文件拒绝）。点模型药丸打开双栏：左选后端，右选思考强度（关/低/高/最强，对应 DeepSeek `reasoning_effort`）。「+ 添加接口」可接其它 OpenAI 兼容 Chat Completions，密钥只写本机。
+
+## 3. 推荐说法
+
+| 你想做的 | 可以说 |
+|---|---|
+| 认图 | 查询当前版图 |
+| 看全图 | 看全图 / 适应全图 |
+| 看选中 | 当前选中了什么 |
+| 描述视口 | 当前画布里是什么（会要截图许可） |
+| 画方块 | 在当前视口中心画一个 10 微米的方块到 2/0 |
+| 画多边形 | 画多边形 0,0 30,0 15,25 到 2/0 |
+| 拷已有单元 | 把 ESD_CT_Pad_33 按现有 190 µm 列距放到左侧空地 |
+| 撤销 | 撤销 / 撤销两个 / 全部撤销 |
+| 存盘 | 只有你明确说「保存版图」才会 `save_gds` |
+
+复刻优先 `insert_instance` 拷已有单元，不要让它用几个大矩形冒充焊盘。
+
+## 4. 写入与撤销
+
+- 矩形 / 多边形 / 放置单元 / 平移：允许后写入**当前打开的版图**，默认可撤销，**默认不存盘**。
+- 关掉 KLayout 且不保存，磁盘上的 GDS 不变。
+- 本轮多个写入通常第一次允许后合并执行。
+- 不要发明客户 PDK。没有规格的「画完整项目」应被拒绝。
+
+## 5. 记忆与新对话
+
+记忆按「本机用户 + 当前 GDS 绝对路径」隔离，目录 `%USERPROFILE%\KLayout\agent_channel\projects\`。
+
+- 「新对话」清空 `session.jsonl`（聊天），保留 `memory.json` 事实（例如姓名）。
+- DeepSeek 官方上下文缓存不是持久记忆。
+
+## 6. 换后端
+
+侧栏可选：DeepSeek V4.1 Flash、本地 stub、千问（Ollama `qwen2.5vl:3b`，此卡必须 CPU `num_gpu=0`）、Antigravity（`agy acp --stdio`）。换模型会重连子进程。

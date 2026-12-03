@@ -127,7 +127,56 @@ def test_tool_permission_without_klink():
         proc.kill()
 
 
+def test_canvas_question_is_info():
+    import sys
+
+    sys.path.insert(0, str(ROOT / "plugin" / "python"))
+    from stub_acp import StubAgent
+    from klink_bridge import public_tool_payload, summarize_layout_info
+
+    agent = StubAgent()
+    assert agent._classify("目前画布上你看到了什么") == "project"
+    assert agent._classify("你能告诉我当前画布里的是什么东西吗") == "project"
+    assert agent._classify("读一下当前工程源码") == "project"
+    assert agent._classify("识别当前视口") == "see"
+    assert agent._classify("截图") == "see"
+    assert agent._classify("查询当前版图") == "info"
+    assert agent._classify("你觉得当前的项目有没有什么可以改进的地方？") == "info"
+    assert agent._classify("就是当前打开的项目") == "info"
+    shot = {
+        "mode": "base64",
+        "width_px": 800,
+        "height_px": 600,
+        "bytes": 12,
+        "data_url": "data:image/png;base64,QUJD",
+    }
+    public = public_tool_payload(shot)
+    assert "data_url" not in public
+    assert public["width_px"] == 800
+    assert agent._classify("那么开始改进吧") == "limit"
+    assert agent._classify("你不是已经给出建议了吗") == "limit"
+    assert agent._classify("当前选中了什么") == "selection"
+    assert agent._classify("缩放到选中") == "zoom_sel"
+    assert agent._classify("撤销") == "undo"
+    assert agent._classify("搜索 KLayout 文档") == "web"
+    assert agent._classify("你能看到软件内容吗") == "chat"
+    assert agent._classify("你好") == "chat"
+    spoken = summarize_layout_info(
+        {
+            "has_view": True,
+            "cell": "00_new",
+            "file": r"C:\tmp\00_new.gds",
+            "dbu": 0.001,
+            "top_cells": ["00_new"],
+            "layers": [{"layer": 1, "datatype": 0}, {"layer": 2, "datatype": 0}],
+        }
+    )
+    assert "00_new" in spoken and "1/0" in spoken and "多边形" in spoken
+    assert "C:\\tmp" not in spoken
+
+
 if __name__ == "__main__":
     test_initialize_and_chat()
     test_tool_permission_without_klink()
+    test_canvas_question_is_info()
     print("ok")

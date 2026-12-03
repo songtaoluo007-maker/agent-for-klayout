@@ -1,0 +1,52 @@
+# Agent Channel 能力边界（grain 0.1.26）
+
+这是 v1 端到端初版的边界，不是全芯片设计师，也不是 PDK 编译器。
+
+## 做得到
+
+- 在 KLayout 窗口内中文对话（ACP 客户端侧栏）。
+- 换 Agent 子进程：DeepSeek / 千问 / stub / agy，以及本机添加的 OpenAI 兼容接口。
+- 读当前版图摘要：单元名、图层号、文件名、dbu、视口 µm、实例查询、图形范围摘要。**不把多边形点列送进模型上下文。**
+- 视口截图作辅助视觉（需允许；安全访问拒绝）。
+- 缩放、高亮覆盖层（高亮约 12 秒，不写 GDS）。
+- 经允许后：`insert_box` / `insert_polygon` / `insert_instance` / `transform_*` / `undo`。
+- 拷已有单元做阵列（例如 `ESD_CT_Pad_33` 的 `array`）。
+- 读当前 GDS 工程根内的说明/README/脚本（只读沙箱）。
+- 允许后 Bing 搜索（只回标题和链接）。
+- 按 GDS 隔离的本机记忆；「我是谁」能记住本机事实。
+
+## 做不到 / 明确禁止
+
+| 项 | 说明 |
+|---|---|
+| 发明客户 PDK / 设计规则 | 没有书面规则就不编间距、层用途、DRC |
+| `exec.python` / 任意终端 | Agent 工具表里没有；klink 的 exec 只给本机热加载用，不给模型 |
+| 改 KLayout C++ / 当鼠标工具 | 侧栏是 `QDockWidget`，不是 `pya.Plugin` |
+| 重写 klink | 只 RPC 已装 0.7.0 |
+| 默认存盘 | 除非用户说「保存版图」 |
+| 新建 cell / 插文本 | 当前 Agent 工具未暴露 `cell.create`、`shape.insert_text` |
+| 点工具栏或画布 Qt 控件 | 不能替你点 Select/Move |
+| 把画面或坐标打进 JSONL | 截图 data_url 和 `points_dbu` 会剥离 |
+| 安全访问下出网或送画面 | 拒绝 |
+| 无规格的整片 tape-out | 拒绝编一层完整工艺；可做有规格的小 coupon |
+| 多 Agent 编排 / ACP v2 | 初版不做 |
+| 密钥进仓库 | `config.json` 与 grain 分离 |
+
+## 权限矩阵（摘要）
+
+写入类（画矩形/多边形、放置单元、平移、存盘）在三种模式下都是 **ASK**。
+
+| 工具带 | 完全本地访问 | 审批访问 | 安全访问 |
+|---|---|---|---|
+| 查图 / 读工程 | AUTO | ASK | ASK |
+| 缩放 / 高亮 / 选中 / 撤销 | AUTO | ASK | ASK |
+| 视口截图 | ASK | ASK | DENY |
+| 上网 | ASK | ASK | DENY |
+| 写入 GDS / 存盘 | ASK | ASK | ASK |
+
+## 已知限制
+
+- 视口截图只覆盖**当前窗口看到的范围**，不是全芯片。先看全图再描述。
+- 千问 3B 仍可能在只有单元名时编建议；DeepSeek 走 function calling，不靠关键词拦截。
+- 同层框线转角重叠不是客户规则；本机不把它写成 PDK。
+- GitLab `http://10.120.105.214:3699/hk-llm/t4-research-projects/agent-for-klayout` 需登录后才能推。本机仓库可先整仓拷贝安装。

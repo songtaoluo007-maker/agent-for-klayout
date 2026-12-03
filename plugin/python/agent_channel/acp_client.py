@@ -32,6 +32,10 @@ class AcpClient:
         self.session_id: Optional[str] = None
         self.busy = False
         self.backend_id = ""
+        self.layout_path = ""
+        self.access_mode = "approve"
+        self.thinking = False
+        self.thinking_effort = "none"
         self._stopping = False
         self._timers = []
         self.on_event: Optional[Callable[[str, Any], None]] = None
@@ -77,6 +81,52 @@ class AcpClient:
                     pass
             env.insert("PYTHONUNBUFFERED", "1")
             env.insert("PYTHONIOENCODING", "utf-8")
+            extra_env = spec.get("env") if isinstance(spec.get("env"), dict) else {}
+            layout = str(self.layout_path or extra_env.get("AGENT_CHANNEL_LAYOUT") or "")
+            if layout:
+                self.layout_path = layout
+                try:
+                    env.insert("AGENT_CHANNEL_LAYOUT", layout)
+                except Exception:
+                    pass
+            access = str(self.access_mode or extra_env.get("AGENT_CHANNEL_ACCESS") or "approve")
+            self.access_mode = access
+            try:
+                env.insert("AGENT_CHANNEL_ACCESS", access)
+            except Exception:
+                pass
+            try:
+                env.insert("AGENT_CHANNEL_THINKING", "1" if self.thinking else "0")
+            except Exception:
+                pass
+            try:
+                env.insert("AGENT_CHANNEL_EFFORT", str(self.thinking_effort or "none"))
+            except Exception:
+                pass
+            for key, value in extra_env.items():
+                if not key or value is None:
+                    continue
+                if str(key).upper() in ("DEEPSEEK_API_KEY", "OPENAI_API_KEY", "XAI_API_KEY"):
+                    continue
+                try:
+                    env.insert(str(key), str(value))
+                except Exception:
+                    pass
+            try:
+                has_proxy = False
+                for key in ("HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"):
+                    try:
+                        if env.value(key):
+                            has_proxy = True
+                            break
+                    except Exception:
+                        pass
+                if not has_proxy:
+                    env.insert("HTTP_PROXY", "http://127.0.0.1:7897")
+                    env.insert("HTTPS_PROXY", "http://127.0.0.1:7897")
+                    env.insert("NO_PROXY", "localhost,127.0.0.1,::1")
+            except Exception:
+                pass
             proc.setProcessEnvironment(env)
         except Exception:
             pass
@@ -141,7 +191,7 @@ class AcpClient:
         except Exception:
             pass
 
-    def send_prompt(self, text: str) -> None:
+    def send_prompt(self, text: str, attachments: Optional[list] = None) -> None:
         if not self.session_id:
             self._emit("error", "尚未建立会话，请先连接。")
             return
@@ -149,25 +199,73 @@ class AcpClient:
             self._emit("error", "上一轮还在进行，先取消或等它结束。")
             return
         self.busy = True
+        params = {
+            "sessionId": self.session_id,
+            "prompt": [{"type": "text", "text": text}],
+        }
+        if self.layout_path:
+            params["layoutPath"] = self.layout_path
+        if self.access_mode:
+            params["accessMode"] = self.access_mode
+        params["thinking"] = "1" if self.thinking else "0"
+        params["reasoning_effort"] = str(self.thinking_effort or ("high" if self.thinking else "none"))
+        if attachments:
+            slim = []
+            for item in attachments:
+                if not isinstance(item, dict) or not item.get("path"):
+                    continue
+                slim.append(
+                    {
+                        "kind": str(item.get("kind") or "file"),
+                        "name": str(item.get("name") or ""),
+                        "path": str(item.get("path") or ""),
+                    }
+                )
+            if slim:
+                params["attachments"] = slim
         self._request(
             "session/prompt",
-            {
-                "sessionId": self.session_id,
-                "prompt": [{"type": "text", "text": text}],
-            },
+            params,
             self._on_prompt_done,
         )
 
     def cancel(self) -> None:
-        if not self.session_id:
-            return
-        self._notify("session/cancel", {"sessionId": self.session_id})
+        if self.session_id:
+            try:
+                self._notify("session/cancel", {"sessionId": self.session_id})
+            except Exception:
+                pass
         for req_id, waiter in list(self._pending.items()):
             method = waiter.get("method")
             if method == "session/request_permission":
-                self._write({"jsonrpc": "2.0", "id": req_id, "result": {"outcome": {"outcome": "cancelled"}}})
+                try:
+                    self._write(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": req_id,
+                            "result": {"outcome": {"outcome": "cancelled"}},
+                        }
+                    )
+                except Exception:
+                    pass
                 self._pending.pop(req_id, None)
         self.busy = False
+        self._emit("permission_clear", None)
+        proc = self.proc
+        if proc is not None:
+            self._stopping = True
+            self.proc = None
+            self.session_id = None
+            try:
+                proc.kill()
+            except Exception:
+                pass
+            try:
+                proc.waitForFinished(400)
+            except Exception:
+                pass
+            self._stopping = False
+        self._emit("cancelled", None)
 
     def answer_permission(self, option_id: str) -> None:
         target = None
@@ -208,6 +306,10 @@ class AcpClient:
             return
         spec_mcp = bool(self.backend_id == "agy")
         params = {"cwd": self.proc.workingDirectory() if self.proc else ".", "mcpServers": []}
+        if self.layout_path:
+            params["layoutPath"] = self.layout_path
+        if self.access_mode:
+            params["accessMode"] = self.access_mode
         if spec_mcp:
             params["mcpServers"] = [klink_mcp_server()]
             params["systemPrompt"] = {
@@ -308,10 +410,20 @@ class AcpClient:
     def _on_finished(self, *_args) -> None:
         if self._stopping:
             return
+        proc = self.proc
+        if proc is None:
+            return
+        try:
+            state = proc.state
+            if callable(state):
+                state = state()
+            if int(state) != 0:
+                return
+        except Exception:
+            pass
         code = None
         try:
-            if self.proc is not None:
-                code = int(self.proc.exitCode())
+            code = int(proc.exitCode())
         except Exception:
             pass
         self.session_id = None
@@ -361,6 +473,10 @@ class AcpClient:
                 self._emit("agent_text", text)
             return
         if kind == "agent_thought_chunk":
+            content = update.get("content") or {}
+            text = content.get("text") if isinstance(content, dict) else ""
+            if text:
+                self._emit("agent_thought", text)
             return
         if kind == "tool_call":
             self._emit("tool", update)
@@ -369,6 +485,7 @@ class AcpClient:
             self._emit("tool_update", update)
             return
         if kind == "usage_update":
+            self._emit("usage", update)
             return
         if kind:
             self._emit("notice", kind)
