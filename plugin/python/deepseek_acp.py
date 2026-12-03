@@ -1356,10 +1356,10 @@ class DeepSeekAgent(StubAgent):
 
     def _try_craft_howto(self, messages, spoken_bits=None) -> Optional[str]:
         from craft import dispatch
-        from job_card import CAPSULE_MAP
+        from job_card import ACCEPT_LAST_CHIP, resolve_capsule
 
         name = self._user_prompt_text(messages)
-        if name in CAPSULE_MAP:
+        if name == ACCEPT_LAST_CHIP or resolve_capsule(name):
             return None
         hit = dispatch(name)
         if hit is None:
@@ -1688,15 +1688,26 @@ class DeepSeekAgent(StubAgent):
 
     def _try_exact_capsule(self, messages, spoken_bits: list) -> bool:
         from job_card import (
-            CAPSULE_MAP,
+            ACCEPT_LAST_CHIP,
             CAPSULE_NEED_MODEL,
             INSPECT_CAPSULE_TOOLS,
             capsule_submit_payload,
             pick_selected_child,
+            resolve_capsule,
         )
 
-        name = self._user_prompt_text(messages)
-        if name not in CAPSULE_MAP or name in CAPSULE_NEED_MODEL:
+        raw = self._user_prompt_text(messages)
+        if raw == ACCEPT_LAST_CHIP:
+            from layout_check import report_from_last_check
+
+            spoken = report_from_last_check(self._store)
+            self._say(spoken)
+            spoken_bits.append(spoken)
+            self._stage = "done"
+            self._capsule_exact = True
+            return True
+        name = resolve_capsule(raw)
+        if name is None or name in CAPSULE_NEED_MODEL:
             return False
         spec = capsule_submit_payload(name)
         if name == "复刻选中":

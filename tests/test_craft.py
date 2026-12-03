@@ -44,6 +44,10 @@ def test_dispatch_skips_exact_capsules():
         assert dispatch(name) is None
     assert dispatch("按现有阵列再放一排") is None
     assert dispatch("帮我按已有单元放置") is None
+    assert dispatch("查询当前版图") is None
+    assert dispatch("读一下当前工程源码") is None
+    assert dispatch("验收刚才") is None
+    assert dispatch("放置单元") is None
 
 
 def test_dispatch_howto_edit_in_place():
@@ -113,6 +117,73 @@ def test_v2_craft_howto_zero_model_rounds(monkeypatch, tmp_path):
     assert "Edit in place" in "\n".join(spoken)
     assert agent._stage == "done"
     assert agent._capsule_exact is True
+
+
+def test_v2_alias_inspect_zero_model_rounds(monkeypatch, tmp_path):
+    monkeypatch.setenv("AGENT_CHANNEL_HOME", str(tmp_path))
+    monkeypatch.setenv("AGENT_CHANNEL_LAYOUT", str(tmp_path / "x.gds"))
+    monkeypatch.setenv("AGENT_CHANNEL_LOOP", "v2")
+    import deepseek_acp as ds
+
+    klink_calls = []
+
+    def fake_klink(method, params=None, timeout=20.0):
+        klink_calls.append(method)
+        if method == "layout.info":
+            return {
+                "has_view": True,
+                "cell": "00_new",
+                "file": str(tmp_path / "x.gds"),
+                "dbu": 0.001,
+                "layers": [{"layer": 2, "datatype": 0}],
+                "top_cells": ["00_new"],
+            }
+        return {}
+
+    monkeypatch.setattr(ds, "complete_chat_deepseek", lambda *a, **k: (_ for _ in ()).throw(AssertionError("no model")))
+    monkeypatch.setattr(ds, "call_klink", fake_klink)
+    agent = ds.DeepSeekAgent()
+    agent._say = lambda t: None
+    agent._think = lambda t: None
+    agent._update = lambda u: None
+    agent._effort = "none"
+    agent._gate = lambda call_id, spec, kind: "allow-once"
+    reply = agent._agent_loop([{"role": "user", "content": "查询当前版图"}])
+    assert agent._tool_rounds == 0
+    assert "layout.info" in klink_calls
+    assert "Edit in place" not in (reply or "")
+
+
+def test_v2_typed_accept_last_zero_model_rounds(monkeypatch, tmp_path):
+    monkeypatch.setenv("AGENT_CHANNEL_HOME", str(tmp_path))
+    monkeypatch.setenv("AGENT_CHANNEL_LAYOUT", str(tmp_path / "x.gds"))
+    monkeypatch.setenv("AGENT_CHANNEL_LOOP", "v2")
+    import deepseek_acp as ds
+
+    monkeypatch.setattr(ds, "complete_chat_deepseek", lambda *a, **k: (_ for _ in ()).throw(AssertionError("no model")))
+    agent = ds.DeepSeekAgent()
+    spoken = []
+    agent._say = lambda t: spoken.append(t)
+    agent._think = lambda t: None
+    agent._update = lambda u: None
+    agent._effort = "none"
+    reply = agent._agent_loop([{"role": "user", "content": "验收刚才"}])
+    assert agent._tool_rounds == 0
+    blob = "\n".join(spoken) + "\n" + (reply or "")
+    assert "没有上一张作业卡可验收" in blob
+
+
+def test_stub_craft_reply_does_not_steal_inspect(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENT_CHANNEL_HOME", str(tmp_path))
+    from stub_acp import StubAgent
+
+    agent = StubAgent()
+    assert agent._craft_reply("查询当前版图") is None
+    assert agent._craft_reply("查询版图") is None
+    circle = agent._craft_reply("画个圆")
+    assert circle and "没有圆图元" in circle
+    howto = agent._craft_reply("为什么改一个全变了")
+    assert howto and "Edit in place" in howto
 
 
 def test_v2_craft_does_not_steal_inspect_capsule(monkeypatch, tmp_path):

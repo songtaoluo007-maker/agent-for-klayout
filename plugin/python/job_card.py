@@ -350,6 +350,20 @@ CHIP_LABELS = {
     "按现有阵列再放一排": "西侧再放一排",
     "按现有阵列再往北放一排": "北侧再放一排",
 }
+# Exact-string aliases only. Tailed sentences still go through the model.
+CAPSULE_ALIASES = {
+    "查询当前版图": "查询版图",
+    "查询一下版图": "查询版图",
+    "适应全图": "看全图",
+    "适应窗口": "看全图",
+    "读一下当前工程源码": "读工程",
+    "读一下工程源码": "读工程",
+    "读取当前工程文本": "读工程",
+    "读一下工程": "读工程",
+    "画一个方块": "画个方块",
+    "画个矩形": "画个方块",
+    "画一个矩形": "画个方块",
+}
 # Empty-state chips: first-use inspect only. Typed capsule names still exact-match.
 _CHIP_ORDER = (
     "查询版图",
@@ -371,6 +385,22 @@ def _dock_suggestions() -> tuple:
 
 
 SUGGESTIONS = _dock_suggestions()
+
+
+def resolve_capsule(name: str) -> Optional[str]:
+    """Map typed text to a CAPSULE_MAP key. Exact match only."""
+    blob = (name or "").strip()
+    if not blob:
+        return None
+    if blob in CAPSULE_MAP:
+        return blob
+    alias = CAPSULE_ALIASES.get(blob)
+    if alias in CAPSULE_MAP:
+        return alias
+    for full, short in CHIP_LABELS.items():
+        if blob == short and full in CAPSULE_MAP:
+            return full
+    return None
 
 
 def card_from_capsule(name: str) -> JobCard:

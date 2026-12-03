@@ -499,7 +499,7 @@ def test_v2_fake_submit_job_card_does_not_hang():
     home = Path(tempfile.mkdtemp(prefix="ds-v2-card-"))
     layout = str(home / "00_new.gds")
     lines, err, _ = run_session(
-        _handshake_and("查询当前版图"),
+        _handshake_and("查询当前版图，顺便说下单元"),
         home,
         layout,
         extra_env={

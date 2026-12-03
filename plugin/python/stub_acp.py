@@ -335,6 +335,16 @@ class StubAgent:
             return "info"
         return "chat"
 
+    def _craft_reply(self, text: str) -> Optional[str]:
+        from craft import dispatch
+        from job_card import ACCEPT_LAST_CHIP, resolve_capsule
+
+        blob = (text or "").strip()
+        if not blob or blob == ACCEPT_LAST_CHIP or resolve_capsule(blob):
+            return None
+        hit = dispatch(blob)
+        return hit.spoken if hit is not None else None
+
     def _on_prompt(self, req_id: Any, params: dict) -> None:
         prompt = params.get("prompt") or []
         text_parts = []
@@ -344,6 +354,11 @@ class StubAgent:
             elif isinstance(block, str):
                 text_parts.append(block)
         text = "\n".join(text_parts).strip()
+        craft = self._craft_reply(text)
+        if craft:
+            self._say(craft)
+            _result(req_id, {"stopReason": "end_turn"})
+            return
         kind = self._classify(text)
         if (
             kind not in ("draw_box", "draw_polygon", "undo", "save_gds", "web")

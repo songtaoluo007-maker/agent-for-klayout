@@ -125,10 +125,10 @@ def _capsule_like(text: str) -> bool:
     if not blob:
         return False
     try:
-        from job_card import CAPSULE_MAP
+        from job_card import ACCEPT_LAST_CHIP, CAPSULE_MAP, resolve_capsule
     except Exception:
         return False
-    if blob in CAPSULE_MAP:
+    if blob == ACCEPT_LAST_CHIP or resolve_capsule(blob):
         return True
     for name in CAPSULE_MAP:
         if len(name) >= 4 and name in blob:

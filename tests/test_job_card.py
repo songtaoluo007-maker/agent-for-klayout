@@ -13,6 +13,7 @@ sys.path.insert(0, str(ROOT / "plugin" / "python"))
 
 from job_card import (  # noqa: E402
     ACCEPT_LAST_CHIP,
+    CAPSULE_ALIASES,
     CAPSULE_MAP,
     CAPSULE_NEED_MODEL,
     CHIP_LABELS,
@@ -21,6 +22,7 @@ from job_card import (  # noqa: E402
     INSPECT_CAPSULE_TOOLS,
     ORIGIN_POLICIES,
     SUGGESTIONS,
+    resolve_capsule,
     ArraySpec,
     JobCard,
     card_from_capsule,
@@ -211,6 +213,19 @@ def test_capsule_map_keys_are_dock_suggestion_labels():
         assert short != full
         assert short not in CAPSULE_MAP
         assert full in CAPSULE_MAP
+        assert resolve_capsule(short) == full
+    assert resolve_capsule("查询当前版图") == "查询版图"
+    assert resolve_capsule("读一下当前工程源码") == "读工程"
+    assert resolve_capsule("适应全图") == "看全图"
+    assert resolve_capsule("画一个方块") == "画个方块"
+    assert resolve_capsule("放置单元") == "按已有单元放置"
+    assert resolve_capsule("查询当前版图再改一下") is None
+    for alias, key in CAPSULE_ALIASES.items():
+        assert alias not in CAPSULE_MAP
+        assert resolve_capsule(alias) == key
+        assert key in CAPSULE_MAP
+    assert resolve_capsule("验收刚才") is None
+    assert ACCEPT_LAST_CHIP not in CAPSULE_ALIASES
 
 
 def test_accept_last_chip_is_non_model():

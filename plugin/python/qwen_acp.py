@@ -283,6 +283,14 @@ class QwenAgent(StubAgent):
                 text_parts.append(block)
         text = "\n".join(text_parts).strip()
         self._last_user = text
+        craft = self._craft_reply(text)
+        if craft:
+            self._say(craft)
+            if text:
+                self._store.append("user", text)
+                self._store.append("assistant", craft)
+            _result(req_id, {"stopReason": "end_turn"})
+            return
         kind = self._classify(text)
         if kind != "chat":
             if kind == "limit":
