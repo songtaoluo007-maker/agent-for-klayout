@@ -1599,7 +1599,11 @@ class DeepSeekAgent(StubAgent):
                 origin = _as_xy(inst.get("trans", {}).get("disp_um"))
             if origin is not None:
                 card.origin_um = origin
-        if _as_xy(card.origin_um) is None:
+        aux = getattr(card, "aux_geom", None)
+        need_origin = card.intent in ("place", "replicate") or (
+            aux is not None and not getattr(aux, "boxes_um", None)
+        )
+        if need_origin and _as_xy(card.origin_um) is None:
             return False, "现场没有可注入的原点 origin_um，已中止。不是模型漏读。"
         try:
             dbu = float(info.get("dbu") or 0.001)

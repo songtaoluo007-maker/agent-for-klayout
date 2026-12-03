@@ -745,6 +745,63 @@ def test_v2_prefetch_not_counted_injects_origin_keeps_write_ok(monkeypatch, tmp_
     assert boxes[0]["bbox_um"] != [0.0, 0.0, 1.0, 1.0]
 
 
+def test_v2_draw_without_origin_does_not_abort_prefetch(monkeypatch, tmp_path):
+    sys.path.insert(0, str(PY_DIR))
+    monkeypatch.setenv("AGENT_CHANNEL_HOME", str(tmp_path))
+    monkeypatch.setenv("AGENT_CHANNEL_LAYOUT", str(tmp_path / "x.gds"))
+    monkeypatch.setenv("AGENT_CHANNEL_LOOP", "v2")
+    monkeypatch.delenv("AGENT_CHANNEL_DEEPSEEK_FAKE", raising=False)
+    import deepseek_acp as ds
+
+    spoken = []
+
+    def fake_klink(method, params=None, timeout=20.0):
+        if method == "layout.info":
+            return {
+                "has_view": True,
+                "cell": "00_new",
+                "file": str(tmp_path / "x.gds"),
+                "dbu": 0.001,
+                "layers": [{"layer": 2, "datatype": 0}],
+                "top_cells": ["00_new"],
+            }
+        if method == "cell.list":
+            return {"total": 1, "cells": [{"name": "00_new"}]}
+        if method == "instance.query":
+            return {"parent": "00_new", "returned": 0, "instances": []}
+        return {}
+
+    def fake_complete(messages, effort="none", tools=None, tool_choice=None):
+        names = [t["function"]["name"] for t in (tools or [])]
+        if names == ["submit_job_card"]:
+            return {
+                "content": "",
+                "reasoning": "",
+                "tool_calls": [
+                    _tool_call("submit_job_card", {"intent": "draw", "purpose": "画个方块"})
+                ],
+                "finish_reason": "tool_calls",
+                "usage": {},
+            }
+        return {"content": "好", "reasoning": "", "tool_calls": [], "finish_reason": "stop", "usage": {}}
+
+    monkeypatch.setattr(ds, "complete_chat_deepseek", fake_complete)
+    monkeypatch.setattr(ds, "call_klink", fake_klink)
+    agent = ds.DeepSeekAgent()
+    agent._say = lambda t: spoken.append(t)
+    agent._think = lambda t: None
+    agent._update = lambda u: None
+    agent._effort = "none"
+    agent._write_ok = False
+    agent._tool_rounds = 0
+    reply = agent._agent_loop([{"role": "user", "content": "画个方块"}])
+    blob = reply + "\n".join(spoken)
+    assert "现场没有可注入的原点" not in blob
+    assert agent._card_ready is True
+    assert getattr(agent._job_card, "intent", "") == "draw"
+    assert agent._stage == "done"
+
+
 if __name__ == "__main__":
     test_initialize_and_fake_chat()
     test_kill_process_still_knows_name()
