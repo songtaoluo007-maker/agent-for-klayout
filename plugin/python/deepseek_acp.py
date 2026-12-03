@@ -26,6 +26,7 @@ from klink_bridge import (
     bbox_um_to_dbu,
     call_klink,
     file_to_data_url,
+    plan_draw,
     resolve_undo_times,
     run_undos,
     screenshot_params,
@@ -1084,6 +1085,8 @@ class DeepSeekAgent(StubAgent):
         self._ask_rejected = False
         self._aux_box_index = 0
         self._child_local_bbox = None
+        self._tool_rounds = 0
+        self._screenshots = 0
 
     def _bind_layout(self, params: dict) -> None:
         path = layout_from_params(params)
@@ -1395,6 +1398,7 @@ class DeepSeekAgent(StubAgent):
 
         spoken_bits = []
         self._stage = "card"
+        self._tool_rounds = int(getattr(self, "_tool_rounds", 0) or 0)
         stage_used = {"card": 0, "inspect": 0, "place": 0, "draw": 0}
 
         def finish(reason: str = "") -> str:
@@ -1454,6 +1458,12 @@ class DeepSeekAgent(StubAgent):
                 return finish("已达工具轮次上限，停止。已做：" + ("；".join(spoken_bits) or "尚无步骤"))
 
             if self._stage == "card":
+                if self._try_exact_capsule(messages, spoken_bits):
+                    if self._stage == "aborted":
+                        if spoken_bits:
+                            self._say(spoken_bits[-1])
+                        return finish()
+                    continue
                 turn = self._complete_turn(
                     messages,
                     tools=[SUBMIT_JOB_CARD_TOOL],
@@ -1593,6 +1603,95 @@ class DeepSeekAgent(StubAgent):
             self._stage = "done"
 
         return finish()
+
+    def _user_prompt_text(self, messages=None) -> str:
+        text = str(getattr(self, "_last_user", "") or "").strip()
+        if text:
+            return text
+        for msg in reversed(list(messages or [])):
+            if not isinstance(msg, dict) or msg.get("role") != "user":
+                continue
+            content = msg.get("content")
+            if not isinstance(content, str):
+                continue
+            blob = content.strip()
+            if blob.startswith("（工具刚截"):
+                continue
+            if blob:
+                return blob
+        return ""
+
+    def _synthetic_call(self, name: str, args=None, ident: str = "") -> dict:
+        return {
+            "id": ident or ("capsule_%s" % name),
+            "type": "function",
+            "function": {"name": name, "arguments": args if isinstance(args, dict) else {}},
+        }
+
+    def _flush_named_tool(self, name: str) -> str:
+        spoken, _shot = self._run_model_tool(self._synthetic_call(name, {}))
+        return spoken or ""
+
+    def _flush_plan_box(self) -> str:
+        viewport = {}
+        try:
+            viewport = call_klink("view.viewport", {}) or {}
+        except Exception:
+            viewport = {}
+        cell, _dbu, info = self._layout_ctx()
+        card = getattr(self, "_job_card", None)
+        text = str(getattr(card, "purpose", "") or "") if card is not None else ""
+        if not text:
+            text = self._user_prompt_text()
+        plan = plan_draw(
+            "draw_box",
+            text,
+            viewport=viewport if isinstance(viewport, dict) else {},
+            cell=cell or str((info or {}).get("cell") or ""),
+        )
+        params = dict(plan.get("params") or {})
+        args = {
+            "bbox_um": params.get("bbox_um") or plan.get("bbox_um"),
+            "layer": params.get("layer", plan.get("layer")),
+            "datatype": params.get("datatype", plan.get("datatype")),
+        }
+        spoken, _shot = self._run_model_tool(self._synthetic_call("insert_box", args, "capsule_plan_box"))
+        return spoken or ""
+
+    def _try_exact_capsule(self, messages, spoken_bits: list) -> bool:
+        from job_card import CAPSULE_MAP, CAPSULE_NEED_MODEL, INSPECT_CAPSULE_TOOLS, capsule_submit_payload
+
+        name = self._user_prompt_text(messages)
+        if name not in CAPSULE_MAP or name in CAPSULE_NEED_MODEL:
+            return False
+        spec = capsule_submit_payload(name)
+        spoken, _shot = self._run_model_tool(self._synthetic_call("submit_job_card", spec, "capsule_card"))
+        if spoken:
+            spoken_bits.append(spoken)
+        if getattr(self, "_stage", "") == "aborted" or "未通过" in (spoken or "") or "已中止" in (spoken or ""):
+            self._stage = "aborted"
+            return True
+        tool = INSPECT_CAPSULE_TOOLS.get(name)
+        if tool:
+            result = self._flush_named_tool(tool)
+            if result:
+                spoken_bits.append(result)
+            self._stage = "done"
+            return True
+        if name == "画个方块":
+            result = self._flush_plan_box()
+            if result:
+                spoken_bits.append(result)
+            if getattr(self, "_ask_rejected", False) and not self._write_ok:
+                self._stage = "aborted"
+                return True
+            self._stage = "check"
+            return True
+        if getattr(self, "_card_ready", False):
+            self._advance_after_inspect()
+        else:
+            self._stage = "inspect"
+        return True
 
     def _advance_after_inspect(self) -> None:
         card = getattr(self, "_job_card", None)
@@ -1871,6 +1970,22 @@ class DeepSeekAgent(StubAgent):
         kind = "recipe" if ok else "failure"
         record_bullet(self._store, kind, text, "execution")
 
+    def _card_aux_boxes(self):
+        card = getattr(self, "_job_card", None)
+        aux = None
+        if isinstance(card, dict):
+            aux = card.get("aux_geom")
+        elif card is not None:
+            aux = getattr(card, "aux_geom", None)
+        boxes = None
+        if isinstance(aux, dict):
+            boxes = aux.get("boxes_um")
+        elif aux is not None:
+            boxes = getattr(aux, "boxes_um", None)
+        if isinstance(boxes, list) and boxes:
+            return boxes
+        return None
+
     def _next_aux_box(self) -> Optional[list]:
         card = getattr(self, "_job_card", None)
         boxes = getattr(getattr(card, "aux_geom", None), "boxes_um", None) if card is not None else None
@@ -1926,10 +2041,11 @@ class DeepSeekAgent(StubAgent):
             if card.parent:
                 args["parent"] = card.parent
         elif name == "insert_box":
-            args.pop("bbox_um", None)
-            box = self._next_aux_box()
-            if box:
-                args["bbox_um"] = box
+            if self._card_aux_boxes():
+                args.pop("bbox_um", None)
+                box = self._next_aux_box()
+                if box:
+                    args["bbox_um"] = box
             layer = getattr(getattr(card, "aux_geom", None), "layer", None)
             if isinstance(layer, (list, tuple)) and len(layer) >= 2:
                 if args.get("layer") is None:
@@ -1937,10 +2053,11 @@ class DeepSeekAgent(StubAgent):
                 if args.get("datatype") is None:
                     args["datatype"] = layer[1]
         elif name == "insert_boxes":
-            args.pop("boxes_um", None)
-            boxes, _err = self._boxes_um_for_draw({})
-            if boxes:
-                args["boxes_um"] = boxes
+            if self._card_aux_boxes():
+                args.pop("boxes_um", None)
+                boxes, _err = self._boxes_um_for_draw({})
+                if boxes:
+                    args["boxes_um"] = boxes
             layer = getattr(getattr(card, "aux_geom", None), "layer", None)
             if isinstance(layer, (list, tuple)) and len(layer) >= 2:
                 if args.get("layer") is None:
@@ -2199,15 +2316,31 @@ class DeepSeekAgent(StubAgent):
             if box is None:
                 return "insert_box 需要 bbox_um=[left,bottom,right,top]。", ""
             card = getattr(self, "_job_card", None)
-            if not isinstance(card, dict):
-                card = {}
-            aux = card.get("aux_geom") if isinstance(card.get("aux_geom"), dict) else {}
+            aux = None
+            origin_um = None
+            array = None
+            child_bbox = getattr(self, "_child_local_bbox", None)
+            if isinstance(card, dict):
+                aux = card.get("aux_geom") if isinstance(card.get("aux_geom"), dict) else {}
+                origin_um = card.get("origin_um")
+                array = card.get("array")
+                if child_bbox is None:
+                    child_bbox = card.get("child_local_bbox_um")
+            elif card is not None:
+                aux = getattr(card, "aux_geom", None)
+                origin_um = getattr(card, "origin_um", None)
+                array = getattr(card, "array", None)
+            margin = None
+            if isinstance(aux, dict):
+                margin = aux.get("margin_um")
+            elif aux is not None:
+                margin = getattr(aux, "margin_um", None)
             refused = fake_pad_reason(
                 [box],
-                child_local_bbox=card.get("child_local_bbox_um"),
-                origin_um=card.get("origin_um"),
-                array=card.get("array"),
-                margin_um=aux.get("margin_um"),
+                child_local_bbox=child_bbox,
+                origin_um=origin_um,
+                array=array,
+                margin_um=margin,
             )
             if refused:
                 return refused, ""

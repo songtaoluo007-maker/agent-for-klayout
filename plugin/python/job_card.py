@@ -303,6 +303,15 @@ CAPSULE_MAP: dict = {
     },
 }
 
+INSPECT_CAPSULE_TOOLS = {
+    "查询版图": "layout_info",
+    "看全图": "zoom_fit",
+    "读工程": "read_project",
+}
+
+# Exact-match capsules that still need the model to name a child or selection.
+CAPSULE_NEED_MODEL = frozenset({"按已有单元放置", "复刻选中"})
+
 ACCEPT_LAST_CHIP = "验收刚才"
 _CHIP_ORDER = (
     "画个方块",
@@ -340,6 +349,24 @@ def card_from_capsule(name: str) -> JobCard:
     if spec is None:
         raise KeyError("unknown capsule: %s" % name)
     return JobCard.from_dict(spec)
+
+
+def capsule_submit_payload(name: str) -> dict:
+    """JSON-safe JobCard submit dict. No origin/pitch/boxes_um keys."""
+    spec = CAPSULE_MAP.get(name)
+    if spec is None:
+        raise KeyError("unknown capsule: %s" % name)
+    payload = dict(spec)
+    aux = payload.get("aux_geom")
+    if aux is None:
+        return payload
+    if not isinstance(aux, dict):
+        aux = asdict(aux)
+    else:
+        aux = dict(aux)
+    aux.pop("boxes_um", None)
+    payload["aux_geom"] = aux
+    return payload
 
 
 def validate_submit(payload: Any) -> list:
@@ -449,12 +476,16 @@ def _inst_bbox_um(inst: Any) -> Optional[list]:
 
 
 def pick_pitch_instance(instances: Any, child: Optional[str]) -> Any:
-    """First same-child array. Prefer nb>1 (columns along b); else na>1."""
-    if not child:
-        return None
+    """First matching array. Prefer nb>1 (columns along b); else na>1.
+
+    Empty child means the first array in query order — used by the west-gap capsule.
+    """
+    want = str(child or "").strip()
     fallback = None
     for inst in _instance_list(instances):
-        if _inst_child(inst) != child or not isinstance(inst, dict):
+        if not isinstance(inst, dict):
+            continue
+        if want and _inst_child(inst) != want:
             continue
         arr = inst.get("array")
         if not isinstance(arr, dict):
@@ -725,8 +756,14 @@ def fill_from_klink_raw(card: JobCard, info: Any, instances: Any, cells: Any = N
     if parent:
         card.parent = str(parent)
     inst_list = _instance_list(instances)
-    inst = pick_pitch_instance(inst_list, card.child)
+    want_child = str(card.child or "").strip()
+    place_like = str(card.intent or "") in ("place", "replicate")
+    inst = pick_pitch_instance(inst_list, card.child) if (want_child or place_like) else None
     if inst is not None:
+        if not want_child:
+            name = _inst_child(inst)
+            if name:
+                card.child = name
         arr = inst.get("array") if isinstance(inst, dict) else None
         b_um = _vec_um(arr, "b_um", "b_dbu", dbu)
         a_um = _vec_um(arr, "a_um", "a_dbu", dbu)

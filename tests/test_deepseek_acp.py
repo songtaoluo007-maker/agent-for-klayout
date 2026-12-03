@@ -817,7 +817,7 @@ def test_v2_draw_without_origin_does_not_abort_prefetch(monkeypatch, tmp_path):
     agent._effort = "none"
     agent._write_ok = False
     agent._tool_rounds = 0
-    reply = agent._agent_loop([{"role": "user", "content": "画个方块"}])
+    reply = agent._agent_loop([{"role": "user", "content": "请在视口画一个方块"}])
     blob = reply + "\n".join(spoken)
     assert "现场没有可注入的原点" not in blob
     assert agent._card_ready is True

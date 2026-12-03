@@ -236,3 +236,299 @@ def test_v2_hotpath_place_aux_rounds_screenshot_undo(monkeypatch, tmp_path):
     if "usedTokens" in last:
         assert int(last.get("usedTokens") or 0) <= 40000
         assert int(last.get("usedTokens") or 0) == total
+
+
+def _hot_klink(snap, live, local, tmp_path, klink_calls):
+    def fake_klink(method, params=None, timeout=20.0):
+        payload = dict(params or {})
+        klink_calls.append((method, payload))
+        if method == "layout.info":
+            return {
+                "has_view": True,
+                "cell": snap["cell"],
+                "file": str(tmp_path / "x.gds"),
+                "dbu": snap["dbu"],
+                "layers": list(snap["layers"]),
+                "top_cells": [snap["cell"]],
+                "existing_left_um": snap["existing_left_um"],
+                "bbox_um": list(snap["existing_bbox_um"]),
+            }
+        if method == "cell.list":
+            return {
+                "total": snap["n_cells"],
+                "cells": [{"name": snap["cell"]}, {"name": live["child"]}],
+            }
+        if method == "instance.query":
+            return {
+                "parent": snap["cell"],
+                "returned": 1,
+                "instances": [dict(live)],
+            }
+        if method == "instance.insert":
+            pos = payload.get("position_um") or [0.0, 0.0]
+            arr = payload.get("array") if isinstance(payload.get("array"), dict) else {}
+            nb = int(arr.get("nb") or 1)
+            b_um = arr.get("b_um") or [0.0, 0.0]
+            bbox_um = [
+                float(pos[0]) + local[0],
+                float(pos[1]) + local[1],
+                float(pos[0]) + local[2] + (nb - 1) * float(b_um[0]),
+                float(pos[1]) + local[3],
+            ]
+            return {
+                "child": live["child"],
+                "parent": snap["cell"],
+                "bbox_um": bbox_um,
+                "bbox_dbu": [0, 0, 1, 1],
+            }
+        if method == "shape.insert_boxes":
+            return {"ok": True, "inserted": len(payload.get("boxes_um") or [])}
+        if method == "shape.insert_box":
+            return {"ok": True, "cell": snap["cell"], "kind": "box"}
+        if method in ("view.highlight", "view.zoom_fit"):
+            return {"ok": True}
+        if method == "view.viewport":
+            return {"bbox_um": [0.0, 0.0, 100.0, 40.0], "width_px": 100, "height_px": 40}
+        return {}
+
+    return fake_klink
+
+
+def test_v2_capsule_west_row_zero_model_rounds(monkeypatch, tmp_path):
+    sys.path.insert(0, str(PY_DIR))
+    monkeypatch.setenv("AGENT_CHANNEL_HOME", str(tmp_path))
+    monkeypatch.setenv("AGENT_CHANNEL_LAYOUT", str(tmp_path / "x.gds"))
+    monkeypatch.setenv("AGENT_CHANNEL_LOOP", "v2")
+    monkeypatch.delenv("AGENT_CHANNEL_DEEPSEEK_FAKE", raising=False)
+    from job_card import child_local_bbox_um
+    import deepseek_acp as ds
+
+    snap = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    live = snap["instances"][0]
+    local = child_local_bbox_um(live, snap["dbu"])
+    klink_calls = []
+    completes = []
+    spoken = []
+
+    def fake_complete(messages, effort="none", tools=None, tool_choice=None):
+        names = [t["function"]["name"] for t in (tools or [])]
+        completes.append(list(names))
+        if names:
+            raise AssertionError("exact west-row capsule must not complete tools %s" % names)
+        return {"content": "看过摘要", "reasoning": "", "tool_calls": [], "finish_reason": "stop", "usage": {}}
+
+    monkeypatch.setattr(ds, "complete_chat_deepseek", fake_complete)
+    monkeypatch.setattr(ds, "call_klink", _hot_klink(snap, live, local, tmp_path, klink_calls))
+    agent = ds.DeepSeekAgent()
+    agent._say = lambda t: spoken.append(t)
+    agent._think = lambda t: None
+    agent._update = lambda u: None
+    agent._effort = "none"
+    agent._gate = lambda call_id, spec, kind: "allow-once"
+    agent._agent_loop([{"role": "user", "content": "按现有阵列再放一排"}])
+
+    assert agent._tool_rounds == 0
+    assert agent._stage == "done"
+    assert agent._job_card is not None
+    assert agent._job_card.child == live["child"]
+    assert agent._job_card.array.nb == 4
+    inserts = [p for m, p in klink_calls if m == "instance.insert"]
+    assert len(inserts) == 1
+    assert inserts[0]["child"] == live["child"]
+    assert inserts[0]["array"]["nb"] == 4
+    batches = [p for m, p in klink_calls if m == "shape.insert_boxes"]
+    assert len(batches) == 1
+    assert not any(m == "shape.insert_box" for m, _p in klink_calls)
+    assert agent._write_txn_count == 2
+    blob = "\n".join(spoken)
+    assert "自检通过" in blob
+    assert "undo_txn_count=2" in blob
+    for names in completes:
+        assert "submit_job_card" not in names
+        assert "insert_instance" not in names
+
+
+def test_v2_capsule_west_row_tail_still_asks_model(monkeypatch, tmp_path):
+    sys.path.insert(0, str(PY_DIR))
+    monkeypatch.setenv("AGENT_CHANNEL_HOME", str(tmp_path))
+    monkeypatch.setenv("AGENT_CHANNEL_LAYOUT", str(tmp_path / "x.gds"))
+    monkeypatch.setenv("AGENT_CHANNEL_LOOP", "v2")
+    monkeypatch.delenv("AGENT_CHANNEL_DEEPSEEK_FAKE", raising=False)
+    from job_card import COUPON_AUX_DEFAULT, child_local_bbox_um
+    import deepseek_acp as ds
+
+    snap = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    live = snap["instances"][0]
+    local = child_local_bbox_um(live, snap["dbu"])
+    aux_submit = asdict(COUPON_AUX_DEFAULT)
+    aux_submit.pop("boxes_um", None)
+    klink_calls = []
+    completes = []
+    complete_stages = []
+    spoken = []
+
+    def fake_complete(messages, effort="none", tools=None, tool_choice=None):
+        names = [t["function"]["name"] for t in (tools or [])]
+        completes.append(list(names))
+        complete_stages.append(getattr(agent, "_stage", ""))
+        if names == ["submit_job_card"]:
+            return {
+                "content": "",
+                "reasoning": "",
+                "tool_calls": [
+                    _tool_call(
+                        "submit_job_card",
+                        {
+                            "intent": "place",
+                            "purpose": "按现有阵列再放一排，nb=8",
+                            "child": live["child"],
+                            "origin_policy": "west_gap",
+                            "pitch_source": "instance_query",
+                            "array": {"na": 1, "nb": 8},
+                            "min_gap_um": 100,
+                            "aux_geom": aux_submit,
+                        },
+                    )
+                ],
+                "finish_reason": "tool_calls",
+                "usage": {},
+            }
+        return {"content": "看过摘要", "reasoning": "", "tool_calls": [], "finish_reason": "stop", "usage": {}}
+
+    monkeypatch.setattr(ds, "complete_chat_deepseek", fake_complete)
+    monkeypatch.setattr(ds, "call_klink", _hot_klink(snap, live, local, tmp_path, klink_calls))
+    agent = ds.DeepSeekAgent()
+    agent._say = lambda t: spoken.append(t)
+    agent._think = lambda t: None
+    agent._update = lambda u: None
+    agent._effort = "none"
+    agent._gate = lambda call_id, spec, kind: "allow-once"
+    agent._agent_loop([{"role": "user", "content": "按现有阵列再放一排，nb=8"}])
+
+    drawing = [names for names, stage in zip(completes, complete_stages) if stage not in ("done", "aborted")]
+    assert agent._tool_rounds == len(drawing)
+    assert agent._tool_rounds == 1
+    assert completes[0] == ["submit_job_card"]
+    assert agent._job_card.array.nb == 8
+    assert any(m == "instance.insert" for m, _p in klink_calls)
+
+
+def test_v2_inspect_capsule_zero_model_rounds(monkeypatch, tmp_path):
+    sys.path.insert(0, str(PY_DIR))
+    monkeypatch.setenv("AGENT_CHANNEL_HOME", str(tmp_path))
+    monkeypatch.setenv("AGENT_CHANNEL_LAYOUT", str(tmp_path / "x.gds"))
+    monkeypatch.setenv("AGENT_CHANNEL_LOOP", "v2")
+    monkeypatch.delenv("AGENT_CHANNEL_DEEPSEEK_FAKE", raising=False)
+    import deepseek_acp as ds
+
+    klink_calls = []
+    completes = []
+    spoken = []
+
+    def fake_klink(method, params=None, timeout=20.0):
+        klink_calls.append((method, dict(params or {})))
+        if method == "layout.info":
+            return {
+                "has_view": True,
+                "cell": "00_new",
+                "file": str(tmp_path / "x.gds"),
+                "dbu": 0.001,
+                "layers": [{"layer": 2, "datatype": 0}],
+                "top_cells": ["00_new"],
+            }
+        if method == "view.zoom_fit":
+            return {"ok": True}
+        return {}
+
+    def fake_complete(messages, effort="none", tools=None, tool_choice=None):
+        names = [t["function"]["name"] for t in (tools or [])]
+        completes.append(list(names))
+        raise AssertionError("inspect capsule must not call the model, got %s" % names)
+
+    monkeypatch.setattr(ds, "complete_chat_deepseek", fake_complete)
+    monkeypatch.setattr(ds, "call_klink", fake_klink)
+    agent = ds.DeepSeekAgent()
+    agent._say = lambda t: spoken.append(t)
+    agent._think = lambda t: None
+    agent._update = lambda u: None
+    agent._effort = "none"
+    agent._gate = lambda call_id, spec, kind: "allow-once"
+    agent._agent_loop([{"role": "user", "content": "查询版图"}])
+
+    assert agent._tool_rounds == 0
+    assert agent._stage == "done"
+    assert completes == []
+    assert any(m == "layout.info" for m, _p in klink_calls)
+    assert not any(m.startswith("instance.insert") or m.startswith("shape.insert") for m, _p in klink_calls)
+    assert getattr(agent, "_job_card", None) is not None
+    assert agent._job_card.intent == "inspect"
+
+
+def test_v2_draw_capsule_zero_model_rounds(monkeypatch, tmp_path):
+    sys.path.insert(0, str(PY_DIR))
+    monkeypatch.setenv("AGENT_CHANNEL_HOME", str(tmp_path))
+    monkeypatch.setenv("AGENT_CHANNEL_LAYOUT", str(tmp_path / "x.gds"))
+    monkeypatch.setenv("AGENT_CHANNEL_LOOP", "v2")
+    monkeypatch.delenv("AGENT_CHANNEL_DEEPSEEK_FAKE", raising=False)
+    import deepseek_acp as ds
+
+    klink_calls = []
+    completes = []
+    spoken = []
+
+    def fake_klink(method, params=None, timeout=20.0):
+        payload = dict(params or {})
+        klink_calls.append((method, payload))
+        if method == "layout.info":
+            return {
+                "has_view": True,
+                "cell": "00_new",
+                "file": str(tmp_path / "x.gds"),
+                "dbu": 0.001,
+                "layers": [{"layer": 2, "datatype": 0}],
+                "top_cells": ["00_new"],
+            }
+        if method == "cell.list":
+            return {"total": 1, "cells": [{"name": "00_new"}]}
+        if method == "instance.query":
+            return {"parent": "00_new", "returned": 0, "instances": []}
+        if method == "view.viewport":
+            return {"bbox_um": [0.0, 0.0, 100.0, 40.0], "width_px": 100, "height_px": 40}
+        if method == "shape.insert_box":
+            return {"ok": True, "cell": "00_new", "kind": "box"}
+        if method == "view.highlight":
+            return {}
+        return {}
+
+    def fake_complete(messages, effort="none", tools=None, tool_choice=None):
+        names = [t["function"]["name"] for t in (tools or [])]
+        completes.append(list(names))
+        if names:
+            raise AssertionError("draw capsule must not complete tools %s" % names)
+        return {"content": "看过摘要", "reasoning": "", "tool_calls": [], "finish_reason": "stop", "usage": {}}
+
+    monkeypatch.setattr(ds, "complete_chat_deepseek", fake_complete)
+    monkeypatch.setattr(ds, "call_klink", fake_klink)
+    agent = ds.DeepSeekAgent()
+    agent._say = lambda t: spoken.append(t)
+    agent._think = lambda t: None
+    agent._update = lambda u: None
+    agent._effort = "none"
+    agent._gate = lambda call_id, spec, kind: "allow-once"
+    agent._agent_loop([{"role": "user", "content": "画个方块"}])
+
+    assert agent._tool_rounds == 0
+    assert agent._stage == "done"
+    boxes = [p for m, p in klink_calls if m == "shape.insert_box"]
+    assert len(boxes) == 1
+    bbox = boxes[0]["bbox_um"]
+    assert all(abs(float(bbox[i]) - [45.0, 15.0, 55.0, 25.0][i]) <= 0.02 for i in range(4))
+    assert boxes[0]["layer"] == 2
+    assert boxes[0]["datatype"] == 0
+    assert not any(m == "shape.insert_boxes" for m, _p in klink_calls)
+    blob = "\n".join(spoken)
+    assert "自检通过" in blob
+    assert agent._write_ok is True
+    for names in completes:
+        assert "submit_job_card" not in names
+        assert "insert_box" not in names

@@ -50,4 +50,4 @@ MCP 已经能让外面的对话框驱动 klink。本仓库补的是**宿主**：
 
 ## grain 0.2.1 与 loop_mode
 
-内置 DeepSeek profile（`profile=="deepseek"`）默认 `loop_mode=v2`。Qwen / stub / agy / 自定义 OpenAI 兼容后端默认 `v1`，除非用户打开配方模式。优先级：`AGENT_CHANNEL_LOOP` → `config.json` 的 `loop_mode` → 上述默认。回退扁平 21 工具：`AGENT_CHANNEL_LOOP=v1` 或关掉配方模式。grain 0.2.1 **不改** `SYSTEM`，不暴露 `cell.create` / `insert_text`，不把 `00_new.gds` 当客户验收。v2 热路径在作业卡 `validate_ready` 之后跳过 Inspect complete；Place/Draw 由控制环注入卡上坐标（1× `insert_instance` + 1× `insert_boxes`，undo 2 步），不再让模型连发 `insert_box`。
+内置 DeepSeek profile（`profile=="deepseek"`）默认 `loop_mode=v2`。Qwen / stub / agy / 自定义 OpenAI 兼容后端默认 `v1`，除非用户打开配方模式。优先级：`AGENT_CHANNEL_LOOP` → `config.json` 的 `loop_mode` → 上述默认。回退扁平 21 工具：`AGENT_CHANNEL_LOOP=v1` 或关掉配方模式。grain 0.2.1 **不改** `SYSTEM`，不暴露 `cell.create` / `insert_text`，不把 `00_new.gds` 当客户验收。v2 热路径在作业卡 `validate_ready` 之后跳过 Inspect complete；Place/Draw 由控制环注入卡上坐标（1× `insert_instance` + 1× `insert_boxes`，undo 2 步），不再让模型连发 `insert_box`。用户原文精确匹配胶囊名时跳过 `submit_job_card` complete：Inspect 胶囊直接跑只读工具，西侧再放一排由现场选阵列后写入。

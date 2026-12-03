@@ -14,12 +14,15 @@ sys.path.insert(0, str(ROOT / "plugin" / "python"))
 from job_card import (  # noqa: E402
     ACCEPT_LAST_CHIP,
     CAPSULE_MAP,
+    CAPSULE_NEED_MODEL,
     DEFAULT_CHECKS,
+    INSPECT_CAPSULE_TOOLS,
     ORIGIN_POLICIES,
     SUGGESTIONS,
     ArraySpec,
     JobCard,
     card_from_capsule,
+    capsule_submit_payload,
     child_local_bbox_um,
     expand_aux_geom,
     fill_from_klink_raw,
@@ -330,6 +333,63 @@ def test_fill_keeps_capsule_nb_when_not_an_axis_swap():
     )
     assert card.array.na == 1
     assert card.array.nb == 4
+
+
+def test_pick_pitch_instance_empty_child_takes_first_array():
+    other = {
+        "child": "OTHER",
+        "origin_um": [0.0, 0.0],
+        "bbox_um": [0.0, 0.0, 10.0, 10.0],
+        "array": {"na": 1, "nb": 4, "b_um": [50.0, 0.0]},
+    }
+    live = _pitch_instance()
+    assert pick_pitch_instance([other, live], None) is other
+    assert pick_pitch_instance([other, live], "") is other
+    assert pick_pitch_instance([other, live], CHILD) is live
+
+
+def test_fill_copies_child_from_first_array_when_capsule_omits_it():
+    card = JobCard.from_dict(dict(CAPSULE_MAP["按现有阵列再放一排"]))
+    assert not card.child
+    fill_from_klink_raw(
+        card,
+        {"cell": "00_new", "dbu": 0.001, "existing_left_um": -3518.89},
+        [_pitch_instance()],
+        None,
+    )
+    assert card.child == CHILD
+    assert card.array.nb == 4
+    assert card.array.b_um[0] == PITCH_X
+
+
+def test_fill_draw_without_child_does_not_attach_live_array():
+    card = card_from_capsule("画个方块")
+    fill_from_klink_raw(card, {"cell": "00_new", "dbu": 0.001}, [_pitch_instance()], None)
+    assert not card.child
+    assert card.array is None
+    assert card.parent == "00_new"
+
+
+def test_capsule_submit_payload_is_json_safe_and_passes_validate():
+    for name in CAPSULE_MAP:
+        payload = capsule_submit_payload(name)
+        json.dumps(payload)
+        assert validate_submit(payload) == []
+        assert "origin_um" not in payload
+        assert "pitch_um" not in payload
+        assert "boxes_um" not in payload
+        aux = payload.get("aux_geom")
+        if isinstance(aux, dict):
+            assert "boxes_um" not in aux
+
+
+def test_inspect_capsule_tools_and_need_model_are_named_capsules():
+    for name, tool in INSPECT_CAPSULE_TOOLS.items():
+        assert name in CAPSULE_MAP
+        assert CAPSULE_MAP[name]["intent"] == "inspect"
+        assert tool in ("layout_info", "zoom_fit", "read_project")
+    for name in CAPSULE_NEED_MODEL:
+        assert name in CAPSULE_MAP
 
 
 def test_pick_pitch_instance_accepts_na_gt_1():

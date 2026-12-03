@@ -218,7 +218,7 @@ def test_reflector_not_counted_in_tool_rounds(monkeypatch, tmp_path: Path):
     agent._update = lambda u: None
     agent._effort = "high"
     agent._tool_rounds = 0
-    agent._agent_loop([{"role": "user", "content": "画个方块"}])
+    agent._agent_loop([{"role": "user", "content": "请在视口画一个方块"}])
 
     drawing = [c for c in completes if c["stage"] in ("card", "inspect", "place", "draw")]
     reflect = [c for c in completes if c["stage"] in ("done", "aborted")]
@@ -296,7 +296,7 @@ def test_reflector_skips_fake_without_hang(monkeypatch, tmp_path: Path):
     agent._think = lambda t: None
     agent._update = lambda u: None
     agent._effort = "none"
-    agent._agent_loop([{"role": "user", "content": "画个方块"}])
+    agent._agent_loop([{"role": "user", "content": "请在视口画一个方块"}])
     assert agent._tool_rounds == len(completes)
     assert agent._store.load_playbook() == []
     assert getattr(agent, "_reflect_tokens", 0) == 0

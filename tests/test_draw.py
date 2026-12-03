@@ -382,6 +382,66 @@ def test_insert_box_still_works_and_counts_one(tmp_path, monkeypatch):
     assert agent._write_txn_count == 1
 
 
+def test_apply_card_inject_keeps_freehand_bbox_without_aux_boxes(tmp_path, monkeypatch):
+    from deepseek_acp import DeepSeekAgent
+    from job_card import JobCard
+
+    monkeypatch.setenv("AGENT_CHANNEL_HOME", str(tmp_path))
+    monkeypatch.setenv("AGENT_CHANNEL_LAYOUT", str(tmp_path / "00_new.gds"))
+    agent = DeepSeekAgent()
+    agent._card_ready = True
+    agent._job_card = JobCard.from_dict({"intent": "draw", "purpose": "画个方块", "aux_geom": None})
+    out = agent._apply_card_inject("insert_box", {"bbox_um": [1, 2, 3, 4], "layer": 2})
+    assert out["bbox_um"] == [1, 2, 3, 4]
+    assert out["layer"] == 2
+
+
+def test_apply_card_inject_overwrites_bbox_when_aux_boxes_exist(tmp_path, monkeypatch):
+    from deepseek_acp import DeepSeekAgent
+    from job_card import AuxGeom, JobCard
+
+    monkeypatch.setenv("AGENT_CHANNEL_HOME", str(tmp_path))
+    monkeypatch.setenv("AGENT_CHANNEL_LAYOUT", str(tmp_path / "00_new.gds"))
+    agent = DeepSeekAgent()
+    agent._card_ready = True
+    agent._aux_box_index = 0
+    agent._job_card = JobCard.from_dict({"intent": "draw", "purpose": "aux"})
+    agent._job_card.aux_geom = AuxGeom(layer=[2, 0], boxes_um=[[10.0, 20.0, 30.0, 40.0]])
+    out = agent._apply_card_inject("insert_box", {"bbox_um": [1, 2, 3, 4], "layer": 2})
+    assert out["bbox_um"] == [10.0, 20.0, 30.0, 40.0]
+
+
+def test_insert_box_jobcard_object_runs_fake_pad(tmp_path, monkeypatch):
+    from deepseek_acp import DeepSeekAgent
+    from job_card import JobCard
+
+    monkeypatch.setenv("AGENT_CHANNEL_HOME", str(tmp_path))
+    monkeypatch.setenv("AGENT_CHANNEL_LAYOUT", str(tmp_path / "00_new.gds"))
+    calls = []
+    agent = DeepSeekAgent()
+    agent._child_local_bbox = list(_CHILD_LOCAL)
+    agent._job_card = JobCard.from_dict(
+        {
+            "intent": "place",
+            "purpose": "pad",
+            "origin_um": list(_ORIGIN),
+            "array": dict(_ARRAY),
+            "aux_geom": {"margin_um": 30.0},
+        }
+    )
+    fake = [
+        _ORIGIN[0] + _CHILD_LOCAL[0],
+        _ORIGIN[1] + _CHILD_LOCAL[1],
+        _ORIGIN[0] + _CHILD_LOCAL[2],
+        _ORIGIN[1] + _CHILD_LOCAL[3],
+    ]
+    with patch("deepseek_acp.call_klink", _fake_klink_factory(calls)):
+        spoken, _ = agent._exec_model_tool("insert_box", {"bbox_um": fake, "layer": 2}, "draw_box")
+    assert "insert_instance" in spoken
+    assert agent._write_count == 0
+    assert not any(c[0].startswith("shape.insert_") for c in calls)
+
+
 def test_insert_boxes_injects_card_boxes_ignores_model(tmp_path, monkeypatch):
     from deepseek_acp import DeepSeekAgent
 
