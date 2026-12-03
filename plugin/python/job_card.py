@@ -350,16 +350,11 @@ CHIP_LABELS = {
     "按现有阵列再放一排": "西侧再放一排",
     "按现有阵列再往北放一排": "北侧再放一排",
 }
+# Empty-state chips: first-use inspect only. Typed capsule names still exact-match.
 _CHIP_ORDER = (
-    "画个方块",
     "查询版图",
     "看全图",
     "读工程",
-    "按已有单元放置",
-    "按现有阵列再放一排",
-    "按现有阵列再往北放一排",
-    "复刻选中",
-    ACCEPT_LAST_CHIP,
 )
 
 
@@ -369,11 +364,7 @@ def _dock_suggestions() -> tuple:
     for name in _CHIP_ORDER:
         if name in seen:
             continue
-        if name == ACCEPT_LAST_CHIP or name in CAPSULE_MAP:
-            out.append((CHIP_LABELS.get(name, name), name))
-            seen.add(name)
-    for name in CAPSULE_MAP:
-        if name not in seen:
+        if name in CAPSULE_MAP:
             out.append((CHIP_LABELS.get(name, name), name))
             seen.add(name)
     return tuple(out)

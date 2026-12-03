@@ -194,11 +194,16 @@ def test_capsule_map_keys_are_dock_suggestion_labels():
     labels = [label for label, prompt in SUGGESTIONS]
     prompts = [prompt for _label, prompt in SUGGESTIONS]
     assert len(labels) == len(set(labels))
-    for key in CAPSULE_MAP:
-        assert key in prompts
-        assert (CHIP_LABELS.get(key, key), key) in SUGGESTIONS
-    assert ACCEPT_LAST_CHIP in labels
+    assert prompts == ["查询版图", "看全图", "读工程"]
+    for prompt in prompts:
+        assert prompt in CAPSULE_MAP
+        assert CAPSULE_MAP[prompt]["intent"] == "inspect"
+        assert (prompt, prompt) in SUGGESTIONS
+    assert ACCEPT_LAST_CHIP not in labels
     assert ACCEPT_LAST_CHIP not in CAPSULE_MAP
+    assert "画个方块" in CAPSULE_MAP
+    assert "按现有阵列再往北放一排" in CAPSULE_MAP
+    assert "画个方块" not in prompts
     assert CHIP_LABELS["按已有单元放置"] == "放置单元"
     assert CHIP_LABELS["按现有阵列再放一排"] == "西侧再放一排"
     assert CHIP_LABELS["按现有阵列再往北放一排"] == "北侧再放一排"
@@ -209,7 +214,6 @@ def test_capsule_map_keys_are_dock_suggestion_labels():
 
 
 def test_accept_last_chip_is_non_model():
-    assert any(label == ACCEPT_LAST_CHIP for label, _prompt in SUGGESTIONS)
     src = (ROOT / "plugin" / "python" / "agent_channel" / "dock.py").read_text(encoding="utf-8")
     check = (ROOT / "plugin" / "python" / "layout_check.py").read_text(encoding="utf-8")
     assert "ACCEPT_LAST_CHIP" in src
@@ -220,6 +224,17 @@ def test_accept_last_chip_is_non_model():
     bind = src.split("def _bind_chip", 1)[1].split("def ", 1)[0]
     assert "setToolTip" in bind
     assert "prompt" in bind
+
+
+def test_readme_lists_klayout_and_agent_architecture_links():
+    text = (ROOT / "README.md").read_text(encoding="utf-8")
+    assert "## 参考资料" in text
+    assert "docs/klayout-usage-notes.md" in text
+    assert "https://github.com/klayout/klayout" in text
+    assert "https://www.klayout.de/doc.html" in text
+    assert "https://github.com/agentclientprotocol/agent-client-protocol" in text
+    assert "https://github.com/deepseek-ai/deepseek-harness" in text
+    assert "https://github.com/modelcontextprotocol/modelcontextprotocol" in text
 
 
 def test_fill_from_klink_raw_keeps_card_nb_and_reads_live_pitch():

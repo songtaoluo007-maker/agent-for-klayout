@@ -1029,7 +1029,7 @@ class AgentChannelWidget(pya.QWidget):
         t = pya.QLabel(PLACEHOLDER, self.empty)
         t.setObjectName("emptyTitle")
         t.setAlignment(pya.Qt.AlignCenter if hasattr(pya.Qt, "AlignCenter") else 0x84)
-        u = pya.QLabel("点下面一句，或用 + 导入说明。认项目读工程文本，截图只辅助。", self.empty)
+        u = pya.QLabel("先查图或读工程。写入请直接打中文，不要在空状态摊一排配方。", self.empty)
         u.setObjectName("emptyHint")
         u.setWordWrap(True)
         u.setAlignment(pya.Qt.AlignCenter if hasattr(pya.Qt, "AlignCenter") else 0x84)
