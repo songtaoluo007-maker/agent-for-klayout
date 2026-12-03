@@ -490,7 +490,14 @@ def test_inspect_capsule_tools_and_need_model_are_named_capsules():
     for name, tool in INSPECT_CAPSULE_TOOLS.items():
         assert name in CAPSULE_MAP
         assert CAPSULE_MAP[name]["intent"] == "inspect"
-        assert tool in ("layout_info", "zoom_fit", "read_project", "selection_get", "highlight_box")
+        assert tool in (
+            "layout_info",
+            "zoom_fit",
+            "read_project",
+            "selection_get",
+            "highlight_box",
+            "zoom_selection",
+        )
     for name in CAPSULE_NEED_MODEL:
         assert name in CAPSULE_MAP
     assert "按已有单元放置" not in CAPSULE_NEED_MODEL
@@ -519,13 +526,21 @@ def test_inspect_capsule_tools_and_need_model_are_named_capsules():
     assert east.aux_geom is not None
     assert "当前选中" in CAPSULE_MAP
     assert "高亮视口" in CAPSULE_MAP
+    assert "缩放到选中" in CAPSULE_MAP
+    assert "撤销" in CAPSULE_MAP
+    assert CAPSULE_MAP["撤销"]["intent"] == "undo"
     assert resolve_capsule("高亮当前视口") == "高亮视口"
     assert resolve_capsule("当前选中了什么") == "当前选中"
+    assert resolve_capsule("缩放到当前选中") == "缩放到选中"
+    assert resolve_capsule("撤销两个") == "撤销"
+    assert resolve_capsule("全部撤销") == "撤销"
     assert resolve_capsule("南侧再放一排") == "按现有阵列再往南放一排"
     assert resolve_capsule("东侧再放一排") == "按现有阵列再往东放一排"
     prompts = [p for _l, p in SUGGESTIONS]
     assert "当前选中" not in prompts
     assert "高亮视口" not in prompts
+    assert "缩放到选中" not in prompts
+    assert "撤销" not in prompts
     assert "按现有阵列再往南放一排" not in prompts
     assert "按现有阵列再往东放一排" not in prompts
 

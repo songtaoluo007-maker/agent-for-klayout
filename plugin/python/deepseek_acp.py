@@ -1709,6 +1709,19 @@ class DeepSeekAgent(StubAgent):
         name = resolve_capsule(raw)
         if name is None or name in CAPSULE_NEED_MODEL:
             return False
+        self._capsule_exact = True
+        if name == "撤销":
+            from klink_bridge import resolve_undo_times
+
+            times = resolve_undo_times(raw, getattr(self, "_last_draw_writes", 0))
+            spoken, _shot = self._run_model_tool(
+                self._synthetic_call("undo", {"times": times}, "capsule_undo")
+            )
+            if spoken:
+                spoken_bits.append(spoken)
+                self._say(spoken)
+            self._stage = "done"
+            return True
         spec = capsule_submit_payload(name)
         if name == "复刻选中":
             sel_spoken = self._flush_named_tool("selection_get")
@@ -1720,7 +1733,6 @@ class DeepSeekAgent(StubAgent):
                 self._stage = "aborted"
                 return True
             spec["child"] = child
-        self._capsule_exact = True
         tool = INSPECT_CAPSULE_TOOLS.get(name)
         if tool:
             spoken = self._accept_job_card(spec)

@@ -558,6 +558,9 @@ def test_v2_inspect_capsule_zero_model_rounds(monkeypatch, tmp_path):
         "有没有选中": "selection.get",
         "高亮当前视口": "view.highlight",
         "标一下视口": "view.highlight",
+        "缩放到选中": "selection.get",
+        "缩放到当前选中": "selection.get",
+        "放大选中": "selection.get",
     }
     for prompt, klink_method in want_method.items():
         name = resolve_capsule(prompt)
@@ -584,6 +587,8 @@ def test_v2_inspect_capsule_zero_model_rounds(monkeypatch, tmp_path):
             if method == "view.viewport":
                 return {"bbox_um": [0.0, 0.0, 10.0, 10.0], "width_px": 100, "height_px": 40}
             if method == "view.highlight":
+                return {"ok": True}
+            if method == "view.zoom_box":
                 return {"ok": True}
             return {}
 
@@ -617,9 +622,76 @@ def test_v2_inspect_capsule_zero_model_rounds(monkeypatch, tmp_path):
             assert "当前没有选中任何对象" in "\n".join(spoken)
         if name == "高亮视口":
             assert "高亮" in "\n".join(spoken)
+        if name == "缩放到选中":
+            assert "没有选中" in "\n".join(spoken)
+            assert not any(m == "view.zoom_box" for m, _p in klink_calls)
         stored = agent._store.load_cards()
         assert not any(str(c.get("intent") or "") in ("inspect", "chat") for c in stored)
         assert not agent._store.cards_path.exists()
+
+
+def test_v2_undo_capsule_zero_model_rounds(monkeypatch, tmp_path):
+    sys.path.insert(0, str(PY_DIR))
+    monkeypatch.setenv("AGENT_CHANNEL_HOME", str(tmp_path))
+    monkeypatch.setenv("AGENT_CHANNEL_LAYOUT", str(tmp_path / "x.gds"))
+    monkeypatch.setenv("AGENT_CHANNEL_LOOP", "v2")
+    monkeypatch.delenv("AGENT_CHANNEL_DEEPSEEK_FAKE", raising=False)
+    import deepseek_acp as ds
+
+    cases = (("撤销", 1), ("撤销一步", 1), ("悔一步", 1), ("撤销两个", 2), ("撤销两步", 2))
+    for prompt, times in cases:
+        klink_calls = []
+        completes = []
+        spoken = []
+
+        def fake_klink(method, params=None, timeout=20.0, _calls=klink_calls):
+            _calls.append((method, dict(params or {})))
+            if method == "edit.status":
+                return {"has_undo": True, "has_redo": False, "undo_label": "klink: instance.insert"}
+            if method == "edit.undo":
+                return {
+                    "before": {
+                        "has_undo": True,
+                        "has_redo": False,
+                        "undo_label": "klink: instance.insert",
+                    },
+                    "after": {
+                        "has_undo": True,
+                        "has_redo": True,
+                        "undo_label": "klink: instance.insert",
+                    },
+                }
+            return {}
+
+        def fake_complete(messages, effort="none", tools=None, tool_choice=None, _prompt=prompt):
+            names = [t["function"]["name"] for t in (tools or [])]
+            completes.append(list(names))
+            raise AssertionError("undo capsule must not call the model, got %s" % names)
+
+        monkeypatch.setattr(ds, "complete_chat_deepseek", fake_complete)
+        monkeypatch.setattr(ds, "call_klink", fake_klink)
+        import klink_bridge
+
+        monkeypatch.setattr(klink_bridge, "call_klink", fake_klink)
+        agent = ds.DeepSeekAgent()
+        agent._say = lambda t: spoken.append(t)
+        agent._think = lambda t: None
+        agent._update = lambda u: None
+        agent._effort = "none"
+        agent._gate = lambda call_id, spec, kind: "allow-once"
+        reply = agent._agent_loop([{"role": "user", "content": prompt}])
+
+        assert agent._tool_rounds == 0
+        assert agent._stage == "done"
+        assert completes == []
+        undos = [m for m, _p in klink_calls if m == "edit.undo"]
+        assert len(undos) == times
+        blob = "\n".join(spoken) + "\n" + (reply or "")
+        assert "已收下作业卡" not in blob
+        said = "\n".join(spoken)
+        assert "已撤销" in said or "已连续撤销" in said
+        stored = agent._store.load_cards()
+        assert not any(str(c.get("intent") or "") == "undo" for c in stored)
 
 
 def test_v2_draw_capsule_zero_model_rounds(monkeypatch, tmp_path):

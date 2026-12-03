@@ -306,6 +306,14 @@ CAPSULE_MAP: dict = {
         "intent": "inspect",
         "purpose": "高亮当前视口",
     },
+    "缩放到选中": {
+        "intent": "inspect",
+        "purpose": "缩放到选中",
+    },
+    "撤销": {
+        "intent": "undo",
+        "purpose": "撤销",
+    },
     "按已有单元放置": {
         "intent": "place",
         "purpose": "按已有单元放置",
@@ -367,6 +375,7 @@ INSPECT_CAPSULE_TOOLS = {
     "读工程": "read_project",
     "当前选中": "selection_get",
     "高亮视口": "highlight_box",
+    "缩放到选中": "zoom_selection",
 }
 
 # Capsules that still need the model to name a child or selection.
@@ -399,6 +408,15 @@ CAPSULE_ALIASES = {
     "有没有选中": "当前选中",
     "高亮当前视口": "高亮视口",
     "标一下视口": "高亮视口",
+    "缩放到当前选中": "缩放到选中",
+    "放大选中": "缩放到选中",
+    "撤销一步": "撤销",
+    "悔一步": "撤销",
+    "撤销两个": "撤销",
+    "撤销两步": "撤销",
+    "全部撤销": "撤销",
+    "都撤销": "撤销",
+    "撤销所有": "撤销",
 }
 # Empty-state chips: first-use inspect only. Typed capsule names still exact-match.
 _CHIP_ORDER = (
