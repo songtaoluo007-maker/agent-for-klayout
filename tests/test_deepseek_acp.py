@@ -21,6 +21,8 @@ def _env(home: Path, layout: str, **extra):
     env["AGENT_CHANNEL_HOME"] = str(home)
     env["AGENT_CHANNEL_LAYOUT"] = layout
     env.setdefault("AGENT_CHANNEL_DEEPSEEK_FAKE", "这是 DeepSeek 测试回复。")
+    if "AGENT_CHANNEL_LOOP" not in extra:
+        env["AGENT_CHANNEL_LOOP"] = "v1"
     return env
 
 
@@ -419,6 +421,167 @@ def test_turn_clock_and_elapsed():
     )
     assert model_display_name({"id": "deepseek"}) == "DeepSeek V4.1 Flash"
     assert model_display_name({}, api_model="deepseek-flash") == "DeepSeek V4.1 Flash"
+
+
+SYSTEM_SHA256 = "3278e01f7c0cdcee77715ff1a069bef90848b2c79efcfb0bf5acfaadb312eb23"
+
+
+def test_system_sha256_unchanged():
+    import hashlib
+
+    sys.path.insert(0, str(PY_DIR))
+    from deepseek_acp import SYSTEM
+
+    assert hashlib.sha256(SYSTEM.encode("utf-8")).hexdigest() == SYSTEM_SHA256
+
+
+def test_v1_klayout_tools_len_21_and_complete_uses_them():
+    sys.path.insert(0, str(PY_DIR))
+    from deepseek_acp import KLAYOUT_TOOLS
+
+    assert len(KLAYOUT_TOOLS) == 21
+    home = Path(tempfile.mkdtemp(prefix="ds-v1-tools-"))
+    layout = str(home / "00_new.gds")
+    _lines, err, _ = run_session(
+        _handshake_and("你好"),
+        home,
+        layout,
+        extra_env={"AGENT_CHANNEL_LOOP": "v1", "AGENT_CHANNEL_DEEPSEEK_FAKE": "最终答案。"},
+    )
+    name_lines = [ln for ln in err.splitlines() if "names=" in ln]
+    assert name_lines, err
+    names = name_lines[0].split("names=", 1)[-1].strip()
+    assert len(names.split(",")) == 21, names
+
+
+def test_summarize_instances_includes_array():
+    sys.path.insert(0, str(PY_DIR))
+    from klink_bridge import summarize_instances
+
+    text = summarize_instances(
+        {
+            "parent": "00_new",
+            "returned": 1,
+            "instances": [
+                {
+                    "child": "ESD_CT_Pad_33",
+                    "position_um": [-3209.89, -693.88],
+                    "bbox_um": [-3213.54, -673.33, -1832.54, -304.93],
+                    "array": {
+                        "na": 1,
+                        "nb": 8,
+                        "a_dbu": [0, 347300],
+                        "b_dbu": [190000, 0],
+                    },
+                }
+            ],
+        },
+        dbu=0.001,
+    )
+    assert "ESD_CT_Pad_33" in text
+    assert "na=1" in text
+    assert "nb=8" in text
+    assert "a_um=" in text and "b_um=" in text
+    assert "190.0" in text or "190" in text
+
+
+def test_v2_fake_submit_job_card_does_not_hang():
+    home = Path(tempfile.mkdtemp(prefix="ds-v2-card-"))
+    layout = str(home / "00_new.gds")
+    lines, err, _ = run_session(
+        _handshake_and("查询当前版图"),
+        home,
+        layout,
+        extra_env={
+            "AGENT_CHANNEL_LOOP": "v2",
+            "AGENT_CHANNEL_DEEPSEEK_FAKE": "最终答案。",
+            "AGENT_CHANNEL_FAKE_TOOLS": "submit_job_card",
+            "AGENT_CHANNEL_FAKE_TOOL_ARGS": json.dumps(
+                {"intent": "inspect", "purpose": "查询当前版图"},
+                ensure_ascii=False,
+            ),
+        },
+    )
+    assert any(
+        m.get("id") == 3 and (m.get("result") or {}).get("stopReason") == "end_turn" for m in lines
+    ), (lines, err)
+    assert not any(m.get("method") == "session/request_permission" for m in lines), lines
+    name_lines = [ln for ln in err.splitlines() if "names=" in ln]
+    assert name_lines, err
+    first_names = name_lines[0].split("names=", 1)[-1].strip()
+    assert first_names == "submit_job_card", (first_names, err)
+
+
+def test_reasoning_content_not_on_next_complete(monkeypatch, tmp_path):
+    sys.path.insert(0, str(PY_DIR))
+    monkeypatch.setenv("AGENT_CHANNEL_HOME", str(tmp_path))
+    monkeypatch.setenv("AGENT_CHANNEL_LAYOUT", str(tmp_path / "x.gds"))
+    monkeypatch.setenv("AGENT_CHANNEL_LOOP", "v1")
+    monkeypatch.delenv("AGENT_CHANNEL_DEEPSEEK_FAKE", raising=False)
+    import deepseek_acp as ds
+
+    seen = []
+
+    def fake_complete(messages, effort="none", tools=None, tool_choice=None):
+        seen.append([dict(m) for m in messages])
+        if len(seen) == 1:
+            return {
+                "content": "call",
+                "reasoning": "secret-thought",
+                "tool_calls": [
+                    {
+                        "id": "c1",
+                        "type": "function",
+                        "function": {"name": "layout_info", "arguments": "{}"},
+                    }
+                ],
+                "finish_reason": "tool_calls",
+                "usage": {},
+            }
+        return {
+            "content": "done",
+            "reasoning": "",
+            "tool_calls": [],
+            "finish_reason": "stop",
+            "usage": {},
+        }
+
+    monkeypatch.setattr(ds, "complete_chat_deepseek", fake_complete)
+    agent = ds.DeepSeekAgent()
+    agent._run_model_tool = lambda call: ("版图摘要", "")
+    agent._say = lambda t: None
+    agent._think = lambda t: None
+    agent._update = lambda u: None
+    agent._effort = "none"
+    agent._agent_loop([{"role": "user", "content": "hi"}])
+    assert len(seen) >= 2
+    for msg in seen[1]:
+        assert "reasoning_content" not in msg
+        assert "reasoning" not in msg
+    cleaned = ds.strip_reasoning(
+        [{"role": "assistant", "content": "x", "reasoning_content": "nope", "tool_calls": []}]
+    )
+    assert "reasoning_content" not in cleaned[0]
+
+
+def test_fake_pad_reason_rejects_similar_area_and_skips_unknown():
+    sys.path.insert(0, str(PY_DIR))
+    from deepseek_acp import fake_pad_reason
+
+    local = [-3.65, 20.55, 197.35, 388.95]
+    origin = [-4416.24, -693.88]
+    array = {"na": 1, "nb": 4, "a_um": [0.0, 347.3], "b_um": [190.0, 0.0]}
+    pad = [
+        origin[0] + local[0],
+        origin[1] + local[1],
+        origin[0] + local[2],
+        origin[1] + local[3],
+    ]
+    msg = fake_pad_reason([pad], child_local_bbox=local, origin_um=origin, array=array, margin_um=30)
+    assert msg and "insert_instance" in msg
+    assert fake_pad_reason([pad], child_local_bbox=None, origin_um=origin, array=array) == ""
+    far = [0.0, 0.0, local[2] - local[0], local[3] - local[1]]
+    assert fake_pad_reason([far], child_local_bbox=local, origin_um=origin, array=array, margin_um=30) == ""
 
 
 if __name__ == "__main__":

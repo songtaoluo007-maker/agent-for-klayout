@@ -442,6 +442,51 @@ TOOL_KIND = {
 }
 
 WRITE_KINDS = {"draw_box", "draw_polygon", "save_gds", "instance_write", "transform"}
+HOT_INTENTS = frozenset({"place", "replicate", "draw"})
+V2_GLOBAL_CAP = 8
+V2_STAGE_CAPS = {
+    "card": 1,
+    "inspect_hot": 1,
+    "inspect": 4,
+    "chat": 3,
+    "place": 2,
+    "draw": 2,
+    "undo": 2,
+}
+_FAKE_PAD_LO = 0.5
+_FAKE_PAD_HI = 2.0
+_FAKE_PAD_MARGIN_UM = 50.0
+
+SUBMIT_JOB_CARD_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "submit_job_card",
+        "description": (
+            "提交作业卡。只填 intent/child/origin_policy/pitch_source/array.nb/aux 规则。"
+            "不要填 origin_um/pitch_um/boxes_um。"
+        ),
+        "parameters": {
+            "type": "object",
+            "required": ["intent", "purpose"],
+            "properties": {
+                "intent": {"type": "string"},
+                "purpose": {"type": "string"},
+                "child": {"type": "string"},
+                "origin_policy": {"type": "string"},
+                "pitch_source": {"type": "string"},
+                "need_vision": {"type": "boolean"},
+                "aux_geom": {"type": "object"},
+                "array": {
+                    "type": "object",
+                    "properties": {
+                        "na": {"type": "integer", "minimum": 1},
+                        "nb": {"type": "integer", "minimum": 1},
+                    },
+                },
+            },
+        },
+    },
+}
 
 TOOL_TITLE = {
     "layout_info": "查询当前版图",
@@ -466,6 +511,7 @@ TOOL_TITLE = {
     "insert_instance": "写入版图 · 放置单元",
     "transform_shapes": "写入版图 · 平移图形",
     "transform_instances": "写入版图 · 平移实例",
+    "submit_job_card": "提交作业卡",
 }
 
 MAX_TOOL_ROUNDS = 24
@@ -501,6 +547,105 @@ def _parse_boxes_um(raw) -> Optional[list]:
             return None
         out.append(box)
     return out
+
+
+def _box_area(box) -> float:
+    target = _as_box4(box)
+    if target is None:
+        return 0.0
+    return max(0.0, target[2] - target[0]) * max(0.0, target[3] - target[1])
+
+
+def fake_pad_reason(
+    boxes,
+    child_local_bbox=None,
+    origin_um=None,
+    array=None,
+    margin_um=None,
+) -> str:
+    """Reject DUT-sized boxes drawn over the planned array slot. Unknown child bbox skips."""
+    child = _as_box4(child_local_bbox)
+    if child is None:
+        return ""
+    child_area = _box_area(child)
+    if child_area <= 0:
+        return ""
+    origin = _as_xy(origin_um)
+    if origin is None:
+        return ""
+    na, nb, a_um, b_um = 1, 1, [0.0, 0.0], [0.0, 0.0]
+    if array is not None and not isinstance(array, dict):
+        array = {
+            "na": getattr(array, "na", 1),
+            "nb": getattr(array, "nb", 1),
+            "a_um": getattr(array, "a_um", None),
+            "b_um": getattr(array, "b_um", None),
+        }
+    if isinstance(array, dict):
+        try:
+            na = max(1, int(array.get("na") or 1))
+            nb = max(1, int(array.get("nb") or 1))
+        except (TypeError, ValueError):
+            na, nb = 1, 1
+        a_um = _as_xy(array.get("a_um")) or [0.0, 0.0]
+        b_um = _as_xy(array.get("b_um")) or [0.0, 0.0]
+    try:
+        margin = _FAKE_PAD_MARGIN_UM if margin_um is None else float(margin_um)
+    except (TypeError, ValueError):
+        margin = _FAKE_PAD_MARGIN_UM
+    ox, oy = origin
+    cl, cb, cr, ct = child
+    xs: list = []
+    ys: list = []
+    for j in range(na):
+        for i in range(nb):
+            dx = j * a_um[0] + i * b_um[0]
+            dy = j * a_um[1] + i * b_um[1]
+            xs.extend([ox + dx + cl, ox + dx + cr])
+            ys.extend([oy + dy + cb, oy + dy + ct])
+    rl, rb, rr, rt = min(xs) - margin, min(ys) - margin, max(xs) + margin, max(ys) + margin
+    for box in boxes or []:
+        target = _as_box4(box)
+        if target is None:
+            continue
+        ratio = _box_area(target) / child_area
+        if ratio < _FAKE_PAD_LO or ratio > _FAKE_PAD_HI:
+            continue
+        cx = (target[0] + target[2]) / 2.0
+        cy = (target[1] + target[3]) / 2.0
+        if rl <= cx <= rr and rb <= cy <= rt:
+            return (
+                "拒绝手画已有单元：该矩形面积接近 child 局部 bbox，且中心落在预计放置区。"
+                "请用 insert_instance 放置已有单元，不要用 insert_box 冒充焊盘。"
+            )
+    return ""
+
+
+def strip_reasoning(messages: list) -> list:
+    """Drop reasoning_content so it is not sent on the next complete."""
+    out = []
+    for item in messages:
+        if not isinstance(item, dict):
+            out.append(item)
+            continue
+        if "reasoning_content" not in item and "reasoning" not in item:
+            out.append(item)
+            continue
+        cleaned = dict(item)
+        cleaned.pop("reasoning_content", None)
+        cleaned.pop("reasoning", None)
+        out.append(cleaned)
+    return out
+
+
+def _tool_names(tools) -> str:
+    names = []
+    for item in tools or []:
+        if not isinstance(item, dict):
+            continue
+        fn = item.get("function") if isinstance(item.get("function"), dict) else {}
+        names.append(str(fn.get("name") or ""))
+    return ",".join(names)
 
 
 def _usage_from_api(raw) -> dict:
@@ -641,13 +786,14 @@ def build_chat_payload(
     model: str = "deepseek-flash",
     tools: Optional[list] = None,
     stream: bool = True,
+    tool_choice: Any = None,
 ) -> dict:
     """Chat Completions body. reasoning_effort is DeepSeek official low/high/max."""
     effort = normalize_effort(effort)
     thinking = effort != "none"
     body = {
         "model": model,
-        "messages": messages,
+        "messages": strip_reasoning(messages),
         "stream": bool(stream),
         "max_tokens": max_tokens_for_effort(effort),
         "thinking": {"type": "enabled" if thinking else "disabled"},
@@ -658,7 +804,7 @@ def build_chat_payload(
         body["reasoning_effort"] = effort
     if tools:
         body["tools"] = tools
-        body["tool_choice"] = "auto"
+        body["tool_choice"] = tool_choice if tool_choice is not None else "auto"
     return body
 
 
@@ -683,9 +829,20 @@ def _tool_calls_from_message(message: dict) -> list:
     return out
 
 
-def complete_chat_deepseek(messages: list, effort: str = "none") -> dict:
+def complete_chat_deepseek(
+    messages: list,
+    effort: str = "none",
+    tools: Optional[list] = None,
+    tool_choice: Any = None,
+) -> dict:
     """One non-stream Chat Completions turn. May return tool_calls."""
     effort = normalize_effort(effort)
+    if tools is None:
+        tools = KLAYOUT_TOOLS
+    _log(
+        "complete thinking=%s effort=%s tools=%s names=%s"
+        % (effort != "none", effort, len(tools or []), _tool_names(tools))
+    )
     fake = os.environ.get("AGENT_CHANNEL_DEEPSEEK_FAKE")
     if fake is not None and fake != "":
         thought = ""
@@ -718,11 +875,11 @@ def complete_chat_deepseek(messages: list, effort: str = "none") -> dict:
         messages,
         effort=effort,
         model=settings["model"],
-        tools=KLAYOUT_TOOLS,
+        tools=tools,
         stream=False,
+        tool_choice=tool_choice,
     )
     body["user_id"] = "klayout-" + (os.environ.get("AGENT_CHANNEL_USER_HASH") or "local")
-    _log("complete thinking=%s effort=%s tools=%s" % (effort != "none", effort, len(KLAYOUT_TOOLS)))
     request = urllib.request.Request(
         _chat_url(settings["base_url"]),
         data=json.dumps(body).encode("utf-8"),
@@ -1060,6 +1217,15 @@ class DeepSeekAgent(StubAgent):
         self._write_ok = False
         self._write_count = 0
         self._write_txn_count = 0
+        self._tool_rounds = 0
+        self._screenshots = 0
+        self._stage = ""
+        self._job_card = None
+        self._card_ready = False
+        self._child_local_bbox = None
+        self._aux_box_index = 0
+        self._placed = False
+        self._ask_rejected = False
         self._turn_usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
         _log(
             "thinking=%s effort=%s param=%s effort_param=%s tools=on"
@@ -1116,7 +1282,9 @@ class DeepSeekAgent(StubAgent):
     def _emit_usage(self) -> None:
         bag = getattr(self, "_turn_usage", None) or {}
         used = int(bag.get("total_tokens") or 0)
-        if used <= 0:
+        rounds = int(getattr(self, "_tool_rounds", 0) or 0)
+        shots = int(getattr(self, "_screenshots", 0) or 0)
+        if used <= 0 and rounds <= 0 and shots <= 0:
             return
         self._update(
             {
@@ -1124,20 +1292,36 @@ class DeepSeekAgent(StubAgent):
                 "usedTokens": used,
                 "promptTokens": int(bag.get("prompt_tokens") or 0),
                 "completionTokens": int(bag.get("completion_tokens") or 0),
+                "toolRounds": rounds,
+                "screenshots": shots,
             }
         )
 
+    def _complete_turn(self, messages: list, tools=None, tool_choice=None) -> dict:
+        turn = complete_chat_deepseek(
+            strip_reasoning(messages),
+            effort=self._effort,
+            tools=tools,
+            tool_choice=tool_choice,
+        )
+        self._tool_rounds = int(getattr(self, "_tool_rounds", 0) or 0) + 1
+        self._add_usage(turn.get("usage"))
+        reasoning = (turn.get("reasoning") or "").strip()
+        if reasoning:
+            self._think(reasoning)
+            self._last_thought = (self._last_thought or "") + reasoning
+        return turn
+
     def _agent_loop(self, messages: list) -> str:
+        from access_policy import load_loop_mode
+
+        if load_loop_mode() == "v2":
+            return self._agent_loop_v2(messages)
         spoken_bits = []
         for _round in range(MAX_TOOL_ROUNDS):
             if getattr(self, "_cancelled", False):
                 break
-            turn = complete_chat_deepseek(messages, effort=self._effort)
-            self._add_usage(turn.get("usage"))
-            reasoning = (turn.get("reasoning") or "").strip()
-            if reasoning:
-                self._think(reasoning)
-                self._last_thought = (self._last_thought or "") + reasoning
+            turn = self._complete_turn(messages)
             content = (turn.get("content") or "").strip()
             calls = turn.get("tool_calls") or []
             if not calls:
@@ -1146,8 +1330,6 @@ class DeepSeekAgent(StubAgent):
                     spoken_bits.append(content)
                 break
             assistant = {"role": "assistant", "content": content or None, "tool_calls": calls}
-            if reasoning:
-                assistant["reasoning_content"] = reasoning
             messages.append(assistant)
             if content:
                 self._say(content)
@@ -1156,7 +1338,6 @@ class DeepSeekAgent(StubAgent):
             for call in calls:
                 spoken, shot = self._run_model_tool(call)
                 spoken_bits.append(spoken)
-                fn = (call.get("function") or {}) if isinstance(call, dict) else {}
                 messages.append(
                     {
                         "role": "tool",
@@ -1175,6 +1356,332 @@ class DeepSeekAgent(StubAgent):
             spoken_bits.append(extra)
         self._emit_usage()
         return "\n".join(bit for bit in spoken_bits if bit).strip() or "已结束这一轮。"
+
+    def _agent_loop_v2(self, messages: list) -> str:
+        from aci import tools_for
+
+        spoken_bits = []
+        self._stage = "card"
+        stage_used = {"card": 0, "inspect": 0, "place": 0, "draw": 0}
+
+        def finish(reason: str = "") -> str:
+            if reason:
+                self._say(reason)
+                spoken_bits.append(reason)
+            self._emit_usage()
+            return "\n".join(bit for bit in spoken_bits if bit).strip() or "已结束这一轮。"
+
+        def intent_of() -> str:
+            card = getattr(self, "_job_card", None)
+            return str(getattr(card, "intent", "") or "") if card is not None else ""
+
+        def over_global() -> bool:
+            return intent_of() in HOT_INTENTS and int(getattr(self, "_tool_rounds", 0) or 0) >= V2_GLOBAL_CAP
+
+        def append_calls(content: str, calls: list) -> None:
+            messages.append({"role": "assistant", "content": content or None, "tool_calls": calls})
+            if content:
+                self._say(content)
+                spoken_bits.append(content)
+
+        def run_calls(calls: list, allow_names=None) -> str:
+            pending_shot = ""
+            for call in calls:
+                fn = (call.get("function") or {}) if isinstance(call, dict) else {}
+                name = str(fn.get("name") or "")
+                if allow_names is not None and name not in allow_names:
+                    spoken = "当前阶段请先提交作业卡 submit_job_card。"
+                else:
+                    spoken, shot = self._run_model_tool(call)
+                    if shot:
+                        pending_shot = shot
+                spoken_bits.append(spoken)
+                messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": str(call.get("id") or ""),
+                        "content": spoken,
+                    }
+                )
+            if pending_shot:
+                messages.append({"role": "user", "content": "（工具刚截的视口，按它继续）"})
+                messages[:] = with_deepseek_image(messages, pending_shot)
+            return pending_shot
+
+        while self._stage not in ("done", "aborted") and not getattr(self, "_cancelled", False):
+            if self._stage == "check":
+                self._say("待自检")
+                spoken_bits.append("待自检")
+                self._stage = "done"
+                break
+            if over_global():
+                self._stage = "aborted"
+                return finish("已达工具轮次上限，停止。已做：" + ("；".join(spoken_bits) or "尚无步骤"))
+
+            if self._stage == "card":
+                turn = self._complete_turn(
+                    messages,
+                    tools=[SUBMIT_JOB_CARD_TOOL],
+                    tool_choice={"type": "function", "function": {"name": "submit_job_card"}},
+                )
+                stage_used["card"] += 1
+                content = (turn.get("content") or "").strip()
+                calls = turn.get("tool_calls") or []
+                if not calls:
+                    if content:
+                        self._say(content)
+                        spoken_bits.append(content)
+                    self._stage = "done"
+                    break
+                append_calls(content, calls)
+                run_calls(calls, allow_names={"submit_job_card"})
+                if self._stage == "aborted":
+                    if spoken_bits:
+                        self._say(spoken_bits[-1])
+                    return finish()
+                self._stage = "inspect"
+                continue
+
+            if self._stage == "inspect":
+                intent = intent_of()
+                if intent == "chat":
+                    cap = V2_STAGE_CAPS["chat"]
+                    tools = tools_for("chat", self._job_card)
+                elif intent in HOT_INTENTS and getattr(self, "_card_ready", False):
+                    cap = V2_STAGE_CAPS["inspect_hot"]
+                    tools = tools_for("inspect", self._job_card)
+                else:
+                    cap = V2_STAGE_CAPS["inspect"]
+                    tools = list(tools_for("inspect", self._job_card))
+                    if not getattr(self, "_card_ready", False):
+                        tools = tools + [SUBMIT_JOB_CARD_TOOL]
+                turn = self._complete_turn(messages, tools=tools)
+                stage_used["inspect"] += 1
+                content = (turn.get("content") or "").strip()
+                calls = turn.get("tool_calls") or []
+                if calls:
+                    append_calls(content, calls)
+                    run_calls(calls)
+                    if getattr(self, "_stage", "") == "aborted":
+                        if spoken_bits:
+                            self._say(spoken_bits[-1])
+                        return finish()
+                elif content:
+                    self._say(content)
+                    spoken_bits.append(content)
+                if not calls or stage_used["inspect"] >= cap:
+                    self._advance_after_inspect()
+                continue
+
+            if self._stage == "place":
+                if stage_used["place"] >= V2_STAGE_CAPS["place"]:
+                    if self._placed:
+                        card = self._job_card
+                        self._stage = "draw" if (card is not None and card.aux_geom) else "check"
+                        continue
+                    self._stage = "aborted"
+                    return finish("放置未完成。已做：" + ("；".join(spoken_bits) or "尚无步骤"))
+                turn = self._complete_turn(messages, tools=tools_for("place", self._job_card))
+                stage_used["place"] += 1
+                content = (turn.get("content") or "").strip()
+                calls = turn.get("tool_calls") or []
+                if calls:
+                    append_calls(content, calls)
+                    run_calls(calls)
+                elif content:
+                    self._say(content)
+                    spoken_bits.append(content)
+                if getattr(self, "_ask_rejected", False) and not self._placed:
+                    self._stage = "aborted"
+                    return finish("已取消，版图未改。")
+                card = self._job_card
+                if self._placed:
+                    self._stage = "draw" if (card is not None and card.aux_geom) else "check"
+                    continue
+                if not calls or stage_used["place"] >= V2_STAGE_CAPS["place"]:
+                    self._stage = "aborted"
+                    return finish("放置未完成。已做：" + ("；".join(spoken_bits) or "尚无步骤"))
+                continue
+
+            if self._stage == "draw":
+                card = self._job_card
+                boxes = getattr(getattr(card, "aux_geom", None), "boxes_um", None) if card is not None else None
+                if not boxes:
+                    self._stage = "check"
+                    continue
+                if stage_used["draw"] >= V2_STAGE_CAPS["draw"]:
+                    self._stage = "check"
+                    continue
+                turn = self._complete_turn(messages, tools=tools_for("draw", self._job_card))
+                stage_used["draw"] += 1
+                content = (turn.get("content") or "").strip()
+                calls = turn.get("tool_calls") or []
+                if calls:
+                    append_calls(content, calls)
+                    run_calls(calls)
+                elif content:
+                    self._say(content)
+                    spoken_bits.append(content)
+                if getattr(self, "_ask_rejected", False) and not self._write_ok:
+                    self._stage = "aborted"
+                    return finish("已取消，版图未改。")
+                remain = getattr(getattr(card, "aux_geom", None), "boxes_um", None) or []
+                if not calls or stage_used["draw"] >= V2_STAGE_CAPS["draw"] or self._aux_box_index >= len(remain):
+                    self._stage = "check"
+                continue
+
+            self._stage = "done"
+
+        return finish()
+
+    def _advance_after_inspect(self) -> None:
+        card = getattr(self, "_job_card", None)
+        intent = str(getattr(card, "intent", "") or "") if card is not None else ""
+        ready = bool(getattr(self, "_card_ready", False))
+        if intent == "draw" and ready:
+            self._stage = "draw"
+        elif intent in ("place", "replicate", "undo") and ready:
+            self._stage = "place"
+        else:
+            self._stage = "done"
+
+    def _accept_job_card(self, args: dict) -> str:
+        from job_card import JobCard, validate_submit
+
+        errors = validate_submit(args)
+        if errors:
+            self._job_card = None
+            self._card_ready = False
+            return "作业卡未通过：" + "；".join(errors)
+        card = JobCard.from_dict(args)
+        self._job_card = card
+        self._card_ready = False
+        if card.intent in HOT_INTENTS:
+            filled, note = self._prefetch_and_fill(card)
+            if not filled:
+                self._stage = "aborted"
+                return note
+            self._card_ready = True
+            return note
+        return "已收下作业卡 intent=%s purpose=%s。" % (card.intent, card.purpose)
+
+    def _prefetch_and_fill(self, card) -> tuple:
+        from job_card import child_local_bbox_um, fill_from_klink_raw, pick_pitch_instance, validate_ready
+
+        try:
+            info = call_klink("layout.info", {"verbosity": "normal"}) or {}
+            cells = call_klink("cell.list", {"with_bbox": True, "limit": 200}) or {}
+            parent = str(card.parent or info.get("cell") or "").strip()
+            query = {"parent": parent, "limit": 200} if parent else {"limit": 200}
+            if card.child:
+                query["child"] = card.child
+            instances = call_klink("instance.query", query) if parent else {}
+            instances = instances or {}
+        except Exception as exc:
+            return False, "预读取版图失败：%s" % exc
+        child = str(card.child or "").strip()
+        if child:
+            names = set()
+            for item in (cells.get("cells") or []) if isinstance(cells, dict) else []:
+                if isinstance(item, dict):
+                    names.add(str(item.get("name") or item.get("cell") or ""))
+            if names and child not in names:
+                return False, "库中没有单元 %s，已中止。不是模型漏读。" % child
+        try:
+            fill_from_klink_raw(card, info, instances, cells)
+        except ValueError as exc:
+            return False, "库中没有可放置的单元（%s）。不是模型漏读。" % exc
+        ready_errors = validate_ready(card)
+        if ready_errors:
+            return False, "库中没有可放置的单元（%s）。不是模型漏读。" % "；".join(ready_errors)
+        try:
+            dbu = float(info.get("dbu") or 0.001)
+        except (TypeError, ValueError):
+            dbu = 0.001
+        inst = pick_pitch_instance(instances, card.child)
+        if inst is None and isinstance(instances, dict):
+            for item in instances.get("instances") or []:
+                if isinstance(item, dict) and str(item.get("child") or "") == str(card.child or ""):
+                    inst = item
+                    break
+        if inst is not None:
+            self._child_local_bbox = child_local_bbox_um(inst, dbu)
+        summary = "\n".join(
+            [
+                summarize_layout_info(info if isinstance(info, dict) else {}),
+                summarize_cells(cells if isinstance(cells, dict) else {}, dbu),
+                summarize_instances(instances if isinstance(instances, dict) else {}, dbu),
+            ]
+        )
+        return True, "已预读取现场。\n" + summary
+
+    def _card_array_payload(self, card) -> Optional[dict]:
+        arr = getattr(card, "array", None) if card is not None else None
+        if arr is None:
+            return None
+        payload = {
+            "na": int(getattr(arr, "na", 1) or 1),
+            "nb": int(getattr(arr, "nb", 1) or 1),
+        }
+        if getattr(arr, "a_um", None):
+            payload["a_um"] = list(arr.a_um)
+        if getattr(arr, "b_um", None):
+            payload["b_um"] = list(arr.b_um)
+        return payload
+
+    def _next_aux_box(self) -> Optional[list]:
+        card = getattr(self, "_job_card", None)
+        boxes = getattr(getattr(card, "aux_geom", None), "boxes_um", None) if card is not None else None
+        if not isinstance(boxes, list) or not boxes:
+            return None
+        idx = int(getattr(self, "_aux_box_index", 0) or 0)
+        if idx >= len(boxes):
+            return None
+        box = _as_box4(boxes[idx])
+        self._aux_box_index = idx + 1
+        return box
+
+    def _apply_card_inject(self, name: str, args: dict) -> dict:
+        card = getattr(self, "_job_card", None)
+        if card is None or not getattr(self, "_card_ready", False):
+            return args
+        args = dict(args or {})
+        if name == "insert_instance":
+            args.pop("position_um", None)
+            args.pop("array", None)
+            if card.origin_um:
+                args["position_um"] = list(card.origin_um)
+            payload = self._card_array_payload(card)
+            if payload:
+                args["array"] = payload
+            if card.child and not str(args.get("child") or "").strip():
+                args["child"] = card.child
+            if card.parent:
+                args["parent"] = card.parent
+        elif name == "insert_box":
+            args.pop("bbox_um", None)
+            box = self._next_aux_box()
+            if box:
+                args["bbox_um"] = box
+            layer = getattr(getattr(card, "aux_geom", None), "layer", None)
+            if isinstance(layer, (list, tuple)) and len(layer) >= 2:
+                if args.get("layer") is None:
+                    args["layer"] = layer[0]
+                if args.get("datatype") is None:
+                    args["datatype"] = layer[1]
+        return args
+
+    def _fake_pad_reject(self, box) -> str:
+        card = getattr(self, "_job_card", None)
+        aux = getattr(card, "aux_geom", None) if card is not None else None
+        margin = getattr(aux, "margin_um", None) if aux is not None else None
+        return fake_pad_reason(
+            [box] if box is not None else [],
+            child_local_bbox=getattr(self, "_child_local_bbox", None),
+            origin_um=getattr(card, "origin_um", None) if card is not None else None,
+            array=getattr(card, "array", None) if card is not None else None,
+            margin_um=margin,
+        )
 
     def _parse_tool_args(self, call: dict) -> dict:
         fn = call.get("function") if isinstance(call.get("function"), dict) else {}
@@ -1216,36 +1723,11 @@ class DeepSeekAgent(StubAgent):
         return parsed, ""
 
     def _run_model_tool(self, call: dict):
+        from aci import is_banned
+
         fn = call.get("function") if isinstance(call.get("function"), dict) else {}
         name = str(fn.get("name") or "")
-        args = self._parse_tool_args(call)
-        if is_banned(name):
-            spoken = (
-                "禁止调用 %s。Agent 不暴露 insert_many / insert_text / cell.create / exec.python。"
-                "画多个矩形请用 insert_boxes；放置已有单元请用 insert_instance。"
-                % name
-            )
-            call_id = str(call.get("id") or ("call_%s" % name))
-            self._update(
-                {
-                    "sessionUpdate": "tool_call",
-                    "toolCallId": call_id,
-                    "title": name,
-                    "name": name,
-                    "kind": "read",
-                    "status": "failed",
-                    "rawInput": {"method": name, "params": args},
-                }
-            )
-            self._update(
-                {
-                    "sessionUpdate": "tool_call_update",
-                    "toolCallId": call_id,
-                    "status": "failed",
-                    "content": [{"type": "content", "content": {"type": "text", "text": spoken}}],
-                }
-            )
-            return spoken, ""
+        args = self._apply_card_inject(name, self._parse_tool_args(call))
         kind = TOOL_KIND.get(name) or "info"
         title = TOOL_TITLE.get(name, name)
         call_id = str(call.get("id") or ("call_%s" % name))
@@ -1267,6 +1749,40 @@ class DeepSeekAgent(StubAgent):
                 "rawInput": {"method": name, "params": {k: v for k, v in args.items() if k != "data_url"}},
             }
         )
+        if name == "submit_job_card":
+            spoken = self._accept_job_card(args)
+            self._update(
+                {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": call_id,
+                    "status": "completed" if "未通过" not in spoken and "已中止" not in spoken and "失败" not in spoken else "failed",
+                    "content": [{"type": "content", "content": {"type": "text", "text": spoken}}],
+                }
+            )
+            return spoken, ""
+        if is_banned(name):
+            spoken = "禁止调用 %s。" % name
+            self._update(
+                {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": call_id,
+                    "status": "failed",
+                    "content": [{"type": "content", "content": {"type": "text", "text": spoken}}],
+                }
+            )
+            return spoken, ""
+        if name == "insert_box":
+            refused = self._fake_pad_reject(args.get("bbox_um"))
+            if refused:
+                self._update(
+                    {
+                        "sessionUpdate": "tool_call_update",
+                        "toolCallId": call_id,
+                        "status": "failed",
+                        "content": [{"type": "content", "content": {"type": "text", "text": refused}}],
+                    }
+                )
+                return refused, ""
         option = "allow-once"
         write = kind in WRITE_KINDS
         if write and kind != "save_gds" and self._write_ok:
@@ -1277,6 +1793,8 @@ class DeepSeekAgent(StubAgent):
             from access_policy import deny_message
 
             spoken = deny_message(kind)
+            if write:
+                self._ask_rejected = True
             self._update(
                 {
                     "sessionUpdate": "tool_call_update",
@@ -1288,6 +1806,8 @@ class DeepSeekAgent(StubAgent):
             return spoken, ""
         if option not in ("allow-once", "allow-always"):
             spoken = "已取消，版图未改。"
+            if write:
+                self._ask_rejected = True
             self._update(
                 {
                     "sessionUpdate": "tool_call_update",
@@ -1301,7 +1821,12 @@ class DeepSeekAgent(StubAgent):
             self._write_ok = True
         self._update({"sessionUpdate": "tool_call_update", "toolCallId": call_id, "status": "in_progress"})
         try:
+            before = int(getattr(self, "_write_count", 0) or 0)
             spoken, shot = self._exec_model_tool(name, args, kind)
+            if name in ("insert_instance", "transform_instances") and int(
+                getattr(self, "_write_count", 0) or 0
+            ) > before:
+                self._placed = True
             self._update(
                 {
                     "sessionUpdate": "tool_call_update",
@@ -1345,6 +1870,7 @@ class DeepSeekAgent(StubAgent):
         if name == "screenshot":
             viewport = call_klink("view.viewport", {}) or {}
             shot = call_klink("view.screenshot", screenshot_params(viewport), timeout=40.0) or {}
+            self._screenshots = int(getattr(self, "_screenshots", 0) or 0) + 1
             return summarize_screenshot(shot), str(shot.get("data_url") or "")
         if name == "selection_get":
             raw = call_klink("selection.get", {"limit": 80})

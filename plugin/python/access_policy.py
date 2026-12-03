@@ -322,3 +322,34 @@ def save_custom_api(entry: dict, path: Optional[Path] = None) -> str:
     data["custom_apis"] = rows
     _write_config(cfg, data)
     return ident
+
+
+LOOP_V1 = "v1"
+LOOP_V2 = "v2"
+
+
+def normalize_loop_mode(raw: Optional[str]) -> str:
+    key = str(raw or "").strip().lower()
+    if key in (LOOP_V1, LOOP_V2):
+        return key
+    return LOOP_V1
+
+
+def load_loop_mode(path: Optional[Path] = None) -> str:
+    """AGENT_CHANNEL_LOOP → config.json loop_mode → v1."""
+    env = str(os.environ.get("AGENT_CHANNEL_LOOP") or "").strip().lower()
+    if env in (LOOP_V1, LOOP_V2):
+        return env
+    raw = _read_config(path).get("loop_mode")
+    key = str(raw or "").strip().lower()
+    if key in (LOOP_V1, LOOP_V2):
+        return key
+    return LOOP_V1
+
+
+def save_loop_mode(mode: str, path: Optional[Path] = None) -> None:
+    """Write only loop_mode. Leave api_key and other keys untouched."""
+    cfg = Path(path) if path is not None else _config_path()
+    data = _read_config(cfg)
+    data["loop_mode"] = normalize_loop_mode(mode)
+    _write_config(cfg, data)

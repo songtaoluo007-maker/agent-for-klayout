@@ -15,14 +15,17 @@ from access_policy import (  # noqa: E402
     DECISION_DENY,
     decide,
     load_access_mode,
+    load_loop_mode,
     load_thinking,
     load_custom_apis,
     load_thinking_effort,
     mode_label,
     normalize_effort,
+    normalize_loop_mode,
     normalize_mode,
     save_access_mode,
     save_custom_api,
+    save_loop_mode,
     save_thinking,
     save_thinking_effort,
 )
@@ -102,6 +105,47 @@ def test_save_roundtrip_preserves_other_keys(tmp_path: Path):
     assert rows[0]["model"] == "demo-model"
     assert rows[0]["api_key"] == "secret-not-for-repo"
     assert rows[0]["thinking"] is False
+
+
+def test_loop_mode_default_v1_env_invalid_and_save(tmp_path: Path, monkeypatch):
+    monkeypatch.delenv("AGENT_CHANNEL_LOOP", raising=False)
+    monkeypatch.setenv("AGENT_CHANNEL_HOME", str(tmp_path))
+    cfg = tmp_path / "config.json"
+    assert load_loop_mode(cfg) == "v1"
+    assert normalize_loop_mode("") == "v1"
+    assert normalize_loop_mode("V2") == "v2"
+    cfg.write_text(
+        json.dumps({"loop_mode": "v2", "api_key": "secret-not-for-repo", "model": "deepseek-flash"}),
+        encoding="utf-8",
+    )
+    assert load_loop_mode(cfg) == "v2"
+    monkeypatch.setenv("AGENT_CHANNEL_LOOP", "V1")
+    assert load_loop_mode(cfg) == "v1"
+    monkeypatch.setenv("AGENT_CHANNEL_LOOP", "v2")
+    assert load_loop_mode(cfg) == "v2"
+    monkeypatch.delenv("AGENT_CHANNEL_LOOP", raising=False)
+    cfg.write_text(
+        json.dumps({"loop_mode": "nope", "api_key": "secret-not-for-repo"}),
+        encoding="utf-8",
+    )
+    assert load_loop_mode(cfg) == "v1"
+    cfg.write_text(
+        json.dumps({"loop_mode": "", "api_key": "secret-not-for-repo"}),
+        encoding="utf-8",
+    )
+    assert load_loop_mode(cfg) == "v1"
+    cfg.write_text(
+        json.dumps({"api_key": "secret-not-for-repo", "model": "deepseek-flash"}),
+        encoding="utf-8",
+    )
+    save_loop_mode("v2", path=cfg)
+    data = json.loads(cfg.read_text(encoding="utf-8"))
+    assert data["loop_mode"] == "v2"
+    assert data["api_key"] == "secret-not-for-repo"
+    assert data["model"] == "deepseek-flash"
+    save_loop_mode("bogus", path=cfg)
+    assert json.loads(cfg.read_text(encoding="utf-8"))["loop_mode"] == "v1"
+    assert json.loads(cfg.read_text(encoding="utf-8"))["api_key"] == "secret-not-for-repo"
 
 
 if __name__ == "__main__":

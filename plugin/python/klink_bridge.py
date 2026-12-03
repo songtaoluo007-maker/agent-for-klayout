@@ -262,6 +262,25 @@ def summarize_cells(raw: dict, dbu: float = 0.001) -> str:
     return "\n".join(lines)
 
 
+def _as_vec_um(obj: dict, um_key: str, dbu_key: str, dbu: float) -> Optional[list]:
+    if not isinstance(obj, dict):
+        return None
+    um = obj.get(um_key)
+    if isinstance(um, (list, tuple)) and len(um) >= 2:
+        try:
+            return [float(um[0]), float(um[1])]
+        except (TypeError, ValueError):
+            pass
+    raw = obj.get(dbu_key)
+    if isinstance(raw, (list, tuple)) and len(raw) >= 2:
+        try:
+            scale = float(dbu or 0.001)
+            return [float(raw[0]) * scale, float(raw[1]) * scale]
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
 def summarize_instances(raw: dict, dbu: float = 0.001) -> str:
     insts = (raw or {}).get("instances") or []
     parent = (raw or {}).get("parent") or "—"
@@ -282,6 +301,21 @@ def summarize_instances(raw: dict, dbu: float = 0.001) -> str:
             bit += " pos_um=%s" % pos
         if box:
             bit += " bbox_um=%s" % box
+        arr = item.get("array") if isinstance(item.get("array"), dict) else None
+        if arr:
+            parts = []
+            if arr.get("na") is not None:
+                parts.append("na=%s" % arr.get("na"))
+            if arr.get("nb") is not None:
+                parts.append("nb=%s" % arr.get("nb"))
+            a_um = _as_vec_um(arr, "a_um", "a_dbu", dbu)
+            b_um = _as_vec_um(arr, "b_um", "b_dbu", dbu)
+            if a_um is not None:
+                parts.append("a_um=%s" % a_um)
+            if b_um is not None:
+                parts.append("b_um=%s" % b_um)
+            if parts:
+                bit += " array " + " ".join(parts)
         lines.append(bit)
     extra = "（已截断）" if (raw or {}).get("truncated") or n > 40 else ""
     if extra:
