@@ -157,11 +157,12 @@ def test_capsule_map_keys_are_dock_suggestion_labels():
 
 
 def test_accept_last_chip_is_non_model():
-    # 验收刚才 is in the chip list and must not go to the model.
     assert any(label == ACCEPT_LAST_CHIP for label, _prompt in SUGGESTIONS)
     src = (ROOT / "plugin" / "python" / "agent_channel" / "dock.py").read_text(encoding="utf-8")
-    assert "evaluate_last" in src
-    assert ACCEPT_LAST_CHIP in src
+    assert "ACCEPT_LAST_CHIP" in src
+    assert "没有上一张作业卡可验收" in src
+    assert "format_report" in src
+    assert "streaming" in src
 
 
 def test_fill_from_klink_raw_keeps_card_nb_and_reads_live_pitch():

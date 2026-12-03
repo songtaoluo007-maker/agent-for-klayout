@@ -1719,7 +1719,7 @@ class DeepSeekAgent(StubAgent):
 
     def _run_layout_check(self) -> str:
         from klink_bridge import summarize_undo
-        from layout_check import LayoutSnapshot, evaluate
+        from layout_check import LayoutSnapshot, evaluate, format_report
 
         writes = list(getattr(self, "_this_turn_writes", None) or [])
         n_cells = None
@@ -1760,19 +1760,7 @@ class DeepSeekAgent(StubAgent):
                 }
             ),
         )
-        lines = ["自检通过。" if report.ok else "自检未通过。"]
-        for item in report.checks:
-            cid = str(item.get("id") or "")
-            if item.get("skipped"):
-                status = "跳过"
-            elif item.get("ok"):
-                status = "通过"
-            else:
-                status = "未通过"
-            detail = str(item.get("detail") or "").strip()
-            lines.append("%s %s%s" % (cid, status, (" " + detail) if detail else ""))
-        lines.append("undo_txn_count=%s" % int(report.undo_txn_count or 0))
-        spoken = "\n".join(lines)
+        spoken = format_report(report)
         if report.ok:
             self._stage = "done"
             return spoken

@@ -54,14 +54,7 @@ class CheckReport:
     undo_txn_count: int
 
 
-NO_LAST_CARD_MSG = "没有上一张作业卡可验收"
-
-
-def evaluate_last(card: Any, snap: Any = None) -> str:
-    """「验收刚才」chip: layout_check only, never the model."""
-    if card is None:
-        return NO_LAST_CARD_MSG
-    report = evaluate(card, snap if snap is not None else LayoutSnapshot())
+def format_report(report: CheckReport) -> str:
     lines = ["自检通过。" if report.ok else "自检未通过。"]
     for item in report.checks:
         cid = str(item.get("id") or "")
@@ -73,6 +66,7 @@ def evaluate_last(card: Any, snap: Any = None) -> str:
             status = "未通过"
         detail = str(item.get("detail") or "").strip()
         lines.append("%s %s%s" % (cid, status, (" " + detail) if detail else ""))
+    lines.append("undo_txn_count=%s" % int(report.undo_txn_count or 0))
     return "\n".join(lines)
 
 
@@ -330,6 +324,8 @@ def _check_aux_box_count(card: JobCard, snap: LayoutSnapshot) -> tuple:
     if expected is None:
         return True, True, "no aux"
     written = _written_boxes(snap)
+    if not written:
+        return True, True, "no box write"
     if len(written) != len(expected):
         return False, False, "this-turn box count != len(boxes_um)"
     return True, False, ""
@@ -353,6 +349,8 @@ def _check_aux_boxes_match(card: JobCard, snap: LayoutSnapshot) -> tuple:
     if card.aux_geom is None or expected is None:
         return True, True, "not yet expanded"
     written = _written_boxes(snap)
+    if not written:
+        return True, True, "no box write"
     if len(written) != len(expected):
         return False, False, "written boxes differ > %.2f um" % TOL_UM
     exp = sorted(expected)

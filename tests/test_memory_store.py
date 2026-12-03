@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PY_DIR = ROOT / "plugin" / "python"
 sys.path.insert(0, str(PY_DIR))
 
+from access_policy import load_loop_mode  # noqa: E402
 from memory_store import (  # noqa: E402
     HISTORY_CHAR_BUDGET,
     RECENT_MESSAGES,
@@ -22,7 +23,6 @@ from memory_store import (  # noqa: E402
     extract_user_facts,
     format_cards,
     is_identity_assistant,
-    load_loop_mode,
     project_id,
     sanitize_text,
     strip_identity_prefix,

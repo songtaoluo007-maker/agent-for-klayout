@@ -53,7 +53,7 @@ QLabel#statusText {
   color: #6B7280;
   font-size: 13px;
 }
-QComboBox#backendCombo, QComboBox#accessCombo, QComboBox#effortCombo, QComboBox#recipeCombo {
+QComboBox#backendCombo, QComboBox#accessCombo, QComboBox#effortCombo {
   background: #F3F4F6;
   border: none;
   border-radius: 8px;
@@ -64,11 +64,11 @@ QComboBox#backendCombo, QComboBox#accessCombo, QComboBox#effortCombo, QComboBox#
   font-size: 14px;
   combobox-popup: 0;
 }
-QComboBox#backendCombo::drop-down, QComboBox#accessCombo::drop-down, QComboBox#effortCombo::drop-down, QComboBox#recipeCombo::drop-down {
+QComboBox#backendCombo::drop-down, QComboBox#accessCombo::drop-down, QComboBox#effortCombo::drop-down {
   border: none;
   width: 20px;
 }
-QComboBox#backendCombo QAbstractItemView, QComboBox#accessCombo QAbstractItemView, QComboBox#effortCombo QAbstractItemView, QComboBox#recipeCombo QAbstractItemView {
+QComboBox#backendCombo QAbstractItemView, QComboBox#accessCombo QAbstractItemView, QComboBox#effortCombo QAbstractItemView {
   background: #FFFFFF;
   color: #191917;
   font-size: 14px;
@@ -76,7 +76,7 @@ QComboBox#backendCombo QAbstractItemView, QComboBox#accessCombo QAbstractItemVie
   outline: none;
   min-width: 140px;
 }
-QComboBox#backendCombo QAbstractItemView::item, QComboBox#accessCombo QAbstractItemView::item, QComboBox#effortCombo QAbstractItemView::item, QComboBox#recipeCombo QAbstractItemView::item {
+QComboBox#backendCombo QAbstractItemView::item, QComboBox#accessCombo QAbstractItemView::item, QComboBox#effortCombo QAbstractItemView::item {
   min-height: 30px;
   padding: 6px 10px;
 }
@@ -1335,18 +1335,23 @@ class AgentChannelWidget(pya.QWidget):
             return None
 
     def _run_accept_last(self):
-        # 验收刚才: layout_check on last JobCard; never the model.
         self._hide_pickers()
         self._bubble(ACCEPT_LAST_CHIP, "user")
         card = self._last_job_card()
-        try:
-            from layout_check import evaluate_last
-
-            spoken = evaluate_last(card, None)
-        except Exception:
+        if card is None:
             spoken = "没有上一张作业卡可验收"
+        else:
+            try:
+                from layout_check import LayoutSnapshot, evaluate, format_report
+
+                spoken = format_report(evaluate(card, LayoutSnapshot()))
+            except Exception as exc:
+                spoken = "验收失败：%s" % exc
         self._bubble(spoken, "agent")
+        if self._blocks and self._blocks[-1].get("kind") == "agent":
+            self._blocks[-1]["streaming"] = False
         self._agent_open = False
+        self._render()
 
     def _set_working(self, on):
         self._working = bool(on)
@@ -3250,6 +3255,7 @@ class AgentChannelWidget(pya.QWidget):
         self._last_tool_rounds = 0
         if int(self._cap_strikes or 0) < 3:
             return
+        self._cap_strikes = 0
         self._bubble(_CAP_STRIKE_HINT, "sys")
 
     def _on_client_event(self, kind: str, payload) -> None:

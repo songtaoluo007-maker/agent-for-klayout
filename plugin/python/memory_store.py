@@ -296,13 +296,6 @@ def format_playbook(bullets: list) -> str:
     return "【本图配方】\n" + "\n".join(lines)
 
 
-def load_loop_mode() -> str:
-    """Same env → config.json → default as access_policy (no profile → v1)."""
-    from access_policy import load_loop_mode as _load
-
-    return _load()
-
-
 def _atomic_write(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=path.name + ".", dir=str(path.parent), text=True)

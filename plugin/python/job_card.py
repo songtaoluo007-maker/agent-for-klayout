@@ -303,8 +303,6 @@ CAPSULE_MAP: dict = {
     },
 }
 
-# Dock idle-chip labels are capsule names so a click sends that Chinese string.
-# 验收刚才 is not a capsule and is not sent to the model (layout_check only).
 ACCEPT_LAST_CHIP = "验收刚才"
 _CHIP_ORDER = (
     "画个方块",

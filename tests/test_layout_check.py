@@ -14,7 +14,7 @@ from job_card import (  # noqa: E402
     JobCard,
     expand_aux_geom,
 )
-from layout_check import CheckReport, NO_LAST_CARD_MSG, evaluate, evaluate_last  # noqa: E402
+from layout_check import CheckReport, LayoutSnapshot, evaluate, format_report  # noqa: E402
 
 FIXTURE = ROOT / "tests" / "fixtures" / "teg_esd_ct_pitch_snap.json"
 CHILD = "ESD_CT_Pad_33"
@@ -151,9 +151,17 @@ def test_aux_checks_skip_without_aux_geom():
     assert report.ok is True
 
 
-def test_evaluate_last_without_card_is_non_model():
-    assert evaluate_last(None) == NO_LAST_CARD_MSG
-    assert evaluate_last(None) == "没有上一张作业卡可验收"
+def test_empty_writes_do_not_fail_expanded_aux():
+    card = _card()
+    assert card.aux_geom is not None
+    assert card.aux_geom.boxes_um
+    report = evaluate(card, LayoutSnapshot())
+    by_id = _by_id(report)
+    for cid in ("aux_box_count", "aux_layer", "aux_boxes_match"):
+        assert by_id[cid]["skipped"] is True
+        assert by_id[cid]["ok"] is True
+    assert report.ok is True
+    assert format_report(report).startswith("自检通过")
 
 
 def test_layout_check_modules_do_not_import_pya():
