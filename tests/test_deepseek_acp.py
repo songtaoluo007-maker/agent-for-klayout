@@ -659,7 +659,7 @@ def test_v2_prefetch_not_counted_injects_origin_keeps_write_ok(monkeypatch, tmp_
                     }
                 ],
             }
-        if method in ("instance.insert", "shape.insert_box", "view.highlight"):
+        if method in ("instance.insert", "shape.insert_box", "shape.insert_boxes", "view.highlight"):
             return {"child": "ESD_CT_Pad_33", "parent": "00_new", "bbox_dbu": [0, 0, 1, 1]}
         return {}
 
@@ -702,23 +702,6 @@ def test_v2_prefetch_not_counted_injects_origin_keeps_write_ok(monkeypatch, tmp_
                         "insert_instance",
                         {"child": "WRONG", "position_um": [-999.0, -999.0], "array": {"na": 9, "nb": 9}},
                     )
-                ],
-                "finish_reason": "tool_calls",
-                "usage": {},
-            }
-        if "insert_box" in names:
-            remain = 8
-            card = getattr(agent, "_job_card", None)
-            boxes = getattr(getattr(card, "aux_geom", None), "boxes_um", None) if card is not None else None
-            idx = int(getattr(agent, "_aux_box_index", 0) or 0)
-            if isinstance(boxes, list) and boxes:
-                remain = max(1, len(boxes) - idx)
-            return {
-                "content": "",
-                "reasoning": "",
-                "tool_calls": [
-                    _tool_call("insert_box", {"bbox_um": [0.0, 0.0, 1.0, 1.0]}, ident="box%d" % i)
-                    for i in range(remain)
                 ],
                 "finish_reason": "tool_calls",
                 "usage": {},
@@ -768,9 +751,13 @@ def test_v2_prefetch_not_counted_injects_origin_keeps_write_ok(monkeypatch, tmp_
     assert agent._write_ok is True
     assert agent._stage == "done"
     assert gates == ["instance_write"]
-    boxes = [p for m, p in klink_calls if m == "shape.insert_box"]
-    assert boxes
-    assert boxes[0]["bbox_um"] != [0.0, 0.0, 1.0, 1.0]
+    assert not any(m == "shape.insert_box" for m, _p in klink_calls)
+    batches = [p for m, p in klink_calls if m == "shape.insert_boxes"]
+    assert len(batches) == 1
+    written = list(batches[0].get("boxes_um") or [])
+    assert written
+    assert written[0] != [0.0, 0.0, 1.0, 1.0]
+    assert agent._write_txn_count == 2
     blob = "\n".join(spoken)
     assert "自检通过" in blob
     assert "待自检" not in blob

@@ -230,7 +230,8 @@ def test_reflector_not_counted_in_tool_rounds(monkeypatch, tmp_path: Path):
     assert int(getattr(agent, "_reflect_tokens", 0) or 0) == 60
     bag = getattr(agent, "_turn_usage", None) or {}
     assert int(bag.get("total_tokens") or 0) != 60
-    assert int(bag.get("total_tokens") or 0) == 15 + 10
+    # card + inspect + freehand draw (no expanded boxes_um). Reflector 60 is excluded.
+    assert int(bag.get("total_tokens") or 0) == 15 + 10 + 10
     blob = "\n".join(spoken)
     assert "自检通过" in blob or "自检未通过" in blob
     stored = agent._store.load_playbook()

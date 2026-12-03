@@ -87,6 +87,8 @@ def test_v2_hotpath_place_aux_rounds_screenshot_undo(monkeypatch, tmp_path):
                 "bbox_um": bbox_um,
                 "bbox_dbu": [0, 0, 1, 1],
             }
+        if method == "shape.insert_boxes":
+            return {"ok": True, "inserted": len(payload.get("boxes_um") or [])}
         if method in ("shape.insert_box", "view.highlight"):
             return {"ok": True}
         return {}
@@ -134,27 +136,6 @@ def test_v2_hotpath_place_aux_rounds_screenshot_undo(monkeypatch, tmp_path):
                 "finish_reason": "tool_calls",
                 "usage": {},
             }
-        if "insert_box" in names:
-            remain = 8
-            card = getattr(agent, "_job_card", None)
-            boxes = getattr(getattr(card, "aux_geom", None), "boxes_um", None) if card is not None else None
-            idx = int(getattr(agent, "_aux_box_index", 0) or 0)
-            if isinstance(boxes, list) and boxes:
-                remain = max(1, len(boxes) - idx)
-            return {
-                "content": "",
-                "reasoning": "",
-                "tool_calls": [
-                    _tool_call(
-                        "insert_box",
-                        {"bbox_um": list(WRONG_BOX), "boxes_um": [list(WRONG_BOX)]},
-                        ident="box%d" % i,
-                    )
-                    for i in range(remain)
-                ],
-                "finish_reason": "tool_calls",
-                "usage": {},
-            }
         return {"content": "看过摘要", "reasoning": "", "tool_calls": [], "finish_reason": "stop", "usage": {}}
 
     monkeypatch.setattr(ds, "complete_chat_deepseek", fake_complete)
@@ -189,7 +170,7 @@ def test_v2_hotpath_place_aux_rounds_screenshot_undo(monkeypatch, tmp_path):
     methods = [m for m, _p in klink_calls]
     prefetch = []
     for method, _payload in klink_calls:
-        if method in ("instance.insert", "shape.insert_box"):
+        if method in ("instance.insert", "shape.insert_box", "shape.insert_boxes"):
             break
         prefetch.append(method)
     assert "layout.info" in prefetch
@@ -212,7 +193,10 @@ def test_v2_hotpath_place_aux_rounds_screenshot_undo(monkeypatch, tmp_path):
     assert inserts[0]["array"]["nb"] != 9
 
     want_boxes = list(card.aux_geom.boxes_um or [])
-    written_boxes = [p["bbox_um"] for m, p in klink_calls if m == "shape.insert_box"]
+    assert not any(m == "shape.insert_box" for m, _p in klink_calls)
+    batches = [p for m, p in klink_calls if m == "shape.insert_boxes"]
+    assert len(batches) == 1
+    written_boxes = list(batches[0].get("boxes_um") or [])
     assert written_boxes
     assert len(written_boxes) == len(want_boxes)
     for got, want in zip(written_boxes, want_boxes):
@@ -220,14 +204,14 @@ def test_v2_hotpath_place_aux_rounds_screenshot_undo(monkeypatch, tmp_path):
         assert all(abs(float(got[i]) - float(want[i])) <= 0.02 for i in range(4))
 
     writes = list(getattr(agent, "_this_turn_writes", None) or [])
-    n_box_txns = sum(1 for w in writes if str(w.get("kind") or "") in ("draw_box", "box"))
+    n_box_geom = sum(1 for w in writes if str(w.get("kind") or "") in ("draw_box", "box"))
     n_inst_txns = sum(1 for w in writes if str(w.get("kind") or "") in ("instance_write", "instance"))
     assert n_inst_txns == 1
-    assert n_box_txns == len(want_boxes)
-    undo_txn = n_inst_txns + n_box_txns
-    assert undo_txn == 1 + len(want_boxes)
+    assert n_box_geom == len(want_boxes)
+    assert agent._write_count == n_inst_txns + n_box_geom
+    assert agent._write_txn_count == 2
     blob = "\n".join(spoken)
-    assert "undo_txn_count=%s" % undo_txn in blob
+    assert "undo_txn_count=2" in blob
 
     assert "自检通过" in blob
     assert "待自检" not in blob

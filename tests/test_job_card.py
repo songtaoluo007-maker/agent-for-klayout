@@ -15,12 +15,16 @@ from job_card import (  # noqa: E402
     ACCEPT_LAST_CHIP,
     CAPSULE_MAP,
     DEFAULT_CHECKS,
+    ORIGIN_POLICIES,
     SUGGESTIONS,
     ArraySpec,
     JobCard,
     card_from_capsule,
+    child_local_bbox_um,
     expand_aux_geom,
     fill_from_klink_raw,
+    pick_pitch_instance,
+    resolve_origin_north_gap,
     resolve_origin_west_gap,
     validate_ready,
     validate_submit,
@@ -252,3 +256,110 @@ def test_fill_skips_aux_when_local_bbox_cannot_be_reversed():
     }
     fill_from_klink_raw(card, {"cell": "00_new", "dbu": 0.001}, [inst], None)
     assert card.aux_geom.boxes_um is None
+
+
+def test_origin_policies_include_north_gap():
+    assert "north_gap" in ORIGIN_POLICIES
+    assert "west_gap" in ORIGIN_POLICIES
+
+
+def test_child_local_bbox_orthogonal_row_matches_fixture():
+    local = child_local_bbox_um(_pitch_instance(), 0.001)
+    assert local is not None
+    assert all(abs(local[i] - LOCAL[i]) <= 0.02 for i in range(4))
+
+
+def test_child_local_bbox_uses_full_array_vectors():
+    origin = [0.0, 0.0]
+    inst = {
+        "child": CHILD,
+        "origin_um": origin,
+        "bbox_um": [0.0, 0.0, 190.0 * 2 + 10.0, 40.0 + 5.0 + 10.0],
+        "array": {
+            "na": 2,
+            "nb": 3,
+            "a_um": [0.0, 40.0],
+            "b_um": [190.0, 5.0],
+        },
+    }
+    local = child_local_bbox_um(inst, 0.001)
+    assert local is not None
+    assert all(abs(local[i] - [0.0, 0.0, 10.0, 5.0][i]) <= 0.02 for i in range(4))
+
+
+def test_fill_unswaps_na_nb_when_card_copies_live_count_onto_a():
+    card = JobCard.from_dict(
+        {
+            "id": "t-swap",
+            "intent": "place",
+            "purpose": "再放一排",
+            "child": CHILD,
+            "origin_policy": "query_live",
+            "pitch_source": "instance_query",
+            "array": {"na": LIVE_NB, "nb": 1},
+        }
+    )
+    fill_from_klink_raw(
+        card,
+        {"cell": "00_new", "dbu": 0.001},
+        [_pitch_instance(na=1, nb=LIVE_NB)],
+        None,
+    )
+    assert card.array.na == 1
+    assert card.array.nb == LIVE_NB
+    assert card.array.b_um[0] == PITCH_X
+    assert card.array.a_um == [0.0, 347.3]
+
+
+def test_fill_keeps_capsule_nb_when_not_an_axis_swap():
+    card = JobCard.from_dict(
+        {
+            "id": "t-keep",
+            "intent": "place",
+            "purpose": "再放一排",
+            "child": CHILD,
+            "origin_policy": "query_live",
+            "array": {"na": 1, "nb": 4},
+        }
+    )
+    fill_from_klink_raw(
+        card,
+        {"cell": "00_new", "dbu": 0.001},
+        [_pitch_instance(na=1, nb=LIVE_NB)],
+        None,
+    )
+    assert card.array.na == 1
+    assert card.array.nb == 4
+
+
+def test_pick_pitch_instance_accepts_na_gt_1():
+    inst = {
+        "child": CHILD,
+        "origin_um": list(LIVE_ORIGIN),
+        "bbox_um": [0.0, 0.0, 10.0, 10.0],
+        "array": {"na": 8, "nb": 1, "a_um": [0.0, 2200.0], "b_um": [0.0, 0.0]},
+    }
+    assert pick_pitch_instance([inst], CHILD) is inst
+
+
+def test_fill_west_gap_uses_instance_bbox_when_info_has_no_left():
+    card = _west_card()
+    inst = _pitch_instance()
+    fill_from_klink_raw(card, {"cell": "00_new", "dbu": 0.001}, [inst], None)
+    left = inst["bbox_um"][0]
+    want_x = left - 100.0 - 30.0 - LOCAL[2] - 3 * PITCH_X
+    assert abs(card.origin_um[0] - want_x) <= 0.02
+    assert card.origin_um[1] == LIVE_ORIGIN[1]
+
+
+def test_resolve_origin_north_gap_keeps_x_and_uses_card_nb():
+    snap = {
+        "existing_top_um": -304.93,
+        "dbu": 0.001,
+        "instances": [_pitch_instance(na=1, nb=LIVE_NB)],
+    }
+    card = _west_card(origin_policy="north_gap", pitch_um=[PITCH_X, 0.0])
+    x, y = resolve_origin_north_gap(snap, card)
+    assert abs(x - LIVE_ORIGIN[0]) <= 0.02
+    want_y = -304.93 + 100.0 + 30.0 - LOCAL[1]
+    assert abs(y - want_y) <= 0.02

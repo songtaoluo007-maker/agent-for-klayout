@@ -1,4 +1,4 @@
-# Agent 各项参数（grain 0.2.0）
+# Agent 各项参数（grain 0.2.1）
 
 密钥、记忆、自定义接口只在本机 `%USERPROFILE%\KLayout\agent_channel\`，不进 git。
 
@@ -7,7 +7,7 @@
 | 参数 | 值 |
 |---|---|
 | salt 名 | `agent_for_klayout` |
-| grain | **0.2.0** |
+| grain | **0.2.1** |
 | 宿主 | KLayout 0.30.13，编辑模式 |
 | 侧栏 | `QDockWidget` ACP client |
 | 协议 | ACP v1：`initialize` → `session/new` → `session/prompt` |

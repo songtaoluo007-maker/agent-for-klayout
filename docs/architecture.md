@@ -48,6 +48,6 @@ MCP 已经能让外面的对话框驱动 klink。本仓库补的是**宿主**：
 - 本机 PATH 上没有 `grok` / `codex`。Codex 以后用 `@agentclientprotocol/codex-acp` 换同一插座。
 - GitLab `agent-for-klayout` 在 2026-12-02 探测为 HTTP 502，源码先落在本机仓库。
 
-## grain 0.2.0 与 loop_mode
+## grain 0.2.1 与 loop_mode
 
-内置 DeepSeek profile（`profile=="deepseek"`）默认 `loop_mode=v2`。Qwen / stub / agy / 自定义 OpenAI 兼容后端默认 `v1`，除非用户打开配方模式。优先级：`AGENT_CHANNEL_LOOP` → `config.json` 的 `loop_mode` → 上述默认。回退扁平 21 工具：`AGENT_CHANNEL_LOOP=v1` 或关掉配方模式。grain 0.2.0 **不改** `SYSTEM`，不暴露 `cell.create` / `insert_text`，不把 `00_new.gds` 当客户验收。
+内置 DeepSeek profile（`profile=="deepseek"`）默认 `loop_mode=v2`。Qwen / stub / agy / 自定义 OpenAI 兼容后端默认 `v1`，除非用户打开配方模式。优先级：`AGENT_CHANNEL_LOOP` → `config.json` 的 `loop_mode` → 上述默认。回退扁平 21 工具：`AGENT_CHANNEL_LOOP=v1` 或关掉配方模式。grain 0.2.1 **不改** `SYSTEM`，不暴露 `cell.create` / `insert_text`，不把 `00_new.gds` 当客户验收。v2 热路径在 Place 之后若作业卡已展开 `boxes_um`，控制环一次 `shape.insert_boxes`（undo 2 步：instance + boxes），不再让模型连发 `insert_box`。

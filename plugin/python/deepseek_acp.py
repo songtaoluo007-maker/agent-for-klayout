@@ -1533,8 +1533,17 @@ class DeepSeekAgent(StubAgent):
 
             if self._stage == "draw":
                 card = self._job_card
-                boxes = getattr(getattr(card, "aux_geom", None), "boxes_um", None) if card is not None else None
-                if not boxes:
+                aux = getattr(card, "aux_geom", None) if card is not None else None
+                raw_boxes = getattr(aux, "boxes_um", None) if aux is not None else None
+                if aux is not None:
+                    if raw_boxes:
+                        spoken = self._flush_expanded_boxes()
+                        if spoken:
+                            self._say(spoken)
+                            spoken_bits.append(spoken)
+                        if getattr(self, "_ask_rejected", False) and not self._write_ok:
+                            self._stage = "aborted"
+                            return finish("已取消，版图未改。")
                     self._stage = "check"
                     continue
                 if stage_used["draw"] >= V2_STAGE_CAPS["draw"]:
@@ -1553,8 +1562,7 @@ class DeepSeekAgent(StubAgent):
                 if getattr(self, "_ask_rejected", False) and not self._write_ok:
                     self._stage = "aborted"
                     return finish("已取消，版图未改。")
-                remain = getattr(getattr(card, "aux_geom", None), "boxes_um", None) or []
-                if not calls or stage_used["draw"] >= V2_STAGE_CAPS["draw"] or self._aux_box_index >= len(remain):
+                if not calls or stage_used["draw"] >= V2_STAGE_CAPS["draw"]:
                     self._stage = "check"
                 continue
 
@@ -1754,7 +1762,7 @@ class DeepSeekAgent(StubAgent):
                     "layers": layers,
                     "layers_before": getattr(self, "_layers_before", None),
                     "saved": bool(getattr(self, "_saved_this_turn", False)),
-                    "undo_txn_count": len(writes),
+                    "undo_txn_count": int(getattr(self, "_write_txn_count", 0) or 0),
                     "existing_bbox_um": getattr(self, "_existing_bbox_um", None),
                     "dut_bbox_um": dut,
                 }
@@ -1850,6 +1858,20 @@ class DeepSeekAgent(StubAgent):
         box = _as_box4(boxes[idx])
         self._aux_box_index = idx + 1
         return box
+
+    def _flush_expanded_boxes(self) -> str:
+        """Write expanded JobCard boxes in one insert_boxes txn. Coordinates stay on the card."""
+        spoken, _shot = self._run_model_tool(
+            {
+                "id": "draw_aux_batch",
+                "type": "function",
+                "function": {"name": "insert_boxes", "arguments": "{}"},
+            }
+        )
+        boxes, _err = self._boxes_um_for_draw({})
+        if boxes:
+            self._aux_box_index = len(boxes)
+        return spoken or ""
 
     def _apply_card_inject(self, name: str, args: dict) -> dict:
         card = getattr(self, "_job_card", None)

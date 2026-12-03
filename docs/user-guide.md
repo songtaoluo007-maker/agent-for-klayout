@@ -1,6 +1,6 @@
-# Agent Channel 使用文档（grain 0.2.0）
+# Agent Channel 使用文档（grain 0.2.1）
 
-给每天开 KLayout 的版图师用。人留在画布上，右侧对话栏发中文；查图、缩放、高亮、写入都走已装的 klink，**写入必须在侧栏点允许**。插件不是模型，也不替代 MCP。grain 0.2.0 **不改** `SYSTEM` 字符串。不要把仓库里的 `00_new.gds` 当客户验收。
+给每天开 KLayout 的版图师用。人留在画布上，右侧对话栏发中文；查图、缩放、高亮、写入都走已装的 klink，**写入必须在侧栏点允许**。插件不是模型，也不替代 MCP。grain 0.2.1 **不改** `SYSTEM` 字符串。不要把仓库里的 `00_new.gds` 当客户验收。冻结的 0.2.0 针仍可用 `switch-agent-grain.ps1 v2` 回切。
 
 ## 1. 安装
 
@@ -55,6 +55,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 - 矩形 / 多边形 / 放置单元 / 平移：允许后写入**当前打开的版图**，默认可撤销，**默认不存盘**。
 - 关掉 KLayout 且不保存，磁盘上的 GDS 不变。
 - 本轮多个写入通常第一次允许后合并执行。
+- v2 热路径：作业卡已经展开的辅助框由控制环一次 `insert_boxes` 写入（一批 = 一个撤销步），不再让模型逐个 `insert_box`。手绘单个矩形 / 多边形仍走原来的工具。
 - 不要发明客户 PDK。没有规格的「画完整项目」应被拒绝。
 
 ## 5. 记忆与新对话
@@ -70,7 +71,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 
 ## 7. 回退到 v1
 
-grain 0.2.0 内置 DeepSeek 默认走 v2 配方循环。要扁平 21 工具 loop：
+grain 0.2.1 内置 DeepSeek 默认走 v2 配方循环。要扁平 21 工具 loop：
 
 - 关掉侧栏 **配方模式**（写入 `config.json` 的 `loop_mode=v1`），或
 - 环境变量 `AGENT_CHANNEL_LOOP=v1`

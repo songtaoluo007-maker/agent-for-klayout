@@ -12,7 +12,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Any, Optional
 
 INTENTS = ("inspect", "place", "draw", "replicate", "undo", "chat")
-ORIGIN_POLICIES = ("query_live", "user_given", "west_gap")
+ORIGIN_POLICIES = ("query_live", "user_given", "west_gap", "north_gap")
 PITCH_SOURCES = ("instance_query", "user_spec", "unknown")
 LAYER_RE = re.compile(r"^[0-9]+/[0-9]+$")
 
@@ -406,11 +406,11 @@ def validate_ready(card: Any) -> list:
         errors.append("forbidden is required")
     if card.notes and len(card.notes) > 500:
         errors.append("notes exceeds 500 characters")
-    if card.origin_policy == "west_gap":
+    if card.origin_policy in ("west_gap", "north_gap"):
         if _as_float_pair(card.origin_um) is None:
-            errors.append("origin_um is required when origin_policy=west_gap")
+            errors.append("origin_um is required when origin_policy=%s" % card.origin_policy)
         if _as_float_pair(card.pitch_um) is None:
-            errors.append("pitch_um is required when origin_policy=west_gap")
+            errors.append("pitch_um is required when origin_policy=%s" % card.origin_policy)
     return errors
 
 
@@ -449,22 +449,37 @@ def _inst_bbox_um(inst: Any) -> Optional[list]:
 
 
 def pick_pitch_instance(instances: Any, child: Optional[str]) -> Any:
-    """First same-child instance that has an array with nb>1, query order."""
+    """First same-child array. Prefer nb>1 (columns along b); else na>1."""
     if not child:
         return None
+    fallback = None
     for inst in _instance_list(instances):
         if _inst_child(inst) != child or not isinstance(inst, dict):
             continue
         arr = inst.get("array")
         if not isinstance(arr, dict):
             continue
-        nb = arr.get("nb")
         try:
-            if nb is not None and int(nb) > 1:
-                return inst
+            na = int(arr.get("na") or 1)
+            nb = int(arr.get("nb") or 1)
         except (TypeError, ValueError):
             continue
-    return None
+        if nb > 1:
+            return inst
+        if na > 1 and fallback is None:
+            fallback = inst
+    return fallback
+
+
+def _array_origin_span(na: int, nb: int, a_um: list, b_um: list) -> list:
+    """Min/max of j*a + i*b over the array, in µm."""
+    xs = []
+    ys = []
+    for j in range(max(int(na), 1)):
+        for i in range(max(int(nb), 1)):
+            xs.append(j * float(a_um[0]) + i * float(b_um[0]))
+            ys.append(j * float(a_um[1]) + i * float(b_um[1]))
+    return [min(xs), min(ys), max(xs), max(ys)]
 
 
 def child_local_bbox_um(inst: Any, dbu: float = 0.001) -> Optional[list]:
@@ -481,15 +496,34 @@ def child_local_bbox_um(inst: Any, dbu: float = 0.001) -> Optional[list]:
         live_na, live_nb = 1, 1
     b_um = _vec_um(arr, "b_um", "b_dbu", dbu) or [0.0, 0.0]
     a_um = _vec_um(arr, "a_um", "a_dbu", dbu) or [0.0, 0.0]
-    pitch_x = float(b_um[0])
-    pitch_y = float(a_um[1]) if live_na > 1 else 0.0
+    span = _array_origin_span(live_na, live_nb, a_um, b_um)
     ox, oy = origin
-    return [
-        bbox[0] - ox,
-        bbox[1] - oy,
-        bbox[2] - ox - (live_nb - 1) * pitch_x,
-        bbox[3] - oy - (live_na - 1) * pitch_y,
+    local = [
+        bbox[0] - ox - span[0],
+        bbox[1] - oy - span[1],
+        bbox[2] - ox - span[2],
+        bbox[3] - oy - span[3],
     ]
+    if local[0] >= local[2] or local[1] >= local[3]:
+        return None
+    return local
+
+
+def _gap_array(card: JobCard, inst: Any, dbu: float) -> ArraySpec:
+    """Card na/nb with vectors from the card, else live, else pitch_um as b."""
+    spec = card.array if card.array is not None else ArraySpec()
+    na = int(spec.na or DEFAULT_NA)
+    nb = int(spec.nb or DEFAULT_NB)
+    if na < 1:
+        na = DEFAULT_NA
+    if nb < 1:
+        nb = DEFAULT_NB
+    live = inst.get("array") if isinstance(inst, dict) else None
+    a_um = _as_float_pair(spec.a_um) or _vec_um(live, "a_um", "a_dbu", dbu) or [0.0, 0.0]
+    b_um = _as_float_pair(spec.b_um) or _vec_um(live, "b_um", "b_dbu", dbu) or _as_float_pair(card.pitch_um)
+    if b_um is None:
+        b_um = [0.0, 0.0]
+    return ArraySpec(na=na, nb=nb, a_um=list(a_um), b_um=list(b_um))
 
 
 def resolve_origin_west_gap(snap: Any, card: JobCard) -> list:
@@ -500,21 +534,15 @@ def resolve_origin_west_gap(snap: Any, card: JobCard) -> list:
     instances = snap.get("instances") if isinstance(snap.get("instances"), list) else []
     inst = pick_pitch_instance(instances, card.child)
     if inst is None:
-        raise ValueError("west_gap needs a live same-child array with nb>1")
+        raise ValueError("west_gap needs a live same-child array with na>1 or nb>1")
     origin = _inst_origin_um(inst)
     if origin is None:
         raise ValueError("pitch instance is missing origin_um")
     local = child_local_bbox_um(inst, dbu)
     if local is None:
         raise ValueError("pitch instance is missing bbox_um")
-    nb = card.array.nb if card.array is not None else DEFAULT_NB
-    if nb < 1:
-        nb = DEFAULT_NB
-    pitch = _as_float_pair(card.pitch_um)
-    if pitch is None:
-        arr = inst.get("array") if isinstance(inst, dict) else None
-        pitch = _vec_um(arr, "b_um", "b_dbu", dbu)
-    if pitch is None:
+    arr = _gap_array(card, inst, dbu)
+    if _as_float_pair(card.pitch_um) is None and (arr.b_um is None or arr.b_um == [0.0, 0.0]):
         raise ValueError("west_gap needs pitch_um")
     margin = float(card.aux_geom.margin_um) if card.aux_geom is not None else 0.0
     min_gap = 0.0 if card.min_gap_um is None else float(card.min_gap_um)
@@ -525,8 +553,42 @@ def resolve_origin_west_gap(snap: Any, card: JobCard) -> list:
     if existing_left is None:
         raise ValueError("west_gap needs existing_left_um")
     # Slot width is DUT + margin + min_gap; fiducials sit outside and do not count.
-    x = float(existing_left) - min_gap - margin - local[2] - (nb - 1) * float(pitch[0])
+    probe = _dut_bbox(local, [0.0, float(origin[1])], arr)
+    x = float(existing_left) - min_gap - margin - float(probe[2])
     return [x, float(origin[1])]
+
+
+def resolve_origin_north_gap(snap: Any, card: JobCard) -> list:
+    """Place a new array north of existing geometry. Fiducial overhang is not slot height."""
+    if not isinstance(snap, dict):
+        raise ValueError("north_gap snap must be a dict")
+    dbu = float(snap.get("dbu") or 0.001)
+    instances = snap.get("instances") if isinstance(snap.get("instances"), list) else []
+    inst = pick_pitch_instance(instances, card.child)
+    if inst is None:
+        raise ValueError("north_gap needs a live same-child array with na>1 or nb>1")
+    origin = _inst_origin_um(inst)
+    if origin is None:
+        raise ValueError("pitch instance is missing origin_um")
+    local = child_local_bbox_um(inst, dbu)
+    if local is None:
+        raise ValueError("pitch instance is missing bbox_um")
+    arr = _gap_array(card, inst, dbu)
+    if _as_float_pair(card.pitch_um) is None and (arr.b_um is None or arr.b_um == [0.0, 0.0]) and (
+        arr.a_um is None or arr.a_um == [0.0, 0.0]
+    ):
+        raise ValueError("north_gap needs pitch_um")
+    margin = float(card.aux_geom.margin_um) if card.aux_geom is not None else 0.0
+    min_gap = 0.0 if card.min_gap_um is None else float(card.min_gap_um)
+    existing_top = snap.get("existing_top_um")
+    if existing_top is None:
+        box = _as_bbox(snap.get("bbox_um"))
+        existing_top = box[3] if box is not None else None
+    if existing_top is None:
+        raise ValueError("north_gap needs existing_top_um")
+    probe = _dut_bbox(local, [float(origin[0]), 0.0], arr)
+    y = float(existing_top) + min_gap + margin - float(probe[1])
+    return [float(origin[0]), y]
 
 
 def _array_vectors(array: Any) -> tuple:
@@ -622,8 +684,41 @@ def _ensure_array_for_fill(card: JobCard) -> ArraySpec:
     return card.array
 
 
+def _union_instance_bbox_um(instances: Any) -> Optional[list]:
+    boxes = [b for b in (_inst_bbox_um(item) for item in _instance_list(instances)) if b is not None]
+    if not boxes:
+        return None
+    return [
+        min(b[0] for b in boxes),
+        min(b[1] for b in boxes),
+        max(b[2] for b in boxes),
+        max(b[3] for b in boxes),
+    ]
+
+
+def _unswap_1d_array(spec: ArraySpec, live_arr: Any) -> ArraySpec:
+    """If the card put a live 1-D count on the wrong axis, put it back."""
+    if not isinstance(live_arr, dict):
+        return spec
+    try:
+        live_na = int(live_arr.get("na") or 1)
+        live_nb = int(live_arr.get("nb") or 1)
+    except (TypeError, ValueError):
+        return spec
+    try:
+        card_na = int(spec.na or DEFAULT_NA)
+        card_nb = int(spec.nb or DEFAULT_NB)
+    except (TypeError, ValueError):
+        return spec
+    if live_na == 1 and live_nb > 1 and card_nb == 1 and card_na == live_nb:
+        spec.na, spec.nb = 1, card_na
+    elif live_nb == 1 and live_na > 1 and card_na == 1 and card_nb == live_na:
+        spec.na, spec.nb = card_nb, 1
+    return spec
+
+
 def fill_from_klink_raw(card: JobCard, info: Any, instances: Any, cells: Any = None) -> JobCard:
-    """Fill parent/pitch/vectors from live klink raw. Never overwrite card na/nb."""
+    """Fill parent/pitch/vectors from live klink raw. Never copy live na/nb onto the card."""
     info = info if isinstance(info, dict) else {}
     dbu = float(info.get("dbu") or 0.001)
     parent = info.get("cell")
@@ -635,26 +730,37 @@ def fill_from_klink_raw(card: JobCard, info: Any, instances: Any, cells: Any = N
         arr = inst.get("array") if isinstance(inst, dict) else None
         b_um = _vec_um(arr, "b_um", "b_dbu", dbu)
         a_um = _vec_um(arr, "a_um", "a_dbu", dbu)
-        if b_um is not None:
-            card.pitch_um = [float(b_um[0]), float(b_um[1])]
-            if card.pitch_source == "unknown":
-                card.pitch_source = "instance_query"
-        # Keep capsule/submit na/nb; only vectors come from live.
         spec = _ensure_array_for_fill(card)
+        spec = _unswap_1d_array(spec, arr)
         if a_um is not None:
             spec.a_um = [float(a_um[0]), float(a_um[1])]
         if b_um is not None:
             spec.b_um = [float(b_um[0]), float(b_um[1])]
+            card.pitch_um = [float(b_um[0]), float(b_um[1])]
+            if card.pitch_source == "unknown":
+                card.pitch_source = "instance_query"
+        elif a_um is not None and card.pitch_um is None:
+            card.pitch_um = [float(a_um[0]), float(a_um[1])]
+            if card.pitch_source == "unknown":
+                card.pitch_source = "instance_query"
+    existing_bbox = _as_bbox(info.get("bbox_um")) or _union_instance_bbox_um(inst_list)
+    existing_left = info.get("existing_left_um")
+    if existing_left is None and existing_bbox is not None:
+        existing_left = existing_bbox[0]
+    existing_top = info.get("existing_top_um")
+    if existing_top is None and existing_bbox is not None:
+        existing_top = existing_bbox[3]
+    snap = {
+        "dbu": dbu,
+        "instances": inst_list,
+        "existing_left_um": existing_left,
+        "existing_top_um": existing_top,
+        "bbox_um": existing_bbox,
+    }
     if card.origin_policy == "west_gap":
-        card.origin_um = resolve_origin_west_gap(
-            {
-                "dbu": dbu,
-                "instances": inst_list,
-                "existing_left_um": info.get("existing_left_um"),
-                "bbox_um": info.get("bbox_um"),
-            },
-            card,
-        )
+        card.origin_um = resolve_origin_west_gap(snap, card)
+    elif card.origin_policy == "north_gap":
+        card.origin_um = resolve_origin_north_gap(snap, card)
     if card.aux_geom is not None and card.origin_um is not None and inst is not None:
         local = child_local_bbox_um(inst, dbu)
         if local is not None:
