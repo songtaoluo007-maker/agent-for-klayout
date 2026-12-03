@@ -330,6 +330,35 @@ def test_upsert_coords_stay_off_session_jsonl(tmp_path: Path):
     assert "-4416.24" not in store.session_path.read_text(encoding="utf-8")
 
 
+def test_last_check_roundtrip_stays_off_session_and_card_inject(tmp_path: Path):
+    os.environ["AGENT_CHANNEL_HOME"] = str(tmp_path)
+    store = MemoryStore(str(tmp_path / "chip.gds"), root=tmp_path)
+    assert store.load_last_check() is None
+    card = {
+        "id": "draw-1",
+        "intent": "draw",
+        "purpose": "画个方块",
+        "checks": ["no_save", "box_written"],
+    }
+    snap = {
+        "this_turn_writes": [{"kind": "draw_box", "bbox_um": [0.0, 0.0, 10.0, 10.0]}],
+        "undo_txn_count": 1,
+    }
+    stored = store.save_last_check(card, snap)
+    assert stored is not None
+    assert store.last_check_path.exists()
+    loaded = store.load_last_check()
+    assert loaded["card"]["id"] == "draw-1"
+    assert loaded["snap"]["undo_txn_count"] == 1
+    assert "10.0" in store.last_check_path.read_text(encoding="utf-8")
+    if store.session_path.exists():
+        assert "10.0" not in store.session_path.read_text(encoding="utf-8")
+    injected = format_cards(store.load_cards())
+    assert "draw-1" not in injected
+    again = MemoryStore(str(tmp_path / "chip.gds"), root=tmp_path)
+    assert again.load_last_check()["card"]["purpose"] == "画个方块"
+
+
 def test_system_l0_sha256_pin():
     import hashlib
 
@@ -448,6 +477,7 @@ if __name__ == "__main__":
     test_layout_cards_roundtrip(tmp / "cards")
     test_layout_cards_cap_keeps_newest_twelve(tmp / "cap")
     test_upsert_coords_stay_off_session_jsonl(tmp / "nocoord")
+    test_last_check_roundtrip_stays_off_session_and_card_inject(tmp / "lastchk")
     test_system_l0_sha256_pin()
     test_clear_playbook(tmp / "play")
     test_v1_window_constants_and_v2_assemble(tmp / "win")

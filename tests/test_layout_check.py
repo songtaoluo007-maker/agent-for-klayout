@@ -15,7 +15,14 @@ from job_card import (  # noqa: E402
     JobCard,
     expand_aux_geom,
 )
-from layout_check import CheckReport, LayoutSnapshot, evaluate, format_report  # noqa: E402
+from layout_check import (  # noqa: E402
+    CheckReport,
+    LayoutSnapshot,
+    evaluate,
+    format_report,
+    report_from_last_check,
+)
+from memory_store import MemoryStore  # noqa: E402
 
 FIXTURE = ROOT / "tests" / "fixtures" / "teg_esd_ct_pitch_snap.json"
 CHILD = "ESD_CT_Pad_33"
@@ -162,7 +169,9 @@ def test_empty_writes_do_not_fail_expanded_aux():
         assert by_id[cid]["skipped"] is True
         assert by_id[cid]["ok"] is True
     assert report.ok is True
-    assert format_report(report).startswith("自检通过")
+    blob = format_report(report)
+    assert blob.startswith("自检通过")
+    assert "跳过" not in blob
 
 
 def test_evaluate_runs_only_listed_checks():
@@ -203,6 +212,42 @@ def test_draw_light_checks_omit_origin_pitch_aux():
     assert "pitch_matches" not in blob
     assert "跳过" not in blob
     assert "box_written 通过" in blob
+
+
+def test_format_report_omits_skipped_lines():
+    snap = _load_snap()
+    card = _card(origin_um=None)
+    report = evaluate(card, snap)
+    assert _by_id(report)["origin_matches"]["skipped"] is True
+    blob = format_report(report)
+    assert "origin_matches" not in blob
+    assert "跳过" not in blob
+    assert blob.startswith("自检通过")
+
+
+def test_report_from_last_check_replays_snap_not_empty(tmp_path):
+    store = MemoryStore(str(tmp_path / "x.gds"), root=tmp_path)
+    assert report_from_last_check(store) == "没有上一张作业卡可验收"
+    card = JobCard.from_dict({"intent": "draw", "purpose": "画个方块", "aux_geom": None})
+    empty = report_from_last_check(type("S", (), {"load_last_check": lambda self: {"card": card.to_dict(), "snap": {}}})())
+    assert "自检未通过" in empty
+    assert "box_written" in empty
+    snap = {
+        "this_turn_writes": [
+            {"kind": "draw_box", "bbox_um": [45.0, 15.0, 55.0, 25.0], "layer": [2, 0]}
+        ],
+        "n_cells": 1,
+        "n_cells_before": 1,
+        "layers": ["2/0"],
+        "layers_before": ["2/0"],
+        "saved": False,
+        "undo_txn_count": 1,
+    }
+    store.save_last_check(card.to_dict(), snap)
+    blob = report_from_last_check(store)
+    assert blob.startswith("自检通过")
+    assert "box_written 通过" in blob
+    assert "跳过" not in blob
 
 
 def test_box_written_fails_without_box():

@@ -479,50 +479,59 @@ def test_v2_inspect_capsule_zero_model_rounds(monkeypatch, tmp_path):
     monkeypatch.setenv("AGENT_CHANNEL_LOOP", "v2")
     monkeypatch.delenv("AGENT_CHANNEL_DEEPSEEK_FAKE", raising=False)
     import deepseek_acp as ds
+    from job_card import INSPECT_CAPSULE_TOOLS
 
-    klink_calls = []
-    completes = []
-    spoken = []
+    want_method = {
+        "查询版图": "layout.info",
+        "看全图": "view.zoom_fit",
+        "读工程": None,
+    }
+    for name, klink_method in want_method.items():
+        assert name in INSPECT_CAPSULE_TOOLS
+        klink_calls = []
+        completes = []
+        spoken = []
 
-    def fake_klink(method, params=None, timeout=20.0):
-        klink_calls.append((method, dict(params or {})))
-        if method == "layout.info":
-            return {
-                "has_view": True,
-                "cell": "00_new",
-                "file": str(tmp_path / "x.gds"),
-                "dbu": 0.001,
-                "layers": [{"layer": 2, "datatype": 0}],
-                "top_cells": ["00_new"],
-            }
-        if method == "view.zoom_fit":
-            return {"ok": True}
-        return {}
+        def fake_klink(method, params=None, timeout=20.0, _calls=klink_calls):
+            _calls.append((method, dict(params or {})))
+            if method == "layout.info":
+                return {
+                    "has_view": True,
+                    "cell": "00_new",
+                    "file": str(tmp_path / "x.gds"),
+                    "dbu": 0.001,
+                    "layers": [{"layer": 2, "datatype": 0}],
+                    "top_cells": ["00_new"],
+                }
+            if method == "view.zoom_fit":
+                return {"ok": True}
+            return {}
 
-    def fake_complete(messages, effort="none", tools=None, tool_choice=None):
-        names = [t["function"]["name"] for t in (tools or [])]
-        completes.append(list(names))
-        raise AssertionError("inspect capsule must not call the model, got %s" % names)
+        def fake_complete(messages, effort="none", tools=None, tool_choice=None, _name=name):
+            names = [t["function"]["name"] for t in (tools or [])]
+            completes.append(list(names))
+            raise AssertionError("inspect capsule must not call the model, got %s" % names)
 
-    monkeypatch.setattr(ds, "complete_chat_deepseek", fake_complete)
-    monkeypatch.setattr(ds, "call_klink", fake_klink)
-    agent = ds.DeepSeekAgent()
-    agent._say = lambda t: spoken.append(t)
-    agent._think = lambda t: None
-    agent._update = lambda u: None
-    agent._effort = "none"
-    agent._gate = lambda call_id, spec, kind: "allow-once"
-    reply = agent._agent_loop([{"role": "user", "content": "查询版图"}])
+        monkeypatch.setattr(ds, "complete_chat_deepseek", fake_complete)
+        monkeypatch.setattr(ds, "call_klink", fake_klink)
+        agent = ds.DeepSeekAgent()
+        agent._say = lambda t: spoken.append(t)
+        agent._think = lambda t: None
+        agent._update = lambda u: None
+        agent._effort = "none"
+        agent._gate = lambda call_id, spec, kind: "allow-once"
+        reply = agent._agent_loop([{"role": "user", "content": name}])
 
-    assert agent._tool_rounds == 0
-    assert agent._stage == "done"
-    assert completes == []
-    assert any(m == "layout.info" for m, _p in klink_calls)
-    assert not any(m.startswith("instance.insert") or m.startswith("shape.insert") for m, _p in klink_calls)
-    assert getattr(agent, "_job_card", None) is not None
-    assert agent._job_card.intent == "inspect"
-    blob = "\n".join(spoken) + "\n" + (reply or "")
-    assert "已收下作业卡" not in blob
+        assert agent._tool_rounds == 0
+        assert agent._stage == "done"
+        assert completes == []
+        if klink_method:
+            assert any(m == klink_method for m, _p in klink_calls)
+        assert not any(m.startswith("instance.insert") or m.startswith("shape.insert") for m, _p in klink_calls)
+        assert getattr(agent, "_job_card", None) is not None
+        assert agent._job_card.intent == "inspect"
+        blob = "\n".join(spoken) + "\n" + (reply or "")
+        assert "已收下作业卡" not in blob
 
 
 def test_v2_draw_capsule_zero_model_rounds(monkeypatch, tmp_path):
@@ -602,6 +611,12 @@ def test_v2_draw_capsule_zero_model_rounds(monkeypatch, tmp_path):
     assert "已预读取现场。" in reply
     assert "parent=" in reply
     assert "单元 " not in reply.split("自检")[0]
+    from layout_check import report_from_last_check
+
+    replay = report_from_last_check(agent._store)
+    assert "自检通过" in replay
+    assert "box_written" in replay
+    assert "跳过" not in replay
     for names in completes:
         assert "submit_job_card" not in names
         assert "insert_box" not in names

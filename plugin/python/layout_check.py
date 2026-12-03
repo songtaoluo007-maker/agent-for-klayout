@@ -57,17 +57,29 @@ class CheckReport:
 def format_report(report: CheckReport) -> str:
     lines = ["自检通过。" if report.ok else "自检未通过。"]
     for item in report.checks:
-        cid = str(item.get("id") or "")
         if item.get("skipped"):
-            status = "跳过"
-        elif item.get("ok"):
-            status = "通过"
-        else:
-            status = "未通过"
+            continue
+        cid = str(item.get("id") or "")
+        status = "通过" if item.get("ok") else "未通过"
         detail = str(item.get("detail") or "").strip()
         lines.append("%s %s%s" % (cid, status, (" " + detail) if detail else ""))
     lines.append("undo_txn_count=%s" % int(report.undo_txn_count or 0))
     return "\n".join(lines)
+
+
+def report_from_last_check(store: Any) -> str:
+    """Replay the last write-turn snapshot. Empty snap is not a pass."""
+    data = None
+    if store is not None and hasattr(store, "load_last_check"):
+        try:
+            data = store.load_last_check()
+        except Exception:
+            data = None
+    if not isinstance(data, dict) or not data.get("card"):
+        return "没有上一张作业卡可验收"
+    card = data.get("card")
+    snap = data.get("snap") if isinstance(data.get("snap"), dict) else {}
+    return format_report(evaluate(card, snap))
 
 
 def evaluate(card: JobCard, snap: LayoutSnapshot) -> CheckReport:

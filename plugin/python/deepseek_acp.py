@@ -1906,22 +1906,22 @@ class DeepSeekAgent(StubAgent):
         if card is None:
             self._stage = "done"
             return ""
-        report = evaluate(
-            card,
-            LayoutSnapshot.from_dict(
-                {
-                    "this_turn_writes": writes,
-                    "n_cells": n_cells,
-                    "n_cells_before": getattr(self, "_n_cells_before", None),
-                    "layers": layers,
-                    "layers_before": getattr(self, "_layers_before", None),
-                    "saved": bool(getattr(self, "_saved_this_turn", False)),
-                    "undo_txn_count": int(getattr(self, "_write_txn_count", 0) or 0),
-                    "existing_bbox_um": getattr(self, "_existing_bbox_um", None),
-                    "dut_bbox_um": dut,
-                }
-            ),
-        )
+        snap_dict = {
+            "this_turn_writes": writes,
+            "n_cells": n_cells,
+            "n_cells_before": getattr(self, "_n_cells_before", None),
+            "layers": layers,
+            "layers_before": getattr(self, "_layers_before", None),
+            "saved": bool(getattr(self, "_saved_this_turn", False)),
+            "undo_txn_count": int(getattr(self, "_write_txn_count", 0) or 0),
+            "existing_bbox_um": getattr(self, "_existing_bbox_um", None),
+            "dut_bbox_um": dut,
+        }
+        report = evaluate(card, LayoutSnapshot.from_dict(snap_dict))
+        try:
+            self._store.save_last_check(card.to_dict(), snap_dict)
+        except Exception:
+            pass
         spoken = format_report(report)
         if report.ok:
             self._stage = "done"

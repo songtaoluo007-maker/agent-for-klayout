@@ -324,6 +324,7 @@ class MemoryStore:
         self.memory_path = self.project_dir / "memory.json"
         self.digest_path = self.project_dir / "layout_digest.json"
         self.cards_path = self.project_dir / "layout_cards.json"
+        self.last_check_path = self.project_dir / "last_check.json"
         self.playbook_path = self.project_dir / "playbook.json"
         self.meta_path = self.project_dir / "meta.json"
         self.project_dir.mkdir(parents=True, exist_ok=True)
@@ -613,6 +614,28 @@ class MemoryStore:
                 return payload
         cards.append(payload)
         self.save_cards(cards)
+        return payload
+
+    def load_last_check(self) -> Optional[dict]:
+        data = self._read_json(self.last_check_path)
+        if not isinstance(data, dict) or not data.get("card"):
+            return None
+        return data
+
+    def save_last_check(self, card: dict, snap: Optional[dict] = None) -> Optional[dict]:
+        if not isinstance(card, dict):
+            return None
+        payload = {
+            "schema": SCHEMA,
+            "project_id": self.project_id,
+            "card": dict(card),
+            "snap": dict(snap or {}),
+            "updated": _now(),
+        }
+        try:
+            _atomic_write(self.last_check_path, json.dumps(payload, ensure_ascii=False, indent=2))
+        except OSError:
+            return None
         return payload
 
     def load_playbook(self) -> list[dict]:

@@ -1322,32 +1322,17 @@ class AgentChannelWidget(pya.QWidget):
                 return
         self._send()
 
-    def _last_job_card(self):
-        try:
-            from job_card import JobCard
-            from memory_store import MemoryStore
-
-            path = _pya_layout_path() or getattr(self.client, "layout_path", "") or ""
-            cards = MemoryStore(path).load_cards()
-            if not cards:
-                return None
-            return JobCard.from_dict(cards[-1])
-        except Exception:
-            return None
-
     def _run_accept_last(self):
         self._hide_pickers()
         self._bubble(ACCEPT_LAST_CHIP, "user")
-        card = self._last_job_card()
-        if card is None:
-            spoken = "没有上一张作业卡可验收"
-        else:
-            try:
-                from layout_check import LayoutSnapshot, evaluate, format_report
+        try:
+            from layout_check import report_from_last_check
+            from memory_store import MemoryStore
 
-                spoken = format_report(evaluate(card, LayoutSnapshot()))
-            except Exception as exc:
-                spoken = "验收失败：%s" % exc
+            path = _pya_layout_path() or getattr(self.client, "layout_path", "") or ""
+            spoken = report_from_last_check(MemoryStore(path))
+        except Exception as exc:
+            spoken = "验收失败：%s" % exc
         self._bubble(spoken, "agent")
         if self._blocks and self._blocks[-1].get("kind") == "agent":
             self._blocks[-1]["streaming"] = False
