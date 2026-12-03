@@ -160,10 +160,17 @@ def test_v2_hotpath_place_aux_rounds_screenshot_undo(monkeypatch, tmp_path):
 
     drawing = [names for names, stage in zip(completes, complete_stages) if stage not in ("done", "aborted")]
     assert agent._tool_rounds == len(drawing)
-    assert agent._tool_rounds <= 8
+    assert agent._tool_rounds == 1
     assert completes[0] == ["submit_job_card"]
+    assert complete_stages[0] == "card"
+    assert "inspect" not in complete_stages
+    assert "place" not in complete_stages
+    assert "draw" not in complete_stages
     assert "check" not in complete_stages
     for names in completes:
+        assert "insert_instance" not in names
+        assert "insert_boxes" not in names
+        assert "insert_box" not in names
         assert "check" not in names
     assert agent._screenshots <= 1
 

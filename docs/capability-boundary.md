@@ -1,6 +1,6 @@
 # Agent Channel 能力边界（grain 0.2.1）
 
-这是画图 / 放置 / 复刻的边界，不是全芯片设计师，也不是 PDK 编译器。grain 0.2.1 不改 `SYSTEM`。回退：`loop_mode=v1` 或关配方模式。展开后的 coupon 框走一批 `insert_boxes`，不开放 `insert_many`。
+这是画图 / 放置 / 复刻的边界，不是全芯片设计师，也不是 PDK 编译器。grain 0.2.1 不改 `SYSTEM`。回退：`loop_mode=v1` 或关配方模式。热路径由控制环 `insert_instance` + 一批 `insert_boxes`，不开放 `insert_many`。
 
 ## 做得到
 

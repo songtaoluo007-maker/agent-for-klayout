@@ -736,8 +736,12 @@ def test_v2_prefetch_not_counted_injects_origin_keeps_write_ok(monkeypatch, tmp_
 
     drawing = [s for s in complete_stages if s in ("card", "inspect", "place", "draw")]
     assert agent._tool_rounds == len(drawing)
-    assert agent._tool_rounds <= 8
+    assert agent._tool_rounds == 1
     assert completes[0] == ["submit_job_card"]
+    assert complete_stages[0] == "card"
+    assert "inspect" not in complete_stages
+    assert "place" not in complete_stages
+    assert "draw" not in complete_stages
     assert "check" not in complete_stages
     methods = [m for m, _p in klink_calls]
     assert "instance.query" in methods and "cell.list" in methods

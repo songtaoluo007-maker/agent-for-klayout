@@ -1077,6 +1077,13 @@ class DeepSeekAgent(StubAgent):
         self._turn_usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
         self._reflect_tokens = 0
         self._turn_tool_names = []
+        self._stage = ""
+        self._job_card = None
+        self._card_ready = False
+        self._placed = False
+        self._ask_rejected = False
+        self._aux_box_index = 0
+        self._child_local_bbox = None
 
     def _bind_layout(self, params: dict) -> None:
         path = layout_from_params(params)
@@ -1467,7 +1474,10 @@ class DeepSeekAgent(StubAgent):
                     if spoken_bits:
                         self._say(spoken_bits[-1])
                     return finish()
-                self._stage = "inspect"
+                if getattr(self, "_card_ready", False) and intent_of() in HOT_INTENTS:
+                    self._advance_after_inspect()
+                else:
+                    self._stage = "inspect"
                 continue
 
             if self._stage == "inspect":
@@ -1502,6 +1512,20 @@ class DeepSeekAgent(StubAgent):
                 continue
 
             if self._stage == "place":
+                if getattr(self, "_card_ready", False) and not getattr(self, "_placed", False):
+                    spoken = self._flush_place()
+                    if spoken:
+                        self._say(spoken)
+                        spoken_bits.append(spoken)
+                    if getattr(self, "_ask_rejected", False) and not self._placed:
+                        self._stage = "aborted"
+                        return finish("已取消，版图未改。")
+                    card = self._job_card
+                    if self._placed:
+                        self._stage = "draw" if (card is not None and card.aux_geom) else "check"
+                        continue
+                    self._stage = "aborted"
+                    return finish("放置未完成。已做：" + ("；".join(spoken_bits) or "尚无步骤"))
                 if stage_used["place"] >= V2_STAGE_CAPS["place"]:
                     if self._placed:
                         card = self._job_card
@@ -1858,6 +1882,17 @@ class DeepSeekAgent(StubAgent):
         box = _as_box4(boxes[idx])
         self._aux_box_index = idx + 1
         return box
+
+    def _flush_place(self) -> str:
+        """Place from the JobCard. Model coordinates are not used."""
+        spoken, _shot = self._run_model_tool(
+            {
+                "id": "place_card",
+                "type": "function",
+                "function": {"name": "insert_instance", "arguments": "{}"},
+            }
+        )
+        return spoken or ""
 
     def _flush_expanded_boxes(self) -> str:
         """Write expanded JobCard boxes in one insert_boxes txn. Coordinates stay on the card."""
