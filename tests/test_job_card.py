@@ -6,6 +6,8 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "plugin" / "python"))
 
@@ -208,3 +210,20 @@ def test_expand_aux_geom_known_local_bbox_eight_boxes():
 
     ruler = boxes[7]
     assert ruler == [0.0, ob - 10.0 - 8.0, 3 * PITCH_X, ob - 10.0]
+
+
+def test_west_gap_raises_without_existing_left_um():
+    snap = {"dbu": 0.001, "instances": [_pitch_instance(na=1, nb=LIVE_NB)]}
+    with pytest.raises(ValueError, match="existing_left_um"):
+        resolve_origin_west_gap(snap, _west_card())
+
+
+def test_fill_skips_aux_when_local_bbox_cannot_be_reversed():
+    card = _west_card(origin_policy="user_given", origin_um=[0.0, 0.0])
+    inst = {
+        "child": CHILD,
+        "bbox_um": [0.0, 0.0, 100.0, 100.0],
+        "array": {"na": 1, "nb": LIVE_NB, "b_um": [PITCH_X, 0.0]},
+    }
+    fill_from_klink_raw(card, {"cell": "00_new", "dbu": 0.001}, [inst], None)
+    assert card.aux_geom.boxes_um is None

@@ -1,7 +1,6 @@
 """JobCard schema, validation, capsule map, and geometry fill.
 
-No ACP, no model, no klink I/O. Coupon aux is a plugin drawing
-convention, not a foundry PDK.
+Coupon aux is a plugin drawing convention, not a foundry PDK.
 """
 
 from __future__ import annotations
@@ -15,7 +14,6 @@ from typing import Any, Optional
 INTENTS = ("inspect", "place", "draw", "replicate", "undo", "chat")
 ORIGIN_POLICIES = ("query_live", "user_given", "west_gap")
 PITCH_SOURCES = ("instance_query", "user_spec", "unknown")
-CORNER_NAMES = ("NE", "NW", "SE", "SW")
 LAYER_RE = re.compile(r"^[0-9]+/[0-9]+$")
 
 DEFAULT_CHECKS = [
@@ -58,14 +56,6 @@ def _new_id() -> str:
     return uuid.uuid4().hex[:12]
 
 
-def _get(obj: Any, key: str, default: Any = None) -> Any:
-    if obj is None:
-        return default
-    if isinstance(obj, dict):
-        return obj.get(key, default)
-    return getattr(obj, key, default)
-
-
 def _as_float_pair(value: Any) -> Optional[list]:
     if not isinstance(value, (list, tuple)) or len(value) < 2:
         return None
@@ -93,23 +83,16 @@ def dbu_to_um(vals: Any, dbu: float = 0.001) -> Optional[list]:
 
 
 def _vec_um(obj: Any, um_key: str, dbu_key: str, dbu: float) -> Optional[list]:
-    um = _as_float_pair(_get(obj, um_key))
+    if not isinstance(obj, dict):
+        return None
+    um = _as_float_pair(obj.get(um_key))
     if um is not None:
         return um
-    return dbu_to_um(_get(obj, dbu_key), dbu)
+    return dbu_to_um(obj.get(dbu_key), dbu)
 
 
 def _union_defaults(provided: Optional[list], defaults: list) -> list:
-    if not provided:
-        return list(defaults)
-    out = []
-    seen = set()
-    for item in list(provided) + list(defaults):
-        if item in seen:
-            continue
-        seen.add(item)
-        out.append(item)
-    return out
+    return list(dict.fromkeys(list(provided or []) + list(defaults)))
 
 
 @dataclass
@@ -119,9 +102,6 @@ class ArraySpec:
     a_um: Optional[list] = None
     b_um: Optional[list] = None
 
-    def to_dict(self) -> dict:
-        return asdict(self)
-
 
 @dataclass
 class FidsSpec:
@@ -129,18 +109,12 @@ class FidsSpec:
     gap_um: float = 8.0
     omit: list = field(default_factory=list)
 
-    def to_dict(self) -> dict:
-        return asdict(self)
-
 
 @dataclass
 class RulerSpec:
     height_um: float = 8.0
     pitches: int = 3
     side: str = "south"
-
-    def to_dict(self) -> dict:
-        return asdict(self)
 
 
 @dataclass
@@ -152,9 +126,6 @@ class AuxGeom:
     fids: Optional[FidsSpec] = None
     ruler: Optional[RulerSpec] = None
     boxes_um: Optional[list] = None
-
-    def to_dict(self) -> dict:
-        return asdict(self)
 
 
 # Plugin coupon drawing convention — not a customer PDK.
@@ -195,13 +166,7 @@ class JobCard:
     @classmethod
     def from_dict(cls, data: Optional[dict]) -> "JobCard":
         raw = dict(data or {})
-        array = _parse_array(raw.get("array"))
-        aux = _parse_aux(raw.get("aux_geom"))
-        origin = _as_float_pair(raw.get("origin_um"))
-        pitch = _as_float_pair(raw.get("pitch_um"))
-        layers = raw.get("layers")
-        if not layers:
-            layers = list(DEFAULT_LAYERS)
+        layers = raw.get("layers") or list(DEFAULT_LAYERS)
         min_gap = raw.get("min_gap_um")
         card = cls(
             id=str(raw.get("id") or _new_id()),
@@ -209,15 +174,15 @@ class JobCard:
             purpose=str(raw.get("purpose") or ""),
             parent=str(raw.get("parent") or ""),
             child=raw.get("child"),
-            origin_um=origin,
+            origin_um=_as_float_pair(raw.get("origin_um")),
             origin_policy=str(raw.get("origin_policy") or "query_live"),
-            pitch_um=pitch,
+            pitch_um=_as_float_pair(raw.get("pitch_um")),
             pitch_source=str(raw.get("pitch_source") or "unknown"),
-            array=array,
+            array=_parse_array(raw.get("array")),
             layers=[str(x) for x in layers],
             need_vision=bool(raw.get("need_vision") or False),
             min_gap_um=None if min_gap is None else float(min_gap),
-            aux_geom=aux,
+            aux_geom=_parse_aux(raw.get("aux_geom")),
             checks=_union_defaults(raw.get("checks"), DEFAULT_CHECKS),
             forbidden=_union_defaults(raw.get("forbidden"), DEFAULT_FORBIDDEN),
             notes=str(raw.get("notes") or ""),
@@ -285,8 +250,7 @@ def _parse_aux(raw: Any) -> Optional[AuxGeom]:
     boxes = raw.get("boxes_um")
     parsed_boxes = None
     if isinstance(boxes, list):
-        parsed_boxes = [_as_bbox(b) for b in boxes]
-        parsed_boxes = [b for b in parsed_boxes if b is not None]
+        parsed_boxes = [b for b in (_as_bbox(item) for item in boxes) if b is not None]
     return AuxGeom(
         layer=[int(layer[0]), int(layer[1])] if len(layer) >= 2 else [2, 0],
         margin_um=float(raw["margin_um"]) if raw.get("margin_um") is not None else 30.0,
@@ -298,11 +262,7 @@ def _parse_aux(raw: Any) -> Optional[AuxGeom]:
     )
 
 
-def coupon_aux() -> AuxGeom:
-    return copy.deepcopy(COUPON_AUX_DEFAULT)
-
-
-# Capsule → partial card. UI wiring is a later PR; this table is the contract.
+# Capsule name → partial JobCard; extra keys are ignored.
 CAPSULE_MAP: dict = {
     "查询版图": {
         "intent": "inspect",
@@ -311,7 +271,6 @@ CAPSULE_MAP: dict = {
     "看全图": {
         "intent": "inspect",
         "purpose": "看全图",
-        "allow_zoom_fit": True,
     },
     "画个方块": {
         "intent": "draw",
@@ -321,8 +280,6 @@ CAPSULE_MAP: dict = {
     "读工程": {
         "intent": "inspect",
         "purpose": "读一下当前工程源码",
-        "allow_read_project": True,
-        "skip_v2_draw": True,
     },
     "按已有单元放置": {
         "intent": "place",
@@ -343,33 +300,7 @@ CAPSULE_MAP: dict = {
     "复刻选中": {
         "intent": "replicate",
         "purpose": "复刻选中",
-        "inspect_selection": True,
     },
-    "验收刚才": {
-        "intent": None,
-        "purpose": "验收刚才",
-        "direct_layout_check": True,
-    },
-}
-
-_CARD_KEYS = {
-    "id",
-    "intent",
-    "purpose",
-    "parent",
-    "child",
-    "origin_um",
-    "origin_policy",
-    "pitch_um",
-    "pitch_source",
-    "array",
-    "layers",
-    "need_vision",
-    "min_gap_um",
-    "aux_geom",
-    "checks",
-    "forbidden",
-    "notes",
 }
 
 
@@ -377,14 +308,7 @@ def card_from_capsule(name: str) -> JobCard:
     spec = CAPSULE_MAP.get(name)
     if spec is None:
         raise KeyError("unknown capsule: %s" % name)
-    payload = {k: v for k, v in spec.items() if k in _CARD_KEYS}
-    if payload.get("aux_geom") is COUPON_AUX_DEFAULT:
-        payload = dict(payload)
-        payload["aux_geom"] = coupon_aux()
-    card = JobCard.from_dict(payload)
-    if not card.checks:
-        card.checks = list(DEFAULT_CHECKS)
-    return card
+    return JobCard.from_dict(spec)
 
 
 def validate_submit(payload: Any) -> list:
@@ -454,57 +378,37 @@ def validate_ready(card: Any) -> list:
 
 
 def _instance_list(instances: Any) -> list:
-    if instances is None:
-        return []
-    if isinstance(instances, dict):
-        items = instances.get("instances")
-        if isinstance(items, list):
-            return items
-        return []
     if isinstance(instances, list):
         return instances
+    if isinstance(instances, dict):
+        items = instances.get("instances")
+        return items if isinstance(items, list) else []
     return []
 
 
 def _inst_child(inst: Any) -> str:
-    return str(_get(inst, "child") or _get(inst, "cell") or _get(inst, "name") or "")
+    if not isinstance(inst, dict):
+        return ""
+    return str(inst.get("child") or inst.get("cell") or inst.get("name") or "")
 
 
-def _inst_array(inst: Any) -> Any:
-    return _get(inst, "array")
-
-
-def _inst_origin_um(inst: Any, dbu: float) -> Optional[list]:
-    origin = _as_float_pair(_get(inst, "origin_um"))
+def _inst_origin_um(inst: Any) -> Optional[list]:
+    if not isinstance(inst, dict):
+        return None
+    origin = _as_float_pair(inst.get("origin_um"))
     if origin is not None:
         return origin
-    pos = _as_float_pair(_get(inst, "position_um"))
+    pos = _as_float_pair(inst.get("position_um"))
     if pos is not None:
         return pos
-    trans = _get(inst, "trans") or {}
-    disp = _as_float_pair(_get(trans, "disp_um"))
-    if disp is not None:
-        return disp
-    dx = _get(trans, "dx_dbu")
-    dy = _get(trans, "dy_dbu")
-    if dx is not None and dy is not None:
-        scale = float(dbu or 0.001)
-        return [float(dx) * scale, float(dy) * scale]
-    return None
+    trans = inst.get("trans") if isinstance(inst.get("trans"), dict) else {}
+    return _as_float_pair(trans.get("disp_um"))
 
 
-def _inst_bbox_um(inst: Any, dbu: float) -> Optional[list]:
-    box = _as_bbox(_get(inst, "bbox_um"))
-    if box is not None:
-        return box
-    box_dbu = _get(inst, "bbox_dbu")
-    if isinstance(box_dbu, (list, tuple)) and len(box_dbu) >= 4:
-        scale = float(dbu or 0.001)
-        try:
-            return [float(v) * scale for v in box_dbu[:4]]
-        except (TypeError, ValueError):
-            return None
-    return None
+def _inst_bbox_um(inst: Any) -> Optional[list]:
+    if not isinstance(inst, dict):
+        return None
+    return _as_bbox(inst.get("bbox_um"))
 
 
 def pick_pitch_instance(instances: Any, child: Optional[str]) -> Any:
@@ -512,12 +416,12 @@ def pick_pitch_instance(instances: Any, child: Optional[str]) -> Any:
     if not child:
         return None
     for inst in _instance_list(instances):
-        if _inst_child(inst) != child:
+        if _inst_child(inst) != child or not isinstance(inst, dict):
             continue
-        arr = _inst_array(inst)
-        if not arr:
+        arr = inst.get("array")
+        if not isinstance(arr, dict):
             continue
-        nb = _get(arr, "nb")
+        nb = arr.get("nb")
         try:
             if nb is not None and int(nb) > 1:
                 return inst
@@ -528,14 +432,14 @@ def pick_pitch_instance(instances: Any, child: Optional[str]) -> Any:
 
 def child_local_bbox_um(inst: Any, dbu: float = 0.001) -> Optional[list]:
     """Child cell bbox in the instance's local frame, not the live array union."""
-    origin = _inst_origin_um(inst, dbu)
-    bbox = _inst_bbox_um(inst, dbu)
-    if origin is None or bbox is None:
+    origin = _inst_origin_um(inst)
+    bbox = _inst_bbox_um(inst)
+    if origin is None or bbox is None or not isinstance(inst, dict):
         return None
-    arr = _inst_array(inst) or {}
+    arr = inst.get("array") if isinstance(inst.get("array"), dict) else {}
     try:
-        live_na = int(_get(arr, "na") or 1)
-        live_nb = int(_get(arr, "nb") or 1)
+        live_na = int(arr.get("na") or 1)
+        live_nb = int(arr.get("nb") or 1)
     except (TypeError, ValueError):
         live_na, live_nb = 1, 1
     b_um = _vec_um(arr, "b_um", "b_dbu", dbu) or [0.0, 0.0]
@@ -543,91 +447,65 @@ def child_local_bbox_um(inst: Any, dbu: float = 0.001) -> Optional[list]:
     pitch_x = float(b_um[0])
     pitch_y = float(a_um[1]) if live_na > 1 else 0.0
     ox, oy = origin
-    left = bbox[0] - ox
-    bottom = bbox[1] - oy
-    right = bbox[2] - ox - (live_nb - 1) * pitch_x
-    top = bbox[3] - oy - (live_na - 1) * pitch_y
-    return [left, bottom, right, top]
-
-
-def _existing_left_um(snap: Any, instances: list, dbu: float) -> Optional[float]:
-    left = _get(snap, "existing_left_um")
-    if left is not None:
-        return float(left)
-    info_box = _as_bbox(_get(snap, "bbox_um"))
-    if info_box is not None:
-        return float(info_box[0])
-    boxes = [_inst_bbox_um(inst, dbu) for inst in instances]
-    boxes = [b for b in boxes if b is not None]
-    if not boxes:
-        return None
-    return min(b[0] for b in boxes)
-
-
-def _array_nb(card: JobCard) -> int:
-    arr = card.array
-    if arr is None:
-        return DEFAULT_NB
-    try:
-        nb = int(_get(arr, "nb"))
-    except (TypeError, ValueError):
-        return DEFAULT_NB
-    return nb if nb >= 1 else DEFAULT_NB
-
-
-def _array_na(card: JobCard) -> int:
-    arr = card.array
-    if arr is None:
-        return DEFAULT_NA
-    try:
-        na = int(_get(arr, "na"))
-    except (TypeError, ValueError):
-        return DEFAULT_NA
-    return na if na >= 1 else DEFAULT_NA
+    return [
+        bbox[0] - ox,
+        bbox[1] - oy,
+        bbox[2] - ox - (live_nb - 1) * pitch_x,
+        bbox[3] - oy - (live_na - 1) * pitch_y,
+    ]
 
 
 def resolve_origin_west_gap(snap: Any, card: JobCard) -> list:
     """Place a new array west of existing geometry. Fiducial overhang is not slot width."""
-    dbu = float(_get(snap, "dbu") or 0.001)
-    instances = _instance_list(_get(snap, "instances") if not isinstance(snap, list) else snap)
-    if not instances and isinstance(snap, dict):
-        instances = _instance_list(snap)
+    if not isinstance(snap, dict):
+        raise ValueError("west_gap snap must be a dict")
+    dbu = float(snap.get("dbu") or 0.001)
+    instances = snap.get("instances") if isinstance(snap.get("instances"), list) else []
     inst = pick_pitch_instance(instances, card.child)
     if inst is None:
         raise ValueError("west_gap needs a live same-child array with nb>1")
-    origin = _inst_origin_um(inst, dbu)
+    origin = _inst_origin_um(inst)
     if origin is None:
         raise ValueError("pitch instance is missing origin_um")
     local = child_local_bbox_um(inst, dbu)
     if local is None:
         raise ValueError("pitch instance is missing bbox_um")
-    local_right = local[2]
-    nb = _array_nb(card)
+    nb = card.array.nb if card.array is not None else DEFAULT_NB
+    if nb < 1:
+        nb = DEFAULT_NB
     pitch = _as_float_pair(card.pitch_um)
     if pitch is None:
-        arr = _inst_array(inst)
+        arr = inst.get("array") if isinstance(inst, dict) else None
         pitch = _vec_um(arr, "b_um", "b_dbu", dbu)
     if pitch is None:
         raise ValueError("west_gap needs pitch_um")
-    pitch_x = float(pitch[0])
-    aux = card.aux_geom
-    margin = float(_get(aux, "margin_um") or 0) if aux is not None else 0.0
+    margin = float(card.aux_geom.margin_um) if card.aux_geom is not None else 0.0
     min_gap = 0.0 if card.min_gap_um is None else float(card.min_gap_um)
-    existing_left = _existing_left_um(snap, instances, dbu)
+    existing_left = snap.get("existing_left_um")
+    if existing_left is None:
+        box = _as_bbox(snap.get("bbox_um"))
+        existing_left = box[0] if box is not None else None
     if existing_left is None:
         raise ValueError("west_gap needs existing_left_um")
     # Slot width is DUT + margin + min_gap; fiducials sit outside and do not count.
-    x = existing_left - min_gap - margin - local_right - (nb - 1) * pitch_x
-    y = float(origin[1])
-    return [x, y]
+    x = float(existing_left) - min_gap - margin - local[2] - (nb - 1) * float(pitch[0])
+    return [x, float(origin[1])]
 
 
 def _array_vectors(array: Any) -> tuple:
-    na = int(_get(array, "na") or DEFAULT_NA)
-    nb = int(_get(array, "nb") or DEFAULT_NB)
-    a_um = _as_float_pair(_get(array, "a_um")) or [0.0, 0.0]
-    b_um = _as_float_pair(_get(array, "b_um")) or [0.0, 0.0]
-    return na, nb, a_um, b_um
+    if isinstance(array, ArraySpec):
+        na = int(array.na or DEFAULT_NA)
+        nb = int(array.nb or DEFAULT_NB)
+        a_um = _as_float_pair(array.a_um) or [0.0, 0.0]
+        b_um = _as_float_pair(array.b_um) or [0.0, 0.0]
+        return na, nb, a_um, b_um
+    if isinstance(array, dict):
+        na = int(array.get("na") or DEFAULT_NA)
+        nb = int(array.get("nb") or DEFAULT_NB)
+        a_um = _as_float_pair(array.get("a_um")) or [0.0, 0.0]
+        b_um = _as_float_pair(array.get("b_um")) or [0.0, 0.0]
+        return na, nb, a_um, b_um
+    return DEFAULT_NA, DEFAULT_NB, [0.0, 0.0], [0.0, 0.0]
 
 
 def _dut_bbox(local_bbox_um: list, origin_um: list, array: Any) -> list:
@@ -656,35 +534,37 @@ def expand_aux_geom(
     array: Any,
 ) -> list:
     """Return boxes_um: 4 frame + fids (omit listed corners) + south ruler."""
-    aux = _parse_aux(aux_geom) if not isinstance(aux_geom, AuxGeom) else aux_geom
+    aux = aux_geom if isinstance(aux_geom, AuxGeom) else _parse_aux(aux_geom)
     if aux is None:
         return []
-    dut = _dut_bbox(local_bbox_um, origin_um, array)
-    L, B, R, T = dut
+    L, B, R, T = _dut_bbox(local_bbox_um, origin_um, array)
     m = float(aux.margin_um)
     s = float(aux.stroke_um)
     ol, ob, oright, ot = L - m, B - m, R + m, T + m
     # Verticals stop at the inner edge of the horizontals so corners do not overlap.
-    frame_bottom = [ol, ob, oright, ob + s]
-    frame_top = [ol, ot - s, oright, ot]
-    frame_left = [ol, ob + s, ol + s, ot - s]
-    frame_right = [oright - s, ob + s, oright, ot - s]
-    boxes = [frame_bottom, frame_top, frame_left, frame_right]
+    boxes = [
+        [ol, ob, oright, ob + s],
+        [ol, ot - s, oright, ot],
+        [ol, ob + s, ol + s, ot - s],
+        [oright - s, ob + s, oright, ot - s],
+    ]
     fids = aux.fids
     if fids is not None:
         g = float(fids.gap_um)
         z = float(fids.size_um)
         omit = set(str(x) for x in (fids.omit or []))
-        fid_sw = [ol - g - z, ob - g - z, ol - g, ob - g]
-        fid_se = [oright + g, ob - g - z, oright + g + z, ob - g]
-        fid_nw = [ol - g - z, ot + g, ol - g, ot + g + z]
-        fid_ne = [oright + g, ot + g, oright + g + z, ot + g + z]
-        for name, box in (("SW", fid_sw), ("SE", fid_se), ("NW", fid_nw), ("NE", fid_ne)):
+        corners = {
+            "SW": [ol - g - z, ob - g - z, ol - g, ob - g],
+            "SE": [oright + g, ob - g - z, oright + g + z, ob - g],
+            "NW": [ol - g - z, ot + g, ol - g, ot + g + z],
+            "NE": [oright + g, ot + g, oright + g + z, ot + g + z],
+        }
+        for name in ("SW", "SE", "NW", "NE"):
             if name not in omit:
-                boxes.append(box)
+                boxes.append(corners[name])
     ruler = aux.ruler
     if ruler is not None:
-        na, nb, a_um, b_um = _array_vectors(array)
+        _na, nb, _a_um, b_um = _array_vectors(array)
         pitches = int(ruler.pitches) if ruler.pitches else max(nb - 1, 0)
         ruler_len = pitches * float(b_um[0])
         height = float(ruler.height_um)
@@ -698,24 +578,24 @@ def _ensure_array_for_fill(card: JobCard) -> ArraySpec:
     if card.array is None:
         card.array = ArraySpec(na=DEFAULT_NA, nb=DEFAULT_NB)
         return card.array
-    if card.array.na is None or int(card.array.na) < 1:
+    if int(card.array.na) < 1:
         card.array.na = DEFAULT_NA
-    if card.array.nb is None or int(card.array.nb) < 1:
+    if int(card.array.nb) < 1:
         card.array.nb = DEFAULT_NB
     return card.array
 
 
 def fill_from_klink_raw(card: JobCard, info: Any, instances: Any, cells: Any = None) -> JobCard:
     """Fill parent/pitch/vectors from live klink raw. Never overwrite card na/nb."""
-    info = info or {}
-    dbu = float(_get(info, "dbu") or 0.001)
-    parent = _get(info, "cell")
+    info = info if isinstance(info, dict) else {}
+    dbu = float(info.get("dbu") or 0.001)
+    parent = info.get("cell")
     if parent:
         card.parent = str(parent)
     inst_list = _instance_list(instances)
     inst = pick_pitch_instance(inst_list, card.child)
     if inst is not None:
-        arr = _inst_array(inst)
+        arr = inst.get("array") if isinstance(inst, dict) else None
         b_um = _vec_um(arr, "b_um", "b_dbu", dbu)
         a_um = _vec_um(arr, "a_um", "a_dbu", dbu)
         if b_um is not None:
@@ -729,24 +609,19 @@ def fill_from_klink_raw(card: JobCard, info: Any, instances: Any, cells: Any = N
         if b_um is not None:
             spec.b_um = [float(b_um[0]), float(b_um[1])]
     if card.origin_policy == "west_gap":
-        snap = {
-            "dbu": dbu,
-            "instances": inst_list,
-            "existing_left_um": _get(info, "existing_left_um"),
-            "bbox_um": _get(info, "bbox_um"),
-        }
-        if snap["existing_left_um"] is None:
-            snap["existing_left_um"] = _existing_left_um(info, inst_list, dbu)
-        card.origin_um = resolve_origin_west_gap(snap, card)
-    if card.aux_geom is not None and card.origin_um is not None:
-        local = None
-        if inst is not None:
-            local = child_local_bbox_um(inst, dbu)
-        if local is None and inst is not None:
-            local = _inst_bbox_um(inst, dbu)
+        card.origin_um = resolve_origin_west_gap(
+            {
+                "dbu": dbu,
+                "instances": inst_list,
+                "existing_left_um": info.get("existing_left_um"),
+                "bbox_um": info.get("bbox_um"),
+            },
+            card,
+        )
+    if card.aux_geom is not None and card.origin_um is not None and inst is not None:
+        local = child_local_bbox_um(inst, dbu)
         if local is not None:
-            array = card.array or ArraySpec()
             card.aux_geom.boxes_um = expand_aux_geom(
-                card.aux_geom, local, card.origin_um, array
+                card.aux_geom, local, card.origin_um, card.array or ArraySpec()
             )
     return card
