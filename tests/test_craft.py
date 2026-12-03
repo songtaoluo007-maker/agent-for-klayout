@@ -55,6 +55,8 @@ def test_dispatch_skips_exact_capsules():
     assert dispatch("画多边形 0,0 30,0 15,25 到 2/0") is None
     assert dispatch("把 ESD_CT_Pad_33 按现有 190 µm 列距放到左侧空地") is None
     assert dispatch("把 ESD_CT_Pad_33 按现有 190 µm 列距放到北侧空地") is None
+    assert dispatch("按现有阵列再往西放一排") is None
+    assert dispatch("查询一下当前版图") is None
 
 
 def test_dispatch_howto_typed_polygon_without_points():
@@ -114,6 +116,20 @@ def test_dispatch_howto_oasis_and_levels():
     assert edit is not None
     assert "Select top level objects" in edit.spoken
     assert dispatch("你能告诉我当前画布里的是什么东西吗") is None
+
+
+def test_dispatch_howto_toolbar_and_overlap():
+    bar = dispatch("能点工具栏吗")
+    assert isinstance(bar, CraftHit)
+    assert "鼠标模式" in bar.spoken
+    refuse = dispatch("帮我点工具栏")
+    assert refuse is not None
+    assert refuse.kind == "refuse"
+    assert "鼠标模式" in refuse.spoken
+    overlap = dispatch("阵列重叠了怎么办")
+    assert overlap is not None
+    assert "周期必须大于" in overlap.spoken
+    assert dispatch("画个方块") is None
 
 
 def test_dispatch_aref_and_text():

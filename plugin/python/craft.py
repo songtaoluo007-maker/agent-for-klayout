@@ -115,9 +115,16 @@ _ANSWER_LEVELS = (
     "把 Hierarchy Levels 往深处拉，或 Display → Hierarchy。"
     "这和 Edit in place 不是一回事。本助手不能替你点这个菜单。"
 )
+_ANSWER_TOOLBAR = (
+    "Select / Move / Box 是鼠标模式，不是一句命令。"
+    "本助手不能替你点工具栏或画布。"
+    "画方块请打「画个方块」，放置请打完整胶囊名。"
+)
 
 _HOWTO = (
     (re.compile(r"层次.{0,16}(没了|看不见|消失)|阵列.{0,8}(没了|看不见)|hierarchy\s*levels?", re.I), _ANSWER_LEVELS),
+    (re.compile(r"点工具栏|工具栏.{0,8}(画|点)|box\s*工具|鼠标模式|select\s*/\s*move", re.I), _ANSWER_TOOLBAR),
+    (re.compile(r"阵列.{0,10}重叠|重叠.{0,10}阵列|周期.{0,8}(太小|小于)", re.I), _ANSWER_ARRAY),
     (re.compile(r"oasis|\.oas\b|gds\s*(和|vs|还是)\s*oas|oas\s*(和|vs|还是)\s*gds", re.I), _ANSWER_OASIS),
     (re.compile(r"edit\s*in\s*place|就地编辑|改一个.{0,6}全变|点进去.{0,6}全变|所有实例一起", re.I), _ANSWER_EDIT),
     (re.compile(r"改实例|实例属性|select\s*top\s*level|层次.*(阵列|实例)", re.I), _ANSWER_EDIT),
@@ -146,6 +153,7 @@ _REFUSE = (
     (re.compile(r"改(数据库单位|dbu)|把 dbu", re.I), _ANSWER_DBU),
     (re.compile(r"flatten|打平层次|打平版图", re.I), "本助手不开放 flatten。层次要留着；重复结构用 instance，不要打平再复制多边形。"),
     (re.compile(r"(把|将)?.{0,8}(?:图层|[0-9]+/[0-9]+|层(?!次)).{0,8}(做)?阵列", re.I), _ANSWER_ARRAY),
+    (re.compile(r"帮我点(一下)?(工具栏|box)|点一下工具栏", re.I), _ANSWER_TOOLBAR),
 )
 
 _QUESTION = re.compile(r"怎么|如何|为什么|为何|什么意思|是不是|吗\b|？|\?")

@@ -424,6 +424,9 @@ def test_v2_capsule_south_and_east_row_zero_model_rounds(monkeypatch, tmp_path):
         ("南侧再放一排", "south_gap", "y-"),
         ("按现有阵列再往东放一排", "east_gap", "x+"),
         ("东侧再放一排", "east_gap", "x+"),
+        ("按现有阵列再往西放一排", "west_gap", "x-"),
+        ("按现有阵列再往左放一排", "west_gap", "x-"),
+        ("按现有阵列再往右放一排", "east_gap", "x+"),
     )
     for prompt, policy, axis in cases:
         klink_calls = []
@@ -459,6 +462,9 @@ def test_v2_capsule_south_and_east_row_zero_model_rounds(monkeypatch, tmp_path):
         if axis == "y-":
             assert abs(float(pos[0]) - float(live["origin_um"][0])) <= 0.02
             assert float(pos[1]) < float(live["origin_um"][1])
+        elif axis == "x-":
+            assert abs(float(pos[1]) - float(live["origin_um"][1])) <= 0.02
+            assert float(pos[0]) < float(live["origin_um"][0])
         else:
             assert abs(float(pos[1]) - float(live["origin_um"][1])) <= 0.02
             assert float(pos[0]) > float(live["origin_um"][0])
@@ -557,6 +563,7 @@ def test_v2_inspect_capsule_zero_model_rounds(monkeypatch, tmp_path):
         "选中了什么": "selection.get",
         "有没有选中": "selection.get",
         "看选中": "selection.get",
+        "查询一下当前版图": "layout.info",
         "高亮当前视口": "view.highlight",
         "标一下视口": "view.highlight",
         "缩放到选中": "selection.get",
