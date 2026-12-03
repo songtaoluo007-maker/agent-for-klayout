@@ -6,7 +6,7 @@
 
 本机需要：
 
-- KLayout 0.30.13（编辑模式 `klayout_app.exe -e`）
+- KLayout **0.28 及以上**，编辑模式（`-e`）。本机验证 0.30.13。Windows 一般是 `klayout_app.exe`，Linux/macOS 或旧安装可能是 `klayout`。低于 0.28 仍会开侧栏，只在控制台警告。
 - klink 0.7.0（TCP `127.0.0.1:8765`）
 - 系统 Python 3.12 + `klink` 客户端
 - 默认模型：DeepSeek 中国开放 API（`deepseek-flash`）。密钥只放本机 `%USERPROFILE%\KLayout\agent_channel\config.json` 或环境变量 `DEEPSEEK_API_KEY`，**不要写进仓库**
@@ -20,7 +20,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 
 `install.ps1` 把 `plugin\` 结到 `%USERPROFILE%\KLayout\salt\agent_for_klayout`。
 
-**可以独立安装。** 这是 salt 插件，不改 KLayout C++、不替换 `klayout_app.exe`。另一台机器：拷贝整个仓库（不要只拷 `plugin/`）→ 已装 KLayout 0.30.13、klink 0.7.0、Python 3.12 → 跑 `install.ps1` → `klayout_app.exe -e`。DeepSeek 密钥写到那台机器自己的 `%USERPROFILE%\KLayout\agent_channel\config.json`，不要用别人的密钥、不要写进仓库。GitLab 尚未推送前，安装源是整仓拷贝，不是 salt 商店。
+**可以独立安装。** 这是 salt 插件，不改 KLayout C++、不替换 `klayout_app.exe`。另一台机器：拷贝整个仓库（不要只拷 `plugin/`）→ 已装 KLayout 0.28+（编辑模式）、klink 0.7.0、Python 3.12 → 跑 `install.ps1` → `klayout_app.exe -e` 或 `klayout -e`。DeepSeek 密钥写到那台机器自己的 `%USERPROFILE%\KLayout\agent_channel\config.json`，不要用别人的密钥、不要写进仓库。GitLab 尚未推送前，安装源是整仓拷贝，不是 salt 商店。
 
 打开后：Cells / Layers / Layer Toolbox 在左；右侧整列是 **Agent**。工具栏有 Agent 按钮。面板可拖回。
 

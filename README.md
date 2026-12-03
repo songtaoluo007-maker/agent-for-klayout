@@ -6,7 +6,7 @@ KLayout 内置对话栏（ACP 客户端）。版图师留在画布上，用中�
 
 ## 本机要求
 
-- KLayout 0.30.13（`klayout_app.exe`）
+- KLayout **0.28 及以上**编辑模式（本机验证 0.30.13；Windows 一般是 `klayout_app.exe`，也认 PATH 上的 `klayout`）
 - klink 0.7.0 salt 插件（`127.0.0.1:8765`）
 - 系统 Python 3.12 + `klink` 客户端包（stub / MCP 子进程用）
 - 默认：DeepSeek 中国开放 API（`https://api.deepseek.com`，模型 `deepseek-flash`）。密钥只放用户环境 `DEEPSEEK_API_KEY`、`%USERPROFILE%\KLayout\agent_channel\config.json` 的 `api_key`，或 Windows 凭据「DeepSeek API Key」，不要写进仓库或 `grain.xml`

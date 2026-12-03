@@ -8,7 +8,7 @@
 |---|---|
 | salt 名 | `agent_for_klayout` |
 | grain | **0.2.1** |
-| 宿主 | KLayout 0.30.13，编辑模式 |
+| 宿主 | KLayout 0.28+ 编辑模式（本机验证 0.30.13；低于 0.28 只警告不拒绝） |
 | 侧栏 | `QDockWidget` ACP client |
 | 协议 | ACP v1：`initialize` → `session/new` → `session/prompt` |
 | 版图通道 | klink 0.7.0，`127.0.0.1:8765` |

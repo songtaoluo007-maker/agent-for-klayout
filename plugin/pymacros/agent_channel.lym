@@ -23,7 +23,7 @@ _here = Path(__file__).parent.parent / "python"
 if str(_here) not in sys.path:
     sys.path.insert(0, str(_here))
 
-for _mod_name in [m for m in list(sys.modules) if m == "agent_channel" or m.startswith("agent_channel.") or m in ("memory_store", "stub_acp", "qwen_acp", "deepseek_acp", "klink_bridge", "web_lookup", "project_files", "access_policy")]:
+for _mod_name in [m for m in list(sys.modules) if m == "agent_channel" or m.startswith("agent_channel.") or m in ("memory_store", "stub_acp", "qwen_acp", "deepseek_acp", "klink_bridge", "web_lookup", "project_files", "access_policy", "host_compat")]:
     try:
         del sys.modules[_mod_name]
     except KeyError:

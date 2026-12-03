@@ -5,7 +5,7 @@
 ## 做得到
 
 - 在 KLayout 窗口内中文对话（ACP 客户端侧栏）。
-- **独立安装**：salt 包 + `install.ps1`，不改 KLayout C++。另一台机器仍需 klink 0.7.0、Python 3.12，以及那台机器自己的模型密钥。步骤见 `docs/user-guide.md` §1。
+- **独立安装**：salt 包 + `install.ps1`，不改 KLayout C++。另一台机器仍需 KLayout 0.28+（编辑模式）、klink 0.7.0、Python 3.12，以及那台机器自己的模型密钥。步骤见 `docs/user-guide.md` §1。
 - 换 Agent 子进程：点侧栏模型药丸，左栏选 DeepSeek / 千问 / stub / agy / 自定义接口，右栏选思考强度。步骤见 `docs/user-guide.md` §6。配方模式只切换 v2/v1 循环，不是换 Agent。
 - 读当前版图摘要：单元名、图层号、文件名、dbu、视口 µm、实例查询、图形范围摘要。**不把多边形点列送进模型上下文。**
 - 视口截图作辅助视觉（需允许；安全访问拒绝）。

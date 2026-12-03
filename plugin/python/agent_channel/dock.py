@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pya
 
+from host_compat import log_host_version
 from job_card import ACCEPT_LAST_CHIP, SUGGESTIONS
 
 from .acp_client import AcpClient
@@ -3524,6 +3525,10 @@ def _find_named_docks(mw):
 
 
 def start():
+    try:
+        log_host_version()
+    except Exception:
+        pass
     app = pya.Application.instance()
     mw = app.main_window() if app is not None else None
     if mw is None:

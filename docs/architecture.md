@@ -21,7 +21,7 @@ KLayout GUI
 
 | 层 | 技术 | 初版做什么 | 明确不做 |
 |---|---|---|---|
-| ① 宿主 | KLayout 0.30.13 + salt + autorun `.lym` + `pya.QDockWidget` | 右侧对话栏、允许/拒绝、工具栏 Agent 按钮 | 不改 KLayout C++；不用 `pya.Plugin`（那是画布鼠标工具） |
+| ① 宿主 | KLayout 0.28+（本机验证 0.30.13）+ salt + autorun `.lym` + `pya.QDockWidget` | 右侧对话栏、允许/拒绝、工具栏 Agent 按钮 | 不改 KLayout C++；不用 `pya.Plugin`（那是画布鼠标工具）；不把补丁号钉死 |
 | ② 会话 | ACP v1 JSON-RPC stdio | `initialize` → `session/new` → `session/prompt`；渲染 `session/update` 与 `session/request_permission` | 不做多 Agent 编排、不做 ACP v2 |
 | ③ 模型 | 子进程 | 默认 `deepseek_acp.py`（`deepseek-flash` + 本机 `session.jsonl`/`memory.json`，按 GDS 哈希隔离）；可选本机 `qwen_acp.py`（Ollama `qwen2.5vl:3b`，`num_gpu=0`）、离线 `stub_acp.py`、`agy acp --stdio` | 不把 API key 写进插件或 grain.xml；不在 pya 里跑推理；不把 DeepSeek 上下文缓存当成记忆 |
 | ④ 版图 | klink 0.7.0 | hello / layout.info / view.screenshot（视口 PNG，只作辅助判断）/ selection.get / view.zoom_fit / view.zoom_box（选中并集）/ view.highlight / edit.undo | 不重写 klink；不默认把多边形坐标送进 prompt；截图不进 JSONL；不发明客户 PDK；不改 `00_new.gds` 原文件；不开放 `exec.python`；不跑任意终端 |
