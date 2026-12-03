@@ -465,16 +465,24 @@ def resolve_capsule(name: str) -> Optional[str]:
 _TYPED_PLACE = re.compile(
     r"^把\s*(?P<child>[A-Za-z_][A-Za-z0-9_]*)\s*"
     r"按现有\s*(?P<pitch>\d+(?:\.\d+)?)\s*(?:um|μm|µm|微米)\s*"
-    r"列距放到左侧空地$"
+    r"列距放到(?P<side>左侧|西侧|北侧|南侧|东侧|右侧)空地$"
 )
 _TYPED_PLACE_HOWTO = re.compile(r"怎么|如何|为什么|为何|什么意思|\?")
+_TYPED_PLACE_SIDES = {
+    "左侧": "west_gap",
+    "西侧": "west_gap",
+    "北侧": "north_gap",
+    "南侧": "south_gap",
+    "东侧": "east_gap",
+    "右侧": "east_gap",
+}
 _PITCH_MATCH_TOL_UM = 0.51
 
 
 def parse_typed_place(text: str) -> Optional[dict]:
     """Typed place: 把 ESD_CT_Pad_33 按现有 190 µm 列距放到左侧空地.
 
-    Pins child + west_gap. Live column pitch must match the stated µm
+    Pins child + a gap policy. Live column pitch must match the stated µm
     after prefetch. Tailed sentences and how-to questions are not writes.
     """
     blob = " ".join((text or "").split())
@@ -484,12 +492,13 @@ def parse_typed_place(text: str) -> Optional[dict]:
     if not match:
         return None
     pitch = float(match.group("pitch"))
-    if pitch <= 0:
+    policy = _TYPED_PLACE_SIDES.get(match.group("side"))
+    if pitch <= 0 or not policy:
         return None
     return {
         "child": match.group("child"),
         "pitch_um": pitch,
-        "origin_policy": "west_gap",
+        "origin_policy": policy,
     }
 
 

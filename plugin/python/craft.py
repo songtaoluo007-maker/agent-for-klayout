@@ -89,6 +89,22 @@ _ANSWER_POLYGON = (
     "GDS 多边形是点列，没有圆。不要只说「画多边形」。"
     "允许后才写入，默认可撤销、不存盘。"
 )
+_ANSWER_AXIS = (
+    "打开后把原点轴显示出来：Preferences → Display → Background → Axis。"
+    "(0,0) 默认在画布上是隐形的。本助手不能替你点这个菜单。"
+)
+_ANSWER_DXF = (
+    "从 AutoCAD 来的 DXF 经常单位错 1000 倍。"
+    "先看 File → Reader Options → DXF。本助手不读 DXF、不改 dbu。"
+)
+_ANSWER_SHIFT = (
+    "KLayout 多选是 Shift，不是 Ctrl。"
+    "本助手不能替你点画布或工具栏。"
+)
+_ANSWER_SLANT = (
+    "斜向（非正交）阵列送光罩前要先 Edit → Selection → Resolve Arrays。"
+    "很多掩模机不吃斜 AREF。本助手不能点这个菜单，也不能 flatten。"
+)
 
 _HOWTO = (
     (re.compile(r"edit\s*in\s*place|就地编辑|改一个.{0,6}全变|点进去.{0,6}全变|所有实例一起", re.I), _ANSWER_EDIT),
@@ -104,6 +120,10 @@ _HOWTO = (
     (re.compile(r"默认存盘|会不会保存|不保存|save_gds", re.I), _ANSWER_SAVE),
     (re.compile(r"编辑模式|viewer\s*only|只读查看", re.I), _ANSWER_EDIT_MODE),
     (re.compile(r"怎么.{0,8}(画)?(多边形|三角形)|如何.{0,8}(画)?(多边形|三角形)"), _ANSWER_POLYGON),
+    (re.compile(r"原点轴|显示原点|坐标轴|background.{0,8}axis", re.I), _ANSWER_AXIS),
+    (re.compile(r"\bdxf\b|autocad|1000\s*倍", re.I), _ANSWER_DXF),
+    (re.compile(r"shift.{0,8}多选|多选.{0,8}(ctrl|control)|ctrl.{0,8}多选", re.I), _ANSWER_SHIFT),
+    (re.compile(r"斜(向|阵列)|非正交", re.I), _ANSWER_SLANT),
 )
 
 _REFUSE = (

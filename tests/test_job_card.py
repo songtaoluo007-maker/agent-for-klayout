@@ -258,6 +258,11 @@ def test_parse_typed_place_pins_child_and_west_gap():
     assert doc == {"child": "ESD_CT_Pad_33", "pitch_um": 190.0, "origin_policy": "west_gap"}
     assert parse_typed_place("把 FPC1 按现有 190微米 列距放到左侧空地")["child"] == "FPC1"
     assert parse_typed_place("把 ESD_CT_Pad_33 按现有 190um 列距放到左侧空地")["pitch_um"] == 190.0
+    assert parse_typed_place("把 ESD_CT_Pad_33 按现有 190 µm 列距放到西侧空地")["origin_policy"] == "west_gap"
+    assert parse_typed_place("把 ESD_CT_Pad_33 按现有 190 µm 列距放到北侧空地")["origin_policy"] == "north_gap"
+    assert parse_typed_place("把 ESD_CT_Pad_33 按现有 190 µm 列距放到南侧空地")["origin_policy"] == "south_gap"
+    assert parse_typed_place("把 ESD_CT_Pad_33 按现有 190 µm 列距放到东侧空地")["origin_policy"] == "east_gap"
+    assert parse_typed_place("把 ESD_CT_Pad_33 按现有 190 µm 列距放到右侧空地")["origin_policy"] == "east_gap"
     assert parse_typed_place("把这个放到左侧空地") is None
     assert parse_typed_place("把 ESD_CT_Pad_33 放到左侧空地") is None
     assert parse_typed_place("怎么把 ESD_CT_Pad_33 按现有 190 µm 列距放到左侧空地") is None

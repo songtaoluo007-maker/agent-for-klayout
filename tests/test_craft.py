@@ -54,6 +54,7 @@ def test_dispatch_skips_exact_capsules():
     assert dispatch("看选中") is None
     assert dispatch("画多边形 0,0 30,0 15,25 到 2/0") is None
     assert dispatch("把 ESD_CT_Pad_33 按现有 190 µm 列距放到左侧空地") is None
+    assert dispatch("把 ESD_CT_Pad_33 按现有 190 µm 列距放到北侧空地") is None
 
 
 def test_dispatch_howto_typed_polygon_without_points():
@@ -82,6 +83,22 @@ def test_dispatch_refuse_circle_and_layer_array():
     assert layer is not None
     assert "不是某一层" in layer.spoken or "不是某一层" in format_craft()
     assert "cell" in layer.spoken
+
+
+def test_dispatch_howto_axis_dxf_shift_slant():
+    axis = dispatch("原点轴怎么开")
+    assert isinstance(axis, CraftHit)
+    assert "Axis" in axis.spoken
+    dxf = dispatch("DXF 为什么错 1000 倍")
+    assert dxf is not None
+    assert "Reader Options" in dxf.spoken
+    shift = dispatch("多选是 Ctrl 吗")
+    assert shift is not None
+    assert "Shift" in shift.spoken
+    slant = dispatch("斜阵列怎么送光罩")
+    assert slant is not None
+    assert "Resolve Arrays" in slant.spoken
+    assert dispatch("按已有单元放置到现场原点") is None
 
 
 def test_dispatch_aref_and_text():

@@ -1802,6 +1802,7 @@ class DeepSeekAgent(StubAgent):
         if parsed_place:
             spec = capsule_submit_payload("按已有单元放置")
             spec["child"] = parsed_place["child"]
+            spec["origin_policy"] = parsed_place["origin_policy"]
             spec["purpose"] = raw
             self._capsule_exact = True
             spoken, _shot = self._run_model_tool(

@@ -1291,6 +1291,59 @@ def test_v2_typed_place_zero_model_rounds(monkeypatch, tmp_path):
     assert queries and queries[0].get("child") == "ESD_CT_Pad_33"
 
 
+def test_v2_typed_place_north_and_east_zero_model_rounds(monkeypatch, tmp_path):
+    sys.path.insert(0, str(PY_DIR))
+    monkeypatch.setenv("AGENT_CHANNEL_HOME", str(tmp_path))
+    monkeypatch.setenv("AGENT_CHANNEL_LAYOUT", str(tmp_path / "x.gds"))
+    monkeypatch.setenv("AGENT_CHANNEL_LOOP", "v2")
+    monkeypatch.delenv("AGENT_CHANNEL_DEEPSEEK_FAKE", raising=False)
+    from job_card import child_local_bbox_um
+    import deepseek_acp as ds
+
+    snap = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    live = snap["instances"][0]
+    local = child_local_bbox_um(live, snap["dbu"])
+    cases = (
+        ("把 ESD_CT_Pad_33 按现有 190 µm 列距放到北侧空地", "north_gap", "y+"),
+        ("把 ESD_CT_Pad_33 按现有 190 µm 列距放到东侧空地", "east_gap", "x+"),
+    )
+    for prompt, policy, axis in cases:
+        klink_calls = []
+        completes = []
+        spoken = []
+
+        def fake_complete(messages, effort="none", tools=None, tool_choice=None, _prompt=prompt):
+            names = [t["function"]["name"] for t in (tools or [])]
+            completes.append(list(names))
+            raise AssertionError("typed %s must not call the model, got %s" % (_prompt, names))
+
+        monkeypatch.setattr(ds, "complete_chat_deepseek", fake_complete)
+        monkeypatch.setattr(ds, "call_klink", _hot_klink(snap, live, local, tmp_path, klink_calls))
+        agent = ds.DeepSeekAgent()
+        agent._say = lambda t: spoken.append(t)
+        agent._think = lambda t: None
+        agent._update = lambda u: None
+        agent._effort = "none"
+        agent._gate = lambda call_id, spec, kind: "allow-once"
+        agent._agent_loop([{"role": "user", "content": prompt}])
+
+        assert agent._tool_rounds == 0
+        assert agent._stage == "done"
+        assert agent._job_card.origin_policy == policy
+        assert agent._job_card.child == "ESD_CT_Pad_33"
+        inserts = [p for m, p in klink_calls if m == "instance.insert"]
+        assert len(inserts) == 1
+        pos = inserts[0]["position_um"]
+        if axis == "y+":
+            assert abs(float(pos[0]) - float(live["origin_um"][0])) <= 0.02
+            assert float(pos[1]) > float(live["origin_um"][1])
+        else:
+            assert abs(float(pos[1]) - float(live["origin_um"][1])) <= 0.02
+            assert float(pos[0]) > float(live["origin_um"][0])
+        assert not any(m == "shape.insert_boxes" for m, _p in klink_calls)
+        assert completes == []
+
+
 def test_v2_typed_place_pitch_mismatch_aborts(monkeypatch, tmp_path):
     sys.path.insert(0, str(PY_DIR))
     monkeypatch.setenv("AGENT_CHANNEL_HOME", str(tmp_path))
