@@ -1,4 +1,4 @@
-"""Deterministic L2 playbook curator. Not an LLM."""
+"""L2 playbook curator."""
 
 from __future__ import annotations
 
@@ -30,23 +30,6 @@ def bullet_key(kind: str, text: str) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
 
-def reject_reason(kind: str, text: str, source: str) -> str:
-    kind = (kind or "").strip()
-    source = (source or "").strip()
-    blob = normalize_text(text)
-    if not blob:
-        return "empty"
-    if kind not in PLAYBOOK_KINDS:
-        return "kind"
-    if source not in PLAYBOOK_SOURCES:
-        return "source"
-    if DRC_RE.search(blob):
-        return "drc"
-    if CLAIM_RE.search(blob) and source != "project_file":
-        return "claim"
-    return ""
-
-
 def _next_bullet_id(bullets: list) -> str:
     used = set()
     max_n = 0
@@ -68,22 +51,24 @@ def _next_bullet_id(bullets: list) -> str:
 
 
 def record_bullet(store, kind: str, text: str, source: str = "execution") -> Optional[dict]:
+    from memory_store import _now
+
     kind = (kind or "").strip()
     source = (source or "").strip()
     blob = normalize_text(text)
     if len(blob) > TEXT_MAX:
         blob = blob[:TEXT_MAX]
-    if reject_reason(kind, blob, source):
+    if (
+        not blob
+        or kind not in PLAYBOOK_KINDS
+        or source not in PLAYBOOK_SOURCES
+        or DRC_RE.search(blob)
+        or (CLAIM_RE.search(blob) and source != "project_file")
+    ):
         return None
     key = bullet_key(kind, blob)
     bullets = list(store.load_playbook())
-    now = ""
-    try:
-        from memory_store import _now
-
-        now = _now()
-    except Exception:
-        now = ""
+    now = _now()
     for item in bullets:
         if str(item.get("key") or "") == key:
             try:
@@ -92,7 +77,7 @@ def record_bullet(store, kind: str, text: str, source: str = "execution") -> Opt
                 strikes = 0
             item["strikes"] = min(STRIKE_PROMOTE, strikes + 1)
             item["text"] = blob
-            item["updated"] = now or item.get("updated")
+            item["updated"] = now
             store.save_playbook(bullets)
             return item
     bullet = {

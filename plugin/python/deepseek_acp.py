@@ -1782,13 +1782,14 @@ class DeepSeekAgent(StubAgent):
         return spoken
 
     def _reflect_once(self, check_spoken: str) -> None:
-        """One none/800 complete after Check. Not a tool round."""
+        """Post-Check none complete."""
         if os.environ.get("AGENT_CHANNEL_DEEPSEEK_FAKE"):
             return
-        from playbook import forget_user_phrase, record_bullet
+        from playbook import FORGET_MARK, forget_user_phrase, record_bullet
 
         user_text = (self._last_user or "").strip()
-        if forget_user_phrase(self._store, user_text):
+        if FORGET_MARK in user_text:
+            forget_user_phrase(self._store, user_text)
             return
         card = getattr(self, "_job_card", None)
         if card is not None:

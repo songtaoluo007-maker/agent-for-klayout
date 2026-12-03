@@ -301,6 +301,38 @@ def test_reflector_skips_fake_without_hang(monkeypatch, tmp_path: Path):
     assert getattr(agent, "_reflect_tokens", 0) == 0
 
 
+def test_reflector_skips_forget_mark_even_if_playbook_empty(monkeypatch, tmp_path: Path):
+    monkeypatch.setenv("AGENT_CHANNEL_HOME", str(tmp_path))
+    monkeypatch.setenv("AGENT_CHANNEL_LAYOUT", str(tmp_path / "x.gds"))
+    monkeypatch.delenv("AGENT_CHANNEL_DEEPSEEK_FAKE", raising=False)
+    import deepseek_acp as ds
+
+    called = []
+
+    def fake_complete(*_args, **_kwargs):
+        called.append(1)
+        return {
+            "content": "recipe: should not store",
+            "reasoning": "",
+            "tool_calls": [],
+            "finish_reason": "stop",
+            "usage": {},
+        }
+
+    monkeypatch.setattr(ds, "complete_chat_deepseek", fake_complete)
+    agent = ds.DeepSeekAgent()
+    agent._last_user = "不要记这个"
+    agent._stage = "done"
+    agent._job_card = None
+    agent._reflect_once("自检通过。")
+    assert called == []
+    assert agent._store.load_playbook() == []
+    record_bullet(agent._store, "recipe", "旧配方", "user")
+    agent._reflect_once("自检通过。")
+    assert called == []
+    assert agent._store.load_playbook() == []
+
+
 def test_playbook_cross_gds_isolation(tmp_path: Path):
     os.environ["AGENT_CHANNEL_HOME"] = str(tmp_path)
     a = MemoryStore(str(tmp_path / "A.gds"), root=tmp_path)
@@ -309,7 +341,7 @@ def test_playbook_cross_gds_isolation(tmp_path: Path):
     assert a.playbook_path.parent == a.project_dir
     assert a.playbook_path == a.project_dir / "playbook.json"
     assert a.playbook_path.parent == a.session_path.parent
-    a.record_bullet("recipe", "只属于 A 图", "user")
+    record_bullet(a, "recipe", "只属于 A 图", "user")
     assert a.load_playbook()
     assert b.load_playbook() == []
     assert not b.playbook_path.exists() or json.loads(b.playbook_path.read_text(encoding="utf-8")).get("bullets") in (

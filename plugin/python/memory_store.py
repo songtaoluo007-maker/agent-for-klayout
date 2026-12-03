@@ -656,16 +656,6 @@ class MemoryStore:
     def clear_playbook(self) -> None:
         self.save_playbook([])
 
-    def record_bullet(self, kind: str, text: str, source: str = "execution"):
-        from playbook import record_bullet as _record
-
-        return _record(self, kind, text, source)
-
-    def forget_key(self, key: str) -> bool:
-        from playbook import forget_key as _forget
-
-        return _forget(self, key)
-
     def assemble_messages(
         self,
         system: str,
