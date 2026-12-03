@@ -13,7 +13,6 @@ FIXTURE = ROOT / "tests" / "fixtures" / "teg_esd_ct_pitch_snap.json"
 
 WRONG_POS = [-999.0, -999.0]
 WRONG_BOX = [0.0, 0.0, 1.0, 1.0]
-TOL_UM = 0.02
 
 
 def _tool_call(name, args, ident="c1"):
@@ -24,31 +23,18 @@ def _tool_call(name, args, ident="c1"):
     }
 
 
-def _xy_close(a, b):
-    return abs(float(a[0]) - float(b[0])) <= TOL_UM and abs(float(a[1]) - float(b[1])) <= TOL_UM
-
-
-def _bbox_close(a, b):
-    return all(abs(float(a[i]) - float(b[i])) <= TOL_UM for i in range(4))
-
-
 def test_v2_hotpath_place_aux_rounds_screenshot_undo(monkeypatch, tmp_path):
     sys.path.insert(0, str(PY_DIR))
     monkeypatch.setenv("AGENT_CHANNEL_HOME", str(tmp_path))
     monkeypatch.setenv("AGENT_CHANNEL_LAYOUT", str(tmp_path / "x.gds"))
     monkeypatch.setenv("AGENT_CHANNEL_LOOP", "v2")
     monkeypatch.delenv("AGENT_CHANNEL_DEEPSEEK_FAKE", raising=False)
-    from job_card import COUPON_AUX_DEFAULT
+    from job_card import COUPON_AUX_DEFAULT, child_local_bbox_um
     import deepseek_acp as ds
 
     snap = json.loads(FIXTURE.read_text(encoding="utf-8"))
     live = snap["instances"][0]
-    local = [
-        live["bbox_um"][0] - live["origin_um"][0],
-        live["bbox_um"][1] - live["origin_um"][1],
-        live["bbox_um"][2] - live["origin_um"][0] - (live["array"]["nb"] - 1) * live["array"]["b_um"][0],
-        live["bbox_um"][3] - live["origin_um"][1],
-    ]
+    local = child_local_bbox_um(live, snap["dbu"])
     aux_submit = asdict(COUPON_AUX_DEFAULT)
     aux_submit.pop("boxes_um", None)
 
@@ -217,7 +203,9 @@ def test_v2_hotpath_place_aux_rounds_screenshot_undo(monkeypatch, tmp_path):
     assert card.array.nb == 4
     assert card.array.nb != live["array"]["nb"]
     assert inserts[0]["position_um"] != WRONG_POS
-    assert _xy_close(inserts[0]["position_um"], card.origin_um)
+    assert all(
+        abs(float(inserts[0]["position_um"][i]) - float(card.origin_um[i])) <= 0.02 for i in range(2)
+    )
     assert inserts[0]["array"]["na"] == 1
     assert inserts[0]["array"]["nb"] == 4
     assert inserts[0]["array"]["nb"] != 9
@@ -228,7 +216,7 @@ def test_v2_hotpath_place_aux_rounds_screenshot_undo(monkeypatch, tmp_path):
     assert len(written_boxes) == len(want_boxes)
     for got, want in zip(written_boxes, want_boxes):
         assert got != WRONG_BOX
-        assert _bbox_close(got, want)
+        assert all(abs(float(got[i]) - float(want[i])) <= 0.02 for i in range(4))
 
     writes = list(getattr(agent, "_this_turn_writes", None) or [])
     n_box_txns = sum(1 for w in writes if str(w.get("kind") or "") in ("draw_box", "box"))
