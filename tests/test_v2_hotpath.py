@@ -238,7 +238,7 @@ def test_v2_hotpath_place_aux_rounds_screenshot_undo(monkeypatch, tmp_path):
         assert int(last.get("usedTokens") or 0) == total
 
 
-def _hot_klink(snap, live, local, tmp_path, klink_calls):
+def _hot_klink(snap, live, local, tmp_path, klink_calls, selection=None):
     def fake_klink(method, params=None, timeout=20.0):
         payload = dict(params or {})
         klink_calls.append((method, payload))
@@ -289,6 +289,10 @@ def _hot_klink(snap, live, local, tmp_path, klink_calls):
             return {"ok": True}
         if method == "view.viewport":
             return {"bbox_um": [0.0, 0.0, 100.0, 40.0], "width_px": 100, "height_px": 40}
+        if method == "selection.get":
+            if selection is None:
+                return {"count": 0, "objects": []}
+            return dict(selection)
         return {}
 
     return fake_klink
@@ -343,6 +347,7 @@ def test_v2_capsule_west_row_zero_model_rounds(monkeypatch, tmp_path):
     blob = "\n".join(spoken)
     assert "自检通过" in blob
     assert "undo_txn_count=2" in blob
+    assert completes == []
     for names in completes:
         assert "submit_job_card" not in names
         assert "insert_instance" not in names
@@ -529,6 +534,152 @@ def test_v2_draw_capsule_zero_model_rounds(monkeypatch, tmp_path):
     blob = "\n".join(spoken)
     assert "自检通过" in blob
     assert agent._write_ok is True
+    assert completes == []
     for names in completes:
         assert "submit_job_card" not in names
         assert "insert_box" not in names
+
+
+def test_v2_capsule_place_existing_zero_model_rounds(monkeypatch, tmp_path):
+    sys.path.insert(0, str(PY_DIR))
+    monkeypatch.setenv("AGENT_CHANNEL_HOME", str(tmp_path))
+    monkeypatch.setenv("AGENT_CHANNEL_LAYOUT", str(tmp_path / "x.gds"))
+    monkeypatch.setenv("AGENT_CHANNEL_LOOP", "v2")
+    monkeypatch.delenv("AGENT_CHANNEL_DEEPSEEK_FAKE", raising=False)
+    from job_card import child_local_bbox_um
+    import deepseek_acp as ds
+
+    snap = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    live = snap["instances"][0]
+    local = child_local_bbox_um(live, snap["dbu"])
+    klink_calls = []
+    completes = []
+    spoken = []
+
+    def fake_complete(messages, effort="none", tools=None, tool_choice=None):
+        names = [t["function"]["name"] for t in (tools or [])]
+        completes.append(list(names))
+        raise AssertionError("place-existing capsule must not call the model, got %s" % names)
+
+    monkeypatch.setattr(ds, "complete_chat_deepseek", fake_complete)
+    monkeypatch.setattr(ds, "call_klink", _hot_klink(snap, live, local, tmp_path, klink_calls))
+    agent = ds.DeepSeekAgent()
+    agent._say = lambda t: spoken.append(t)
+    agent._think = lambda t: None
+    agent._update = lambda u: None
+    agent._effort = "none"
+    agent._gate = lambda call_id, spec, kind: "allow-once"
+    agent._agent_loop([{"role": "user", "content": "按已有单元放置"}])
+
+    assert agent._tool_rounds == 0
+    assert agent._stage == "done"
+    assert agent._job_card.child == live["child"]
+    assert agent._job_card.array.nb == 4
+    assert agent._job_card.array.nb != live["array"]["nb"]
+    inserts = [p for m, p in klink_calls if m == "instance.insert"]
+    assert len(inserts) == 1
+    assert inserts[0]["position_um"] != live["origin_um"]
+    assert inserts[0]["array"]["nb"] == 4
+    assert not any(m == "shape.insert_boxes" for m, _p in klink_calls)
+    assert agent._write_txn_count == 1
+    blob = "\n".join(spoken)
+    assert "自检通过" in blob
+    assert completes == []
+
+
+def test_v2_capsule_replicate_from_selection_zero_model_rounds(monkeypatch, tmp_path):
+    sys.path.insert(0, str(PY_DIR))
+    monkeypatch.setenv("AGENT_CHANNEL_HOME", str(tmp_path))
+    monkeypatch.setenv("AGENT_CHANNEL_LAYOUT", str(tmp_path / "x.gds"))
+    monkeypatch.setenv("AGENT_CHANNEL_LOOP", "v2")
+    monkeypatch.delenv("AGENT_CHANNEL_DEEPSEEK_FAKE", raising=False)
+    from job_card import child_local_bbox_um
+    import deepseek_acp as ds
+
+    snap = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    live = snap["instances"][0]
+    local = child_local_bbox_um(live, snap["dbu"])
+    klink_calls = []
+    completes = []
+    spoken = []
+    selection = {
+        "count": 1,
+        "objects": [
+            {
+                "kind": "instance",
+                "cell": snap["cell"],
+                "target_cell": live["child"],
+                "bbox_um": list(live["bbox_um"]),
+            }
+        ],
+    }
+
+    def fake_complete(messages, effort="none", tools=None, tool_choice=None):
+        names = [t["function"]["name"] for t in (tools or [])]
+        completes.append(list(names))
+        raise AssertionError("replicate capsule must not call the model, got %s" % names)
+
+    monkeypatch.setattr(ds, "complete_chat_deepseek", fake_complete)
+    monkeypatch.setattr(
+        ds, "call_klink", _hot_klink(snap, live, local, tmp_path, klink_calls, selection=selection)
+    )
+    agent = ds.DeepSeekAgent()
+    agent._say = lambda t: spoken.append(t)
+    agent._think = lambda t: None
+    agent._update = lambda u: None
+    agent._effort = "none"
+    agent._gate = lambda call_id, spec, kind: "allow-once"
+    agent._agent_loop([{"role": "user", "content": "复刻选中"}])
+
+    assert agent._tool_rounds == 0
+    assert agent._stage == "done"
+    assert agent._job_card.child == live["child"]
+    assert agent._job_card.array.nb == live["array"]["nb"]
+    assert any(m == "selection.get" for m, _p in klink_calls)
+    inserts = [p for m, p in klink_calls if m == "instance.insert"]
+    assert len(inserts) == 1
+    assert inserts[0]["array"]["nb"] == live["array"]["nb"]
+    assert inserts[0]["position_um"] != live["origin_um"]
+    assert not any(m == "shape.insert_boxes" for m, _p in klink_calls)
+    blob = "\n".join(spoken)
+    assert "自检通过" in blob
+    assert completes == []
+
+
+def test_v2_capsule_replicate_without_selection_aborts(monkeypatch, tmp_path):
+    sys.path.insert(0, str(PY_DIR))
+    monkeypatch.setenv("AGENT_CHANNEL_HOME", str(tmp_path))
+    monkeypatch.setenv("AGENT_CHANNEL_LAYOUT", str(tmp_path / "x.gds"))
+    monkeypatch.setenv("AGENT_CHANNEL_LOOP", "v2")
+    monkeypatch.delenv("AGENT_CHANNEL_DEEPSEEK_FAKE", raising=False)
+    from job_card import child_local_bbox_um
+    import deepseek_acp as ds
+
+    snap = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    live = snap["instances"][0]
+    local = child_local_bbox_um(live, snap["dbu"])
+    klink_calls = []
+    completes = []
+    spoken = []
+
+    def fake_complete(messages, effort="none", tools=None, tool_choice=None):
+        names = [t["function"]["name"] for t in (tools or [])]
+        completes.append(list(names))
+        raise AssertionError("empty selection must not call the model, got %s" % names)
+
+    monkeypatch.setattr(ds, "complete_chat_deepseek", fake_complete)
+    monkeypatch.setattr(ds, "call_klink", _hot_klink(snap, live, local, tmp_path, klink_calls))
+    agent = ds.DeepSeekAgent()
+    agent._say = lambda t: spoken.append(t)
+    agent._think = lambda t: None
+    agent._update = lambda u: None
+    agent._effort = "none"
+    agent._gate = lambda call_id, spec, kind: "allow-once"
+    agent._agent_loop([{"role": "user", "content": "复刻选中"}])
+
+    assert agent._tool_rounds == 0
+    assert agent._stage == "aborted"
+    assert not any(m == "instance.insert" for m, _p in klink_calls)
+    blob = "\n".join(spoken)
+    assert "选中" in blob
+    assert completes == []

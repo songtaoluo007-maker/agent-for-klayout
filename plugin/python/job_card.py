@@ -285,8 +285,10 @@ CAPSULE_MAP: dict = {
         "intent": "place",
         "purpose": "按已有单元放置",
         "aux_geom": None,
-        "origin_policy": "query_live",
+        "origin_policy": "west_gap",
         "pitch_source": "instance_query",
+        "min_gap_um": 100,
+        "array": {"na": DEFAULT_NA, "nb": DEFAULT_NB},
     },
     "按现有阵列再放一排": {
         "intent": "place",
@@ -300,6 +302,10 @@ CAPSULE_MAP: dict = {
     "复刻选中": {
         "intent": "replicate",
         "purpose": "复刻选中",
+        "aux_geom": None,
+        "origin_policy": "west_gap",
+        "pitch_source": "instance_query",
+        "min_gap_um": 100,
     },
 }
 
@@ -309,8 +315,8 @@ INSPECT_CAPSULE_TOOLS = {
     "读工程": "read_project",
 }
 
-# Exact-match capsules that still need the model to name a child or selection.
-CAPSULE_NEED_MODEL = frozenset({"按已有单元放置", "复刻选中"})
+# Capsules that still need the model to name a child or selection.
+CAPSULE_NEED_MODEL = frozenset()
 
 ACCEPT_LAST_CHIP = "验收刚才"
 _CHIP_ORDER = (
@@ -500,6 +506,26 @@ def pick_pitch_instance(instances: Any, child: Optional[str]) -> Any:
         if na > 1 and fallback is None:
             fallback = inst
     return fallback
+
+
+def pick_selected_child(selection: Any) -> Optional[str]:
+    """First selected instance's child cell. Parent lives in obj.cell."""
+    if isinstance(selection, dict):
+        objects = selection.get("objects") or []
+    elif isinstance(selection, list):
+        objects = selection
+    else:
+        objects = []
+    for obj in objects:
+        if not isinstance(obj, dict):
+            continue
+        kind = str(obj.get("kind") or "").lower()
+        if kind not in ("instance", "cell_inst", "cellinst"):
+            continue
+        name = obj.get("target_cell") or obj.get("child")
+        if name:
+            return str(name)
+    return None
 
 
 def _array_origin_span(na: int, nb: int, a_um: list, b_um: list) -> list:
@@ -749,7 +775,11 @@ def _unswap_1d_array(spec: ArraySpec, live_arr: Any) -> ArraySpec:
 
 
 def fill_from_klink_raw(card: JobCard, info: Any, instances: Any, cells: Any = None) -> JobCard:
-    """Fill parent/pitch/vectors from live klink raw. Never copy live na/nb onto the card."""
+    """Fill parent/pitch/vectors from live klink raw.
+
+    Place cards keep their own na/nb. Replicate copies live na/nb so 复刻选中
+    matches the selected array.
+    """
     info = info if isinstance(info, dict) else {}
     dbu = float(info.get("dbu") or 0.001)
     parent = info.get("cell")
@@ -769,6 +799,15 @@ def fill_from_klink_raw(card: JobCard, info: Any, instances: Any, cells: Any = N
         a_um = _vec_um(arr, "a_um", "a_dbu", dbu)
         spec = _ensure_array_for_fill(card)
         spec = _unswap_1d_array(spec, arr)
+        if str(card.intent or "") == "replicate" and isinstance(arr, dict):
+            try:
+                live_na = int(arr.get("na") or 1)
+                live_nb = int(arr.get("nb") or 1)
+            except (TypeError, ValueError):
+                live_na, live_nb = spec.na, spec.nb
+            if live_na > 1 or live_nb > 1:
+                spec.na = max(1, live_na)
+                spec.nb = max(1, live_nb)
         if a_um is not None:
             spec.a_um = [float(a_um[0]), float(a_um[1])]
         if b_um is not None:

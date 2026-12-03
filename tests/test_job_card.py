@@ -27,6 +27,7 @@ from job_card import (  # noqa: E402
     expand_aux_geom,
     fill_from_klink_raw,
     pick_pitch_instance,
+    pick_selected_child,
     resolve_origin_north_gap,
     resolve_origin_west_gap,
     validate_ready,
@@ -390,6 +391,41 @@ def test_inspect_capsule_tools_and_need_model_are_named_capsules():
         assert tool in ("layout_info", "zoom_fit", "read_project")
     for name in CAPSULE_NEED_MODEL:
         assert name in CAPSULE_MAP
+    assert "按已有单元放置" not in CAPSULE_NEED_MODEL
+    assert "复刻选中" not in CAPSULE_NEED_MODEL
+    place = card_from_capsule("按已有单元放置")
+    assert place.origin_policy == "west_gap"
+    assert place.aux_geom is None
+    assert place.array.nb == 4
+    rep = card_from_capsule("复刻选中")
+    assert rep.origin_policy == "west_gap"
+    assert rep.intent == "replicate"
+
+
+def test_pick_selected_child_skips_shapes_and_uses_target_cell():
+    sel = {
+        "objects": [
+            {"kind": "shape", "cell": "00_new", "target_cell": "NOPE"},
+            {"kind": "instance", "cell": "00_new", "target_cell": "ESD_CT_Pad_33"},
+        ]
+    }
+    assert pick_selected_child(sel) == "ESD_CT_Pad_33"
+    assert pick_selected_child({"objects": []}) is None
+    assert pick_selected_child(None) is None
+
+
+def test_fill_replicate_copies_live_na_nb_place_does_not():
+    live = _pitch_instance(na=1, nb=LIVE_NB)
+    info = {"cell": "00_new", "dbu": 0.001, "existing_left_um": -3518.89}
+    place = JobCard.from_dict(dict(CAPSULE_MAP["按已有单元放置"]))
+    fill_from_klink_raw(place, info, [live], None)
+    assert place.array.nb == 4
+    assert place.array.nb != LIVE_NB
+    rep = JobCard.from_dict(dict(CAPSULE_MAP["复刻选中"]))
+    rep.child = CHILD
+    fill_from_klink_raw(rep, info, [live], None)
+    assert rep.array.na == 1
+    assert rep.array.nb == LIVE_NB
 
 
 def test_pick_pitch_instance_accepts_na_gt_1():

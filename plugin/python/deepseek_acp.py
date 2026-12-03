@@ -1087,6 +1087,8 @@ class DeepSeekAgent(StubAgent):
         self._child_local_bbox = None
         self._tool_rounds = 0
         self._screenshots = 0
+        self._capsule_exact = False
+        self._last_selection = None
 
     def _bind_layout(self, params: dict) -> None:
         path = layout_from_params(params)
@@ -1260,6 +1262,8 @@ class DeepSeekAgent(StubAgent):
         self._aux_box_index = 0
         self._placed = False
         self._ask_rejected = False
+        self._capsule_exact = False
+        self._last_selection = None
         self._turn_usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
         self._reflect_tokens = 0
         self._turn_tool_names = []
@@ -1399,6 +1403,7 @@ class DeepSeekAgent(StubAgent):
         spoken_bits = []
         self._stage = "card"
         self._tool_rounds = int(getattr(self, "_tool_rounds", 0) or 0)
+        self._capsule_exact = False
         stage_used = {"card": 0, "inspect": 0, "place": 0, "draw": 0}
 
         def finish(reason: str = "") -> str:
@@ -1659,12 +1664,29 @@ class DeepSeekAgent(StubAgent):
         return spoken or ""
 
     def _try_exact_capsule(self, messages, spoken_bits: list) -> bool:
-        from job_card import CAPSULE_MAP, CAPSULE_NEED_MODEL, INSPECT_CAPSULE_TOOLS, capsule_submit_payload
+        from job_card import (
+            CAPSULE_MAP,
+            CAPSULE_NEED_MODEL,
+            INSPECT_CAPSULE_TOOLS,
+            capsule_submit_payload,
+            pick_selected_child,
+        )
 
         name = self._user_prompt_text(messages)
         if name not in CAPSULE_MAP or name in CAPSULE_NEED_MODEL:
             return False
         spec = capsule_submit_payload(name)
+        if name == "复刻选中":
+            sel_spoken = self._flush_named_tool("selection_get")
+            if sel_spoken:
+                spoken_bits.append(sel_spoken)
+            child = pick_selected_child(getattr(self, "_last_selection", None))
+            if not child:
+                spoken_bits.append("请先在画布上选中要复刻的子实例，再点「复刻选中」。")
+                self._stage = "aborted"
+                return True
+            spec["child"] = child
+        self._capsule_exact = True
         spoken, _shot = self._run_model_tool(self._synthetic_call("submit_job_card", spec, "capsule_card"))
         if spoken:
             spoken_bits.append(spoken)
@@ -1911,6 +1933,8 @@ class DeepSeekAgent(StubAgent):
 
     def _reflect_once(self, check_spoken: str) -> None:
         """Post-Check none complete."""
+        if getattr(self, "_capsule_exact", False):
+            return
         if os.environ.get("AGENT_CHANNEL_DEEPSEEK_FAKE"):
             return
         from playbook import FORGET_MARK, forget_user_phrase, record_bullet
@@ -2284,6 +2308,7 @@ class DeepSeekAgent(StubAgent):
             return summarize_screenshot(shot), str(shot.get("data_url") or "")
         if name == "selection_get":
             raw = call_klink("selection.get", {"limit": 80})
+            self._last_selection = raw
             return summarize_selection(raw), ""
         if name == "zoom_fit":
             call_klink("view.zoom_fit", {})

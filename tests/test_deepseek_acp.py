@@ -732,7 +732,7 @@ def test_v2_prefetch_not_counted_injects_origin_keeps_write_ok(monkeypatch, tmp_
     agent._card_ready = False
     agent._placed = False
     agent._aux_box_index = 0
-    agent._agent_loop([{"role": "user", "content": "按已有单元放置"}])
+    agent._agent_loop([{"role": "user", "content": "按已有单元放置到现场原点"}])
 
     drawing = [s for s in complete_stages if s in ("card", "inspect", "place", "draw")]
     assert agent._tool_rounds == len(drawing)
