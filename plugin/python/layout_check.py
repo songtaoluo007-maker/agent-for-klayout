@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
-from job_card import DEFAULT_CHECKS, JobCard
+from job_card import JobCard
 
 TOL_UM = 0.02
 
@@ -59,7 +59,20 @@ def evaluate(card: JobCard, snap: LayoutSnapshot) -> CheckReport:
         card = JobCard.from_dict(card)
     if isinstance(snap, dict):
         snap = LayoutSnapshot.from_dict(snap)
-    checks = [_run(cid, card, snap) for cid in DEFAULT_CHECKS]
+    checks = [
+        _item("origin_matches", *_check_origin_matches(card, snap)),
+        _item("pitch_matches", *_check_pitch_matches(card, snap)),
+        _item("bbox_in_slot", *_check_bbox_in_slot(card, snap)),
+        _item("no_save", *_check_no_save(card, snap)),
+        _item("cell_count", *_check_cell_count(card, snap)),
+        _item("layer_count", *_check_layer_count(card, snap)),
+        _item("child_name", *_check_child_name(card, snap)),
+        _item("not_west_south_collision", *_check_not_west_south_collision(card, snap)),
+        _item("aux_box_count", *_check_aux_box_count(card, snap)),
+        _item("aux_layer", *_check_aux_layer(card, snap)),
+        _item("aux_boxes_match", *_check_aux_boxes_match(card, snap)),
+        _item("identity_trans", *_check_identity_trans(card, snap)),
+    ]
     ok = all(item["ok"] or item["skipped"] for item in checks)
     return CheckReport(
         ok=ok,
@@ -69,8 +82,7 @@ def evaluate(card: JobCard, snap: LayoutSnapshot) -> CheckReport:
     )
 
 
-def _run(cid: str, card: JobCard, snap: LayoutSnapshot) -> dict:
-    ok, skipped, detail = _CHECKS[cid](card, snap)
+def _item(cid: str, ok: bool, skipped: bool, detail: str = "") -> dict:
     if skipped:
         return {"id": cid, "ok": True, "detail": detail, "skipped": True}
     return {"id": cid, "ok": bool(ok), "detail": detail, "skipped": False}
@@ -333,10 +345,10 @@ def _check_identity_trans(card: JobCard, snap: LayoutSnapshot) -> tuple:
     insts = _instances(snap)
     if not insts:
         return True, True, "no instance"
-    for inst in insts:
-        trans = inst.get("trans")
-        if not isinstance(trans, dict):
-            continue
+    parsed = [inst.get("trans") for inst in insts if isinstance(inst.get("trans"), dict)]
+    if not parsed:
+        return True, True, "no trans"
+    for trans in parsed:
         rot = trans.get("rotation_deg", trans.get("rot", 0)) or 0
         mag = trans.get("magnification", trans.get("mag", 1))
         if mag is None:
@@ -350,19 +362,3 @@ def _check_identity_trans(card: JobCard, snap: LayoutSnapshot) -> tuple:
         if abs(rot_f) > 0 or mirror or abs(mag_f - 1.0) > 0:
             return False, False, "rot!=0 or mirror or mag!=1"
     return True, False, ""
-
-
-_CHECKS = {
-    "origin_matches": _check_origin_matches,
-    "pitch_matches": _check_pitch_matches,
-    "bbox_in_slot": _check_bbox_in_slot,
-    "no_save": _check_no_save,
-    "cell_count": _check_cell_count,
-    "layer_count": _check_layer_count,
-    "child_name": _check_child_name,
-    "not_west_south_collision": _check_not_west_south_collision,
-    "aux_box_count": _check_aux_box_count,
-    "aux_layer": _check_aux_layer,
-    "aux_boxes_match": _check_aux_boxes_match,
-    "identity_trans": _check_identity_trans,
-}

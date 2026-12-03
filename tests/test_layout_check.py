@@ -129,6 +129,16 @@ def test_n_cells_increase_fails_cell_count():
     assert report.undo_recommended is True
 
 
+def test_identity_trans_skips_when_trans_missing():
+    snap = _load_snap()
+    snap["this_turn_writes"][0].pop("trans", None)
+    report = evaluate(_card(), snap)
+    item = _by_id(report)["identity_trans"]
+    assert item["skipped"] is True
+    assert item["ok"] is True
+    assert report.ok is True
+
+
 def test_aux_checks_skip_without_aux_geom():
     snap = _load_snap()
     snap["this_turn_writes"] = [snap["this_turn_writes"][0]]
