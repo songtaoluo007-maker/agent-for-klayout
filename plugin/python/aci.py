@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import copy
-from typing import Any, Optional
+from typing import Any
 
 # Wrapper injects card geometry; model-side schemas must not list these keys.
 _COORD_KEYS = frozenset(
@@ -172,49 +172,6 @@ def fake_pad_reason(
     return ""
 
 
-def _attr(card: Any, key: str, default: Any = None) -> Any:
-    if card is None:
-        return default
-    if isinstance(card, dict):
-        return card.get(key, default)
-    return getattr(card, key, default)
-
-
-def _inspect_names(card: Any) -> tuple:
-    names = list(INSPECT_KEEP)
-    intent = str(_attr(card, "intent") or "").strip()
-    purpose = str(_attr(card, "purpose") or "").strip()
-    if intent == "inspect" or purpose == "看全图":
-        names.append("zoom_fit")
-    if bool(_attr(card, "need_vision", False)):
-        names.append("screenshot")
-    return tuple(names)
-
-
-def _tool_name(tool: Any) -> str:
-    if isinstance(tool, dict):
-        fn = tool.get("function") if isinstance(tool.get("function"), dict) else {}
-        return str(fn.get("name") or tool.get("name") or "")
-    return str(tool or "")
-
-
-def _catalog(catalog: Any) -> list:
-    if catalog is not None:
-        return list(catalog)
-    from deepseek_acp import KLAYOUT_TOOLS
-
-    return list(KLAYOUT_TOOLS)
-
-
-def _index(catalog: Any) -> dict:
-    out = {}
-    for tool in _catalog(catalog):
-        name = _tool_name(tool)
-        if name and name not in out:
-            out[name] = tool
-    return out
-
-
 def _strip_coords(tool: dict) -> dict:
     fn = tool.get("function")
     if not isinstance(fn, dict):
@@ -240,28 +197,39 @@ def _strip_coords(tool: dict) -> dict:
     return tool
 
 
-def _materialize(names: tuple, catalog: Any, strip_coords: bool) -> list:
-    index = _index(catalog)
+def tools_for(stage: str, card: Any = None) -> list:
+    key = str(stage or "").strip().lower()
+    strip = False
+    if key == "inspect":
+        names = list(INSPECT_KEEP)
+        if card is not None:
+            intent = str(getattr(card, "intent", "") or "").strip()
+            purpose = str(getattr(card, "purpose", "") or "").strip()
+            if intent == "inspect" or purpose == "看全图":
+                names.append("zoom_fit")
+            if getattr(card, "need_vision", False):
+                names.append("screenshot")
+    elif key == "place":
+        names = list(PLACE_KEEP)
+        strip = True
+    elif key == "draw":
+        names = list(DRAW_KEEP)
+        strip = True
+    elif key == "chat":
+        names = ["layout_info"]
+    else:
+        return []
+
+    from deepseek_acp import KLAYOUT_TOOLS
+
+    found = {t["function"]["name"]: t for t in KLAYOUT_TOOLS}
     tools = []
     for name in names:
-        src = index.get(name)
+        src = found.get(name)
         if src is None:
             continue
         item = copy.deepcopy(src)
-        if strip_coords:
+        if strip:
             item = _strip_coords(item)
         tools.append(item)
     return tools
-
-
-def tools_for(stage: str, card: Any = None, catalog: Optional[list] = None) -> list:
-    key = str(stage or "").strip().lower()
-    if key == "inspect":
-        return _materialize(_inspect_names(card), catalog, strip_coords=False)
-    if key == "place":
-        return _materialize(PLACE_KEEP, catalog, strip_coords=True)
-    if key == "draw":
-        return _materialize(DRAW_KEEP, catalog, strip_coords=True)
-    if key == "chat":
-        return _materialize(("layout_info",), catalog, strip_coords=False)
-    return []
