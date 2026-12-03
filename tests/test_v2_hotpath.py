@@ -894,6 +894,156 @@ def test_v2_save_chip_zero_model_rounds(monkeypatch, tmp_path):
     assert not any(str(c.get("intent") or "") == "save" for c in stored)
 
 
+def test_v2_typed_polygon_zero_model_rounds(monkeypatch, tmp_path):
+    sys.path.insert(0, str(PY_DIR))
+    monkeypatch.setenv("AGENT_CHANNEL_HOME", str(tmp_path))
+    monkeypatch.setenv("AGENT_CHANNEL_LAYOUT", str(tmp_path / "x.gds"))
+    monkeypatch.setenv("AGENT_CHANNEL_LOOP", "v2")
+    monkeypatch.delenv("AGENT_CHANNEL_DEEPSEEK_FAKE", raising=False)
+    import deepseek_acp as ds
+
+    prompt = "画多边形 0,0 30,0 15,25 到 2/0"
+    klink_calls = []
+    completes = []
+    spoken = []
+
+    def fake_klink(method, params=None, timeout=20.0):
+        payload = dict(params or {})
+        klink_calls.append((method, payload))
+        if method == "layout.info":
+            return {
+                "has_view": True,
+                "cell": "00_new",
+                "file": str(tmp_path / "x.gds"),
+                "dbu": 0.001,
+                "layers": [{"layer": 2, "datatype": 0}],
+            }
+        if method == "shape.insert_polygon":
+            return {"ok": True, "cell": "00_new", "kind": "polygon"}
+        return {}
+
+    def fake_complete(messages, effort="none", tools=None, tool_choice=None):
+        names = [t["function"]["name"] for t in (tools or [])]
+        completes.append(list(names))
+        raise AssertionError("typed polygon must not call the model, got %s" % names)
+
+    monkeypatch.setattr(ds, "complete_chat_deepseek", fake_complete)
+    monkeypatch.setattr(ds, "call_klink", fake_klink)
+    agent = ds.DeepSeekAgent()
+    agent._say = lambda t: spoken.append(t)
+    agent._think = lambda t: None
+    agent._update = lambda u: None
+    agent._effort = "none"
+    agent._gate = lambda call_id, spec, kind: "allow-once"
+    reply = agent._agent_loop([{"role": "user", "content": prompt}])
+
+    assert agent._tool_rounds == 0
+    assert agent._stage == "done"
+    assert completes == []
+    inserts = [p for m, p in klink_calls if m == "shape.insert_polygon"]
+    assert len(inserts) == 1
+    assert inserts[0]["points_um"] == [[0.0, 0.0], [30.0, 0.0], [15.0, 25.0]]
+    assert inserts[0]["layer"] == 2
+    assert inserts[0]["datatype"] == 0
+    blob = "\n".join(spoken) + "\n" + (reply or "")
+    assert "已在" in blob and "多边形" in blob
+    assert "已收下作业卡" not in blob
+    assert "box_written" not in blob
+    stored = agent._store.load_cards()
+    assert not any(str(c.get("intent") or "") == "draw" for c in stored)
+
+
+def test_v2_bare_polygon_does_not_invent_vertices(monkeypatch, tmp_path):
+    sys.path.insert(0, str(PY_DIR))
+    monkeypatch.setenv("AGENT_CHANNEL_HOME", str(tmp_path))
+    monkeypatch.setenv("AGENT_CHANNEL_LAYOUT", str(tmp_path / "x.gds"))
+    monkeypatch.setenv("AGENT_CHANNEL_LOOP", "v2")
+    monkeypatch.delenv("AGENT_CHANNEL_DEEPSEEK_FAKE", raising=False)
+    import deepseek_acp as ds
+
+    klink_calls = []
+    completes = []
+    spoken = []
+
+    def fake_klink(method, params=None, timeout=20.0):
+        klink_calls.append((method, dict(params or {})))
+        if method == "layout.info":
+            return {
+                "has_view": True,
+                "cell": "00_new",
+                "file": str(tmp_path / "x.gds"),
+                "dbu": 0.001,
+                "layers": [{"layer": 2, "datatype": 0}],
+            }
+        if method == "shape.insert_polygon":
+            return {"ok": True, "cell": "00_new", "kind": "polygon"}
+        return {}
+
+    def fake_complete(messages, effort="none", tools=None, tool_choice=None):
+        names = [t["function"]["name"] for t in (tools or [])]
+        completes.append(list(names))
+        return {
+            "content": "请给出至少 3 个顶点。",
+            "reasoning": "",
+            "tool_calls": [],
+            "finish_reason": "stop",
+            "usage": {},
+        }
+
+    monkeypatch.setattr(ds, "complete_chat_deepseek", fake_complete)
+    monkeypatch.setattr(ds, "call_klink", fake_klink)
+    agent = ds.DeepSeekAgent()
+    agent._say = lambda t: spoken.append(t)
+    agent._think = lambda t: None
+    agent._update = lambda u: None
+    agent._effort = "none"
+    agent._gate = lambda call_id, spec, kind: "allow-once"
+    agent._agent_loop([{"role": "user", "content": "画多边形"}])
+
+    assert agent._tool_rounds >= 1
+    assert completes
+    assert not any(m == "shape.insert_polygon" for m, _p in klink_calls)
+
+
+def test_v2_polygon_howto_zero_model_rounds(monkeypatch, tmp_path):
+    sys.path.insert(0, str(PY_DIR))
+    monkeypatch.setenv("AGENT_CHANNEL_HOME", str(tmp_path))
+    monkeypatch.setenv("AGENT_CHANNEL_LAYOUT", str(tmp_path / "x.gds"))
+    monkeypatch.setenv("AGENT_CHANNEL_LOOP", "v2")
+    monkeypatch.delenv("AGENT_CHANNEL_DEEPSEEK_FAKE", raising=False)
+    import deepseek_acp as ds
+
+    klink_calls = []
+    completes = []
+    spoken = []
+
+    def fake_klink(method, params=None, timeout=20.0):
+        klink_calls.append((method, dict(params or {})))
+        return {}
+
+    def fake_complete(messages, effort="none", tools=None, tool_choice=None):
+        names = [t["function"]["name"] for t in (tools or [])]
+        completes.append(list(names))
+        raise AssertionError("polygon howto must not call the model, got %s" % names)
+
+    monkeypatch.setattr(ds, "complete_chat_deepseek", fake_complete)
+    monkeypatch.setattr(ds, "call_klink", fake_klink)
+    agent = ds.DeepSeekAgent()
+    agent._say = lambda t: spoken.append(t)
+    agent._think = lambda t: None
+    agent._update = lambda u: None
+    agent._effort = "none"
+    agent._gate = lambda call_id, spec, kind: "allow-once"
+    reply = agent._agent_loop([{"role": "user", "content": "怎么画多边形"}])
+
+    assert agent._tool_rounds == 0
+    assert agent._stage == "done"
+    assert completes == []
+    assert not any(m == "shape.insert_polygon" for m, _p in klink_calls)
+    blob = "\n".join(spoken) + "\n" + (reply or "")
+    assert "0,0 30,0 15,25" in blob
+
+
 def test_v2_capsule_place_existing_zero_model_rounds(monkeypatch, tmp_path):
     sys.path.insert(0, str(PY_DIR))
     monkeypatch.setenv("AGENT_CHANNEL_HOME", str(tmp_path))

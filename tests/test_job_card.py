@@ -239,6 +239,8 @@ def test_capsule_map_keys_are_dock_suggestion_labels():
         assert key in CAPSULE_MAP
     assert resolve_capsule("验收刚才") is None
     assert resolve_capsule("保存版图") is None
+    assert resolve_capsule("画多边形 0,0 30,0 15,25 到 2/0") is None
+    assert "画多边形" not in CAPSULE_MAP
     assert ACCEPT_LAST_CHIP not in CAPSULE_ALIASES
     assert SAVE_CHIP not in CAPSULE_ALIASES
 

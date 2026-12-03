@@ -568,6 +568,29 @@ def parse_points_um(text: str) -> list:
     return pts
 
 
+_TYPED_POLYGON = re.compile(r"^画(个|一个)?(多边形|三角形)")
+_TYPED_POLYGON_HOWTO = re.compile(r"怎么|如何|为什么|为何|什么意思|\?")
+
+
+def parse_typed_polygon(text: str) -> Optional[dict]:
+    """Typed write: 画多边形 0,0 30,0 15,25 到 2/0.
+
+    Needs the 画多边形/画三角形 prefix plus ≥3 explicit µm vertices.
+    Bare 「画多边形」 is not a 0-round write: plan_draw would invent a
+    viewport rectangle. How-to questions are not writes.
+    """
+    blob = " ".join((text or "").split())
+    if not blob or not _TYPED_POLYGON.match(blob):
+        return None
+    if _TYPED_POLYGON_HOWTO.search(blob):
+        return None
+    pts = parse_points_um(blob)
+    if len(pts) < 3:
+        return None
+    layer, datatype = parse_layer_ld(blob)
+    return {"points_um": pts, "layer": layer, "datatype": datatype}
+
+
 def plan_draw(kind: str, text: str, viewport: Optional[dict] = None, cell: str = "") -> dict:
     """Build a klink write payload from Chinese. Defaults to a 10µm shape at viewport center."""
     layer, datatype = parse_layer_ld(text)

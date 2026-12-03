@@ -84,6 +84,11 @@ _ANSWER_EDIT_MODE = (
     "默认经常是只读查看器。要改图必须进编辑模式：klayout_app.exe -e，"
     "或 Preferences → Editing mode → Use Editing Mode by default 后重启。"
 )
+_ANSWER_POLYGON = (
+    "请给出至少 3 个 µm 顶点，例如：画多边形 0,0 30,0 15,25 到 2/0。"
+    "GDS 多边形是点列，没有圆。不要只说「画多边形」。"
+    "允许后才写入，默认可撤销、不存盘。"
+)
 
 _HOWTO = (
     (re.compile(r"edit\s*in\s*place|就地编辑|改一个.{0,6}全变|点进去.{0,6}全变|所有实例一起", re.I), _ANSWER_EDIT),
@@ -98,6 +103,7 @@ _HOWTO = (
     (re.compile(r"\bdbu\b|数据库单位", re.I), _ANSWER_DBU),
     (re.compile(r"默认存盘|会不会保存|不保存|save_gds", re.I), _ANSWER_SAVE),
     (re.compile(r"编辑模式|viewer\s*only|只读查看", re.I), _ANSWER_EDIT_MODE),
+    (re.compile(r"怎么.{0,8}(画)?(多边形|三角形)|如何.{0,8}(画)?(多边形|三角形)"), _ANSWER_POLYGON),
 )
 
 _REFUSE = (
@@ -129,6 +135,12 @@ def _capsule_like(text: str) -> bool:
     except Exception:
         return False
     if blob in (ACCEPT_LAST_CHIP, SAVE_CHIP) or resolve_capsule(blob):
+        return True
+    try:
+        from klink_bridge import parse_typed_polygon
+    except Exception:
+        parse_typed_polygon = None
+    if parse_typed_polygon and parse_typed_polygon(blob):
         return True
     for name in CAPSULE_MAP:
         if len(name) >= 4 and name in blob:

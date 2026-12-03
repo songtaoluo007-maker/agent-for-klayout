@@ -18,6 +18,7 @@ from klink_bridge import (  # noqa: E402
     parse_layer_ld,
     parse_replicate_shapes,
     parse_size_um,
+    parse_typed_polygon,
     parse_undo_count,
     plan_draw,
     resolve_undo_times,
@@ -63,6 +64,32 @@ def test_plan_polygon_from_points():
     assert plan["params"]["layer"] == 1
 
 
+def test_parse_typed_polygon_needs_prefix_and_three_points():
+    doc = parse_typed_polygon("画多边形 0,0 30,0 15,25 到 2/0")
+    assert doc is not None
+    assert doc["points_um"] == [[0.0, 0.0], [30.0, 0.0], [15.0, 25.0]]
+    assert doc["layer"] == 2
+    assert doc["datatype"] == 0
+    triangle = parse_typed_polygon("画个三角形 0,0 10,0 5,8")
+    assert triangle is not None
+    assert triangle["points_um"] == [[0.0, 0.0], [10.0, 0.0], [5.0, 8.0]]
+    assert triangle["layer"] == 2
+    assert parse_typed_polygon("画一个多边形 0，0 30，0 15，25")["layer"] == 2
+    assert parse_typed_polygon("画多边形") is None
+    assert parse_typed_polygon("画多边形 0,0 30,0") is None
+    assert parse_typed_polygon("怎么画多边形 0,0 30,0 15,25") is None
+    assert parse_typed_polygon("请画多边形 0,0 30,0 15,25 到 2/0") is None
+    assert parse_typed_polygon("怎么画多边形") is None
+    invented = plan_draw(
+        "draw_polygon",
+        "画多边形",
+        viewport={"bbox_um": [0, 0, 100, 40]},
+        cell="TOP",
+    )
+    assert len(invented["params"]["points_um"]) >= 3
+    assert parse_typed_polygon("画多边形") is None
+
+
 def test_draw_always_asks():
     assert decide("local", "draw_box") == DECISION_ASK
     assert decide("approve", "draw_polygon") == DECISION_ASK
@@ -75,6 +102,10 @@ def test_classify_draw_not_limit():
     agent = StubAgent()
     assert agent._classify("在当前视口中心画一个 10 微米的方块到 2/0") == "draw_box"
     assert agent._classify("画多边形 0,0 10,0 5,8") == "draw_polygon"
+    assert agent._craft_reply("画多边形 0,0 30,0 15,25 到 2/0") is None
+    howto = agent._craft_reply("怎么画多边形")
+    assert howto and "0,0 30,0 15,25" in howto
+    assert agent._classify("画多边形 0,0 30,0 15,25 到 2/0") == "draw_polygon"
     assert agent._classify("那么开始改进吧") == "limit"
     assert agent._classify("把这两个都撤销") == "undo"
     assert agent._classify("撤销两个方块") == "undo"

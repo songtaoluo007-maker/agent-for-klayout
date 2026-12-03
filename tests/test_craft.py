@@ -51,6 +51,16 @@ def test_dispatch_skips_exact_capsules():
     assert dispatch("放置单元") is None
     assert dispatch("在当前视口中心画一个 10 微米的方块到 2/0") is None
     assert dispatch("看选中") is None
+    assert dispatch("画多边形 0,0 30,0 15,25 到 2/0") is None
+
+
+def test_dispatch_howto_typed_polygon_without_points():
+    hit = dispatch("怎么画多边形")
+    assert isinstance(hit, CraftHit)
+    assert hit.kind == "howto"
+    assert "0,0 30,0 15,25" in hit.spoken
+    assert "不要只说" in hit.spoken
+    assert dispatch("画多边形") is None
 
 
 def test_dispatch_howto_edit_in_place():

@@ -342,6 +342,12 @@ class StubAgent:
         blob = (text or "").strip()
         if not blob or blob in (ACCEPT_LAST_CHIP, SAVE_CHIP) or resolve_capsule(blob):
             return None
+        try:
+            from klink_bridge import parse_typed_polygon
+        except Exception:
+            parse_typed_polygon = None
+        if parse_typed_polygon and parse_typed_polygon(blob):
+            return None
         hit = dispatch(blob)
         return hit.spoken if hit is not None else None
 

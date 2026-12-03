@@ -26,6 +26,7 @@ from klink_bridge import (
     bbox_um_to_dbu,
     call_klink,
     file_to_data_url,
+    parse_typed_polygon,
     plan_draw,
     resolve_undo_times,
     run_undos,
@@ -1359,7 +1360,7 @@ class DeepSeekAgent(StubAgent):
         from job_card import ACCEPT_LAST_CHIP, SAVE_CHIP, resolve_capsule
 
         name = self._user_prompt_text(messages)
-        if name in (ACCEPT_LAST_CHIP, SAVE_CHIP) or resolve_capsule(name):
+        if name in (ACCEPT_LAST_CHIP, SAVE_CHIP) or resolve_capsule(name) or parse_typed_polygon(name):
             return None
         hit = dispatch(name)
         if hit is None:
@@ -1378,6 +1379,13 @@ class DeepSeekAgent(StubAgent):
         if howto:
             self._emit_usage()
             return howto
+        parsed_poly = parse_typed_polygon(self._user_prompt_text(messages))
+        if parsed_poly:
+            spoken = self._flush_plan_polygon(parsed_poly)
+            if spoken:
+                self._say(spoken)
+            self._emit_usage()
+            return spoken or "已结束这一轮。"
         spoken_bits = []
         for _round in range(MAX_TOOL_ROUNDS):
             if getattr(self, "_cancelled", False):
@@ -1686,6 +1694,20 @@ class DeepSeekAgent(StubAgent):
         spoken, _shot = self._run_model_tool(self._synthetic_call("insert_box", args, "capsule_plan_box"))
         return spoken or ""
 
+    def _flush_plan_polygon(self, parsed=None) -> str:
+        parsed = parsed or parse_typed_polygon(self._user_prompt_text())
+        if not parsed:
+            return "画多边形需要至少 3 个显式顶点（µm），不会代填。"
+        args = {
+            "points_um": list(parsed.get("points_um") or []),
+            "layer": parsed.get("layer"),
+            "datatype": parsed.get("datatype"),
+        }
+        spoken, _shot = self._run_model_tool(
+            self._synthetic_call("insert_polygon", args, "capsule_plan_polygon")
+        )
+        return spoken or ""
+
     def _try_exact_capsule(self, messages, spoken_bits: list) -> bool:
         from job_card import (
             ACCEPT_LAST_CHIP,
@@ -1716,6 +1738,18 @@ class DeepSeekAgent(StubAgent):
                 self._say(spoken)
             self._stage = "done"
             self._capsule_exact = True
+            return True
+        parsed_poly = parse_typed_polygon(raw)
+        if parsed_poly:
+            spoken = self._flush_plan_polygon(parsed_poly)
+            if spoken:
+                spoken_bits.append(spoken)
+                self._say(spoken)
+            self._capsule_exact = True
+            if getattr(self, "_ask_rejected", False) and not self._write_ok:
+                self._stage = "aborted"
+                return True
+            self._stage = "done"
             return True
         name = resolve_capsule(raw)
         if name is None or name in CAPSULE_NEED_MODEL:
