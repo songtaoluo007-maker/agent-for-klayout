@@ -70,7 +70,8 @@ _ANSWER_INSTANCE = (
 )
 _ANSWER_LYP = (
     "Layers / Layer Toolbox 只改显示，不改 GDS。"
-    "要记住颜色：File → Save Layer Properties（.lyp），或让同名 .lyp 跟 GDS 一起自动加载。"
+    "要记住颜色：File → Save Layer Properties（.lyp），或 File → Save Session。"
+    "论坛老做法是让同名 .lyp 跟 GDS 一起自动加载。"
 )
 _ANSWER_DBU = (
     "画完不要改 Database Unit，多边形会按比例缩放。"
@@ -134,7 +135,7 @@ _HOWTO = (
     (re.compile(r"画圆|圆形|pcell|basic\.circle|没有圆", re.I), _ANSWER_CIRCLE),
     (re.compile(r"阵列里的?(一颗|一个|单个)|拆阵列|打散阵列|resolve\s*arrays|cell\s*variants", re.I), _ANSWER_AREF),
     (re.compile(r"复制粘贴|copy\s*paste|实例和单元|cell.{0,4}instance", re.I), _ANSWER_INSTANCE),
-    (re.compile(r"层颜色|\.lyp|layer\s*propert", re.I), _ANSWER_LYP),
+    (re.compile(r"层颜色|\.lyp|layer\s*propert|保存会话|save\s*session", re.I), _ANSWER_LYP),
     (re.compile(r"\bdbu\b|数据库单位", re.I), _ANSWER_DBU),
     (re.compile(r"默认存盘|会不会保存|不保存|save_gds", re.I), _ANSWER_SAVE),
     (re.compile(r"编辑模式|viewer\s*only|只读查看", re.I), _ANSWER_EDIT_MODE),

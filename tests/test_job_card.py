@@ -578,9 +578,15 @@ def test_inspect_capsule_tools_and_need_model_are_named_capsules():
     assert resolve_capsule("按现有阵列再往西放一排") == "按现有阵列再放一排"
     assert resolve_capsule("按现有阵列再往左放一排") == "按现有阵列再放一排"
     assert resolve_capsule("按现有阵列再往右放一排") == "按现有阵列再往东放一排"
+    assert resolve_capsule("左侧再放一排") == "按现有阵列再放一排"
+    assert resolve_capsule("右侧再放一排") == "按现有阵列再往东放一排"
+    assert resolve_capsule("复刻当前选中") == "复刻选中"
+    assert resolve_capsule("看一下全图") == "看全图"
+    assert resolve_capsule("高亮一下视口") == "高亮视口"
     assert resolve_capsule("查询一下当前版图") == "查询版图"
     assert resolve_capsule("读一下当前工程") == "读工程"
     assert resolve_capsule("按现有阵列再往西放一排，再画框") is None
+    assert resolve_capsule("复刻当前选中后再画框") is None
     prompts = [p for _l, p in SUGGESTIONS]
     assert "当前选中" not in prompts
     assert "高亮视口" not in prompts

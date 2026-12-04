@@ -57,6 +57,9 @@ def test_dispatch_skips_exact_capsules():
     assert dispatch("把 ESD_CT_Pad_33 按现有 190 µm 列距放到北侧空地") is None
     assert dispatch("按现有阵列再往西放一排") is None
     assert dispatch("查询一下当前版图") is None
+    assert dispatch("左侧再放一排") is None
+    assert dispatch("复刻当前选中") is None
+    assert dispatch("看一下全图") is None
 
 
 def test_dispatch_howto_typed_polygon_without_points():
@@ -129,6 +132,9 @@ def test_dispatch_howto_toolbar_and_overlap():
     overlap = dispatch("阵列重叠了怎么办")
     assert overlap is not None
     assert "周期必须大于" in overlap.spoken
+    sess = dispatch("怎么保存会话")
+    assert sess is not None
+    assert "Save Session" in sess.spoken
     assert dispatch("画个方块") is None
 
 
