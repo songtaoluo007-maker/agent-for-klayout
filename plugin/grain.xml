@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<salt-grain>
+ <name>agent_for_klayout</name>
+ <version>0.1.26</version>
+ <api-version/>
+ <title>Agent Channel for KLayout</title>
+ <doc>KLayout dock that speaks ACP to a local Agent (DeepSeek Open API by default, or local Qwen / stub / agy). Three access modes: full-local / approve / secure. Project text is the main way to recognize the open layout; viewport screenshots are auxiliary. Designer allows klink calls next to the canvas. Does not fork KLayout C++ and does not replace klink. API keys stay out of this grain.</doc>
+ <doc-url/>
+ <author>luo-songtao</author>
+ <author-contact/>
+ <license>MIT</license>
+ <hidden>false</hidden>
+ <disabled>false</disabled>
+ <url/>
+</salt-grain>

@@ -1,0 +1,194 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"></head>
+<body>
+<style>
+  :root { font-family: var(--font-sans); color: var(--foreground); }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: transparent; }
+  .wrap { display: flex; flex-direction: column; gap: 16px; }
+  .card {
+    background: var(--card);
+    color: var(--card-foreground);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 16px;
+  }
+  h2 { margin: 0 0 8px; font-size: 15px; font-weight: 650; }
+  .note { margin: 0 0 12px; font-size: 12px; color: var(--muted-foreground); line-height: 1.55; }
+  .flow {
+    display: grid;
+    grid-template-columns: 1fr 18px 1fr 18px 1fr;
+    gap: 0;
+    align-items: stretch;
+  }
+  .node {
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 10px;
+    background: var(--secondary);
+  }
+  .node b { display: block; font-size: 12px; margin-bottom: 4px; }
+  .node span { font-size: 11px; color: var(--muted-foreground); line-height: 1.45; display: block; }
+  .chev {
+    display: flex; align-items: center; justify-content: center;
+    color: var(--muted-foreground); font-size: 14px;
+  }
+  .ui {
+    display: grid;
+    grid-template-columns: 108px 1fr 248px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    overflow: hidden;
+    min-height: 520px;
+    background: var(--background);
+  }
+  .col { padding: 10px; font-size: 11px; }
+  .left { background: var(--muted); border-right: 1px solid var(--border); }
+  .mid { background: var(--background); }
+  .right {
+    background: var(--card);
+    border-left: 1px solid var(--border);
+    display: flex; flex-direction: column; padding: 0;
+  }
+  .ttl { font-weight: 700; font-size: 12px; margin-bottom: 8px; }
+  .menu { color: var(--muted-foreground); margin-bottom: 8px; }
+  .canvas {
+    height: 320px; border-radius: 8px; border: 1px solid var(--border);
+    background:
+      linear-gradient(90deg, color-mix(in srgb, var(--border) 55%, transparent) 1px, transparent 1px),
+      linear-gradient(var(--border) 1px, transparent 1px);
+    background-size: 18px 18px;
+    position: relative;
+  }
+  .shape { position: absolute; border: 2px solid var(--chart-1); background: color-mix(in srgb, var(--chart-1) 18%, transparent); }
+  .s1 { left: 18%; top: 42%; width: 48%; height: 14%; }
+  .s2 { left: 42%; top: 42%; width: 28%; height: 14%; border-color: var(--chart-2); background: color-mix(in srgb, var(--chart-2) 22%, transparent); }
+  .halo {
+    position: absolute; left: 14%; top: 36%; width: 62%; height: 26%;
+    border: 2px dashed var(--info); border-radius: 6px; pointer-events: none;
+  }
+  .chip { display: inline-block; padding: 2px 7px; border-radius: 999px; background: var(--secondary); font-size: 10px; margin: 0 4px 4px 0; }
+  .bar { display: flex; gap: 6px; align-items: center; }
+  .status { font-size: 10px; color: var(--muted-foreground); margin-top: 8px; }
+  .head {
+    display: flex; align-items: center; gap: 6px;
+    padding: 8px 10px; border-bottom: 1px solid var(--border);
+  }
+  .dot { width: 7px; height: 7px; border-radius: 99px; background: var(--warning); }
+  .st { font-size: 11px; color: var(--muted-foreground); }
+  .sel {
+    margin-left: auto; font-size: 11px; border: 1px solid var(--border);
+    border-radius: 8px; padding: 3px 8px; background: var(--background);
+  }
+  .ghost { font-size: 11px; border: 1px solid var(--border); border-radius: 8px; padding: 3px 8px; }
+  .feed { flex: 1; display: flex; flex-direction: column; gap: 8px; padding: 10px; min-height: 280px; }
+  .cap { font-size: 10px; color: var(--muted-foreground); }
+  .me-row { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
+  .me {
+    background: var(--primary); color: var(--primary-foreground);
+    border-radius: 14px; padding: 7px 10px; font-size: 11px; max-width: 88%; line-height: 1.45;
+  }
+  .ag { font-size: 11px; line-height: 1.5; color: var(--foreground); }
+  .tool {
+    border: 1px solid var(--border); border-left: 3px solid var(--primary);
+    border-radius: 10px; padding: 7px 9px; background: var(--background); font-size: 11px;
+  }
+  .ask {
+    background: var(--warning-surface); color: var(--warning-foreground);
+    border: 1px solid color-mix(in srgb, var(--warning) 35%, var(--border));
+    border-radius: 12px; padding: 8px 10px; font-size: 11px;
+  }
+  .ask b { display: block; font-size: 10px; margin-bottom: 4px; }
+  .btns { display: flex; gap: 6px; justify-content: flex-end; margin-top: 8px; }
+  .btn {
+    padding: 4px 10px; border-radius: 8px; font-size: 11px; font-weight: 650;
+    border: 1px solid var(--border); background: var(--secondary);
+  }
+  .ok { background: var(--primary); color: var(--primary-foreground); border-color: transparent; }
+  .composer {
+    margin: 8px 10px 10px; border: 1px solid var(--border); border-radius: 14px;
+    padding: 8px 10px; background: var(--background);
+  }
+  .inp { font-size: 11px; color: var(--muted-foreground); min-height: 28px; }
+  .crow { display: flex; align-items: center; gap: 6px; margin-top: 6px; }
+  .hint { font-size: 10px; color: var(--muted-foreground); }
+  .send { margin-left: auto; background: var(--primary); color: var(--primary-foreground); border-radius: 8px; padding: 4px 10px; font-size: 11px; font-weight: 650; }
+</style>
+<div class="wrap">
+  <div class="card">
+    <h2>产品概念：AI 嵌在 KLayout 里，人不离开画布</h2>
+    <p class="note">给版图师用的工作台仍是 KLayout。右侧对话栏只代理会话和授权；模型在子进程，改图仍走 klink。不是让外面的 Grok / Codex / Claude 接管流程。</p>
+    <div class="flow">
+      <div class="node"><b>版图师</b><span>盯着 GDS，用中文说下一句。工具出现在图旁边，点允许才执行。</span></div>
+      <div class="chev">→</div>
+      <div class="node"><b>Agent Channel</b><span>KLayout 右侧停靠栏。ACP 客户端，不是模型。后端可换 stub / agy / Codex。</span></div>
+      <div class="chev">→</div>
+      <div class="node"><b>klink</b><span>127.0.0.1:8765 确定性改图。坐标默认不进 prompt，PDK 留在本机。</span></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>前端概念：右侧对话栏像 Copilot，画布仍是主角</h2>
+    <p class="note">顶栏选后端；气泡是对话；工具是卡片；授权停在输入框上方。第一次发送会自动接通。</p>
+    <div class="ui">
+      <div class="col left">
+        <div class="ttl">Layers</div>
+        <div>1/0 metal</div>
+        <div>2/0 metal</div>
+        <div>3/0 via</div>
+        <div>7/0 pad</div>
+        <div class="ttl" style="margin-top:14px">Cells</div>
+        <div>00_new</div>
+      </div>
+      <div class="col mid">
+        <div class="menu">File&nbsp;&nbsp;Edit&nbsp;&nbsp;View&nbsp;&nbsp;Tools&nbsp;&nbsp;Macros&nbsp;&nbsp;<b>Agent</b></div>
+        <div class="bar" style="margin-bottom:8px">
+          <span class="chip">Select</span><span class="chip">SEND</span><span class="chip">REC</span><span class="chip">Agent</span>
+        </div>
+        <div class="canvas">
+          <div class="halo"></div>
+          <div class="shape s1"></div>
+          <div class="shape s2"></div>
+        </div>
+        <div class="status">00_new.gds · klink 127.0.0.1:8765 · 高亮只覆盖视口，不写 GDS</div>
+      </div>
+      <div class="right">
+        <div class="head">
+          <div class="dot"></div>
+          <div class="st">等待确认</div>
+          <div class="sel">本地 stub</div>
+          <div class="ghost">断开</div>
+        </div>
+        <div class="feed">
+          <div class="me-row">
+            <div class="cap">你</div>
+            <div class="me">高亮当前视口</div>
+          </div>
+          <div>
+            <div class="cap">Agent</div>
+            <div class="ag">需要你允许这次 klink 调用，未授权不会改图。</div>
+          </div>
+          <div>
+            <div class="cap">工具</div>
+            <div class="tool">高亮当前视口（不改 GDS）</div>
+          </div>
+          <div class="ask">
+            <b>需要你允许这次调用</b>
+            view.highlight · 当前视口覆盖层
+            <div class="btns"><div class="btn">拒绝</div><div class="btn ok">允许</div></div>
+          </div>
+        </div>
+        <div class="composer">
+          <div class="inp">问当前版图，Enter 发送</div>
+          <div class="crow">
+            <div class="hint">不离开画布 · 改图需确认</div>
+            <div class="send">发送</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

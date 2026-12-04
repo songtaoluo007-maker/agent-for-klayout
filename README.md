@@ -1,93 +1,68 @@
-# Agent for Klayout
+# Agent Channel for KLayout
 
+KLayout 内置对话栏（ACP 客户端）。版图师留在画布上，用中文让 AI 辅助查询或指示版图；工具调用必须在侧栏点允许后，才交给已安装的 **klink** 执行。
 
+这不是一个模型，也不是 MCP 的替代品。MCP 仍可给外面的 Agent 用。本插件换的是宿主：对话和授权发生在 KLayout 里。
 
-## Getting started
+## 本机要求
 
-To make it easy for you to get started with GitLab, here's a list of recommended next steps.
+- KLayout 0.30.13（`klayout_app.exe`）
+- klink 0.7.0 salt 插件（`127.0.0.1:8765`）
+- 系统 Python 3.12 + `klink` 客户端包（stub / MCP 子进程用）
+- 默认：DeepSeek 中国开放 API（`https://api.deepseek.com`，模型 `deepseek-flash`）。密钥只放用户环境 `DEEPSEEK_API_KEY`、`%USERPROFILE%\KLayout\agent_channel\config.json` 的 `api_key`，或 Windows 凭据「DeepSeek API Key」，不要写进仓库或 `grain.xml`
+- 可选：本机 `agy`（Antigravity ACP）
+- 可选：本机 Ollama `qwen2.5vl:3b`（`127.0.0.1:11434`，此卡必须 `num_gpu=0` 走 CPU）
 
-Already a pro? Just edit this README.md and make it your own. Want to make it easy? [Use the template at the bottom](#editing-this-readme)!
+## 安装
 
-## Add your files
+在仓库根目录：
 
-* [Create](https://docs.gitlab.com/user/project/repository/web_editor/#create-a-file) or [upload](https://docs.gitlab.com/user/project/repository/web_editor/#upload-a-file) files
-* [Add files using the command line](https://docs.gitlab.com/topics/git/add_files/#add-files-to-a-git-repository) or push an existing Git repository with the following command:
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+会把 `plugin\` 结到 `%USERPROFILE%\KLayout\salt\agent_for_klayout`。然后用**编辑模式**打开 KLayout：
+
+```powershell
+& "$env:APPDATA\KLayout\klayout_app.exe" -e
+```
+
+**Layers** / **Layer Toolbox** 会放到左边（和 Cells 一列，图层与工具箱是两个标签）。右侧整列是 **Agent**。工具栏有 **Agent** 按钮。可以随时把面板拖回去。
+
+## 初版怎么试
+
+1. 打开 KLayout 后侧栏会自动接通默认「DeepSeek」。空状态中间是四个小胶囊（查询版图 / 看全图 / 当前选中 / 读工程），开聊或恢复对话后收起。对话气泡是圆角软底（用户右侧浅灰卡、AI 左侧白卡），不是直角色块。输入框左下角是 **+ 导入文件**、模型（点开是和输入框一样的白底圆角：左边选模型，有思考能力的右边再选强度）、权限。DeepSeek 思考强度按官方 `reasoning_effort` 的 none/low/high/max 发给接口。输入框支持 **Ctrl+V** 粘贴图片或文件（也可拖入），和 **+** 导入一样；图片会随本轮发给模型。GDS/可执行文件仍不导入。点 **+ 添加接口** 可接入其它 OpenAI 兼容 API，密钥只写本机 `config.json`。**完全本地访问**下查图 / 看全图 / 高亮 / 读工程直接执行，不用点允许；截图和上网仍要确认。审批模式下工具仍要点 **允许**。**画矩形 / 画多边形 / 放置单元 / 平移**会在点 **允许** 后写入当前打开的版图（klink `shape.insert_box` / `insert_polygon` / `instance.insert` / `shape.transform`），可撤销，默认不存盘。DeepSeek 全程自己选工具（查单元、查实例、视口、写入），不再靠关键词拦截。复刻优先拷已有单元，不要用几个大矩形冒充焊盘。不发明客户 PDK，不开放 `exec.python`。对话区输出完跟到最新气泡，不回到顶部。导入的是说明/源码文本，会随下一句发给模型；不跑终端、不读多边形坐标、不导入 GDS。视口截图只作辅助。「新对话」清掉本图聊天记录，姓名等事实仍留在 `memory.json`。
+2. 无网或无密钥时可改选「本地 stub」。本机已装 Ollama 时，选「千问 本地」→ 连接。普通闲聊走 `qwen2.5vl:3b`（CPU，可能要几十秒）。「读一下当前工程源码 / 查询当前版图 / 当前选中了什么 / 看全图 / 缩放到选中 / 高亮当前视口 / 撤销 / 搜索 …」按当前权限分级执行。搜索走本机代理 `127.0.0.1:7897` 访问 Bing，只回标题和链接。完整在线模型可改选「Antigravity」（agy）。
+3. 打开一张版图，输入「查询当前版图」→ 点 **允许这次** → 看到单元名和图层数，没有多边形坐标。
+4. 输入「高亮当前视口」→ 允许后画布出现临时框，不写进 GDS。
+
+「agy acp」需要本机已登录 Antigravity。插件会在 `session/new` 里把 `klink_mcp.py` 交给 agy。
+
+千问路径不把模型嵌进 KLayout：侧栏仍是 ACP 客户端，子进程 `qwen_acp.py` 调 `http://127.0.0.1:11434/api/chat`。Ollama 没开时，侧栏会写明连不上，不会卡死 GUI。
+
+## 仓库布局
 
 ```
-cd existing_repo
-git remote add origin http://gitlab.tclres.com:3699/hk-llm/t4-research-projects/agent-for-klayout.git
-git branch -M main
-git push -uf origin main
+plugin/          salt 插件（autorun .lym + QDockWidget ACP 客户端）
+plugin/python/deepseek_acp.py  默认 DeepSeek ACP（开放 API + 本机记忆）
+plugin/python/memory_store.py  按 GDS 隔离的 session.jsonl / memory.json
+plugin/python/stub_acp.py      离线 ACP Agent
+plugin/python/qwen_acp.py      本机千问 ACP（Ollama qwen2.5vl:3b / CPU）
+plugin/python/project_files.py 当前 GDS 工程文本只读沙箱（不是终端）
+plugin/python/access_policy.py 完全本地 / 审批 / 安全 三级授权
+plugin/python/klink_mcp.py     给 agy 用的 klink MCP（只暴露 hello/info/zoom/highlight）
+docs/architecture.md
+docs/user-guide.md          使用文档
+docs/capability-boundary.md 能力边界
+docs/agent-parameters.md    Agent 参数
+docs/test-report-20261202.md 2026-12-02 测试报告
+docs/agent-channel-concept.html
 ```
 
-## Integrate with your tools
+## 边界
 
-* [Set up project integrations](http://gitlab.tclres.com:3699/hk-llm/t4-research-projects/agent-for-klayout/-/settings/integrations)
-
-## Collaborate with your team
-
-* [Invite team members and collaborators](https://docs.gitlab.com/user/project/members/)
-* [Create a new merge request](https://docs.gitlab.com/user/project/merge_requests/creating_merge_requests/)
-* [Automatically close issues from merge requests](https://docs.gitlab.com/user/project/issues/managing_issues/#closing-issues-automatically)
-* [Enable merge request approvals](https://docs.gitlab.com/user/project/merge_requests/approvals/)
-* [Set auto-merge](https://docs.gitlab.com/user/project/merge_requests/auto_merge/)
-
-## Test and Deploy
-
-Use the built-in continuous integration in GitLab.
-
-* [Get started with GitLab CI/CD](https://docs.gitlab.com/ci/quick_start/)
-* [Analyze your code for known vulnerabilities with Static Application Security Testing (SAST)](https://docs.gitlab.com/user/application_security/sast/)
-* [Deploy to Kubernetes, Amazon EC2, or Amazon ECS using Auto Deploy](https://docs.gitlab.com/topics/autodevops/requirements/)
-* [Use pull-based deployments for improved Kubernetes management](https://docs.gitlab.com/user/clusters/agent/)
-* [Set up protected environments](https://docs.gitlab.com/ci/environments/protected_environments/)
-
-***
-
-# Editing this README
-
-When you're ready to make this README your own, just edit this file and use the handy template below (or feel free to structure it however you want - this is just a starting point!). Thanks to [makeareadme.com](https://www.makeareadme.com/) for this template.
-
-## Suggestions for a good README
-
-Every project is different, so consider which of these sections apply to yours. The sections used in the template are suggestions for most open source projects. Also keep in mind that while a README can be too long and detailed, too long is better than too short. If you think your README is too long, consider utilizing another form of documentation rather than cutting out information.
-
-## Name
-Choose a self-explaining name for your project.
-
-## Description
-Let people know what your project can do specifically. Provide context and add a link to any reference visitors might be unfamiliar with. A list of Features or a Background subsection can also be added here. If there are alternatives to your project, this is a good place to list differentiating factors.
-
-## Badges
-On some READMEs, you may see small images that convey metadata, such as whether or not all the tests are passing for the project. You can use Shields to add some to your README. Many services also have instructions for adding a badge.
-
-## Visuals
-Depending on what you are making, it can be a good idea to include screenshots or even a video (you'll frequently see GIFs rather than actual videos). Tools like ttygif can help, but check out Asciinema for a more sophisticated method.
-
-## Installation
-Within a particular ecosystem, there may be a common way of installing things, such as using Yarn, NuGet, or Homebrew. However, consider the possibility that whoever is reading your README is a novice and would like more guidance. Listing specific steps helps remove ambiguity and gets people to using your project as quickly as possible. If it only runs in a specific context like a particular programming language version or operating system or has dependencies that have to be installed manually, also add a Requirements subsection.
-
-## Usage
-Use examples liberally, and show the expected output if you can. It's helpful to have inline the smallest example of usage that you can demonstrate, while providing links to more sophisticated examples if they are too long to reasonably include in the README.
-
-## Support
-Tell people where they can go to for help. It can be any combination of an issue tracker, a chat room, an email address, etc.
-
-## Roadmap
-If you have ideas for releases in the future, it is a good idea to list them in the README.
-
-## Contributing
-State if you are open to contributions and what your requirements are for accepting them.
-
-For people who want to make changes to your project, it's helpful to have some documentation on how to get started. Perhaps there is a script that they should run or some environment variables that they need to set. Make these steps explicit. These instructions could also be useful to your future self.
-
-You can also document commands to lint the code or run tests. These steps help to ensure high code quality and reduce the likelihood that the changes inadvertently break something. Having instructions for running tests is especially helpful if it requires external setup, such as starting a Selenium server for testing in a browser.
-
-## Authors and acknowledgment
-Show your appreciation to those who have contributed to the project.
-
-## License
-For open source projects, say how it is licensed.
-
-## Project status
-If you have run out of energy or time for your project, put a note at the top of the README saying that development has slowed down or stopped completely. Someone may choose to fork your project or volunteer to step in as a maintainer or owner, allowing your project to keep going. You can also make an explicit request for maintainers.
+- 不改 KLayout C++。
+- 不把 `pya.Plugin` 当成聊天窗。
+- 不重写 klink。
+- 初版不删除图形、不跑任意 `exec`、不发明客户 PDK。
+- 老师的 GitLab `http://10.120.105.214:3699/hk-llm/t4-research-projects/agent-for-klayout` 可通后再推。
