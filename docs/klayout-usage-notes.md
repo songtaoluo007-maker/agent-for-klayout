@@ -72,6 +72,8 @@ DRC 在 Tools → DRC，要自己写脚本。Agent 不跑 DRC，也没有客户�
 
 放大用右键拉框或滚轮。挪画面按住 Shift 再右键拖，不改图形。整个窗口转一下：Display → Global Transformation，只改看的方向。两个窗口一起动：View → Synchronized Views。两张图叠在同一个窗口：File → Open in Same Panel。所有层一起关：层列表右键 Hide All / Show All / Show Only Selected。层的斜线、点状在 Layer Toolbox 里改，不进 GDS，也不是铺填充。选中的几块并成一块：Edit → Selection → Merge Shapes。原地再来一份：Edit → Duplicate。按名字找单元：Display → Select Cell。输入坐标跳过去：Display → Goto Position。
 
+尺子的颜色和样式在 Edit → Ruler and annotations setup，不改版图。空层会变灰，层列表右键 Hide Empty Layers 只是藏起来，不是 Clear Layer。层看得见但点不中：右键 Make invalid，改回来用 Make valid。打开上次的书签和层颜色：File → Restore Session（.lys），不是保存版图。单元库在左边 Cells 下面的 Library View。按列表翻图形或实例：Tools → Browse Shapes / Browse Instances。读入单位和层映射：File → Reader Options。
+
 ## 本机 Agent 改图时另外容易踩的
 
 - 写入走已装的 **klink 0.7.0**（`127.0.0.1:8765`），侧栏点允许之后才执行。不要重写 klink。

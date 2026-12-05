@@ -347,6 +347,37 @@ _ANSWER_GOTO = (
     "输入坐标跳过去：Display → Goto Position。"
     "本助手不能替你填这个框。"
 )
+_ANSWER_RULER_STYLE = (
+    "尺子的颜色、样式和吸点：Edit → Ruler and annotations setup。"
+    "这只改尺子怎么画，不改版图。本助手不能替你改。"
+)
+_ANSWER_EMPTY = (
+    "空层会变灰。层列表右键 Hide Empty Layers 可以把空层藏起来。"
+    "要按当前窗口判断有没有图形：Test For Shapes in View。"
+    "这只影响看图，不是 Clear Layer，不删图形。本助手不能替你点。"
+)
+_ANSWER_INVALID = (
+    "层看得见但点不中：层列表里对它右键 Make invalid，旁边会有一个小 x。"
+    "改回来用 Make valid。这不是只读模式，图形还在。"
+    "本助手不能替你改这一项。"
+)
+_ANSWER_SESSION = (
+    "打开上次的窗口、书签和层颜色：File → Restore Session，文件是 .lys。"
+    "保存用 File → Save Session。这不是「保存版图」，不写 GDS。"
+    "本助手不能替你恢复会话。"
+)
+_ANSWER_LIBRARY = (
+    "单元库在左边 Cells 下面的 Library View。可以从库里拖到版图，含 PCell。"
+    "本助手不能从库里放，只能对已经在这张图里的单元用 insert_instance。"
+)
+_ANSWER_BROWSE = (
+    "按列表翻图形：Tools → Browse Shapes。翻实例：Tools → Browse Instances。"
+    "本助手不能替你开这两个框。"
+)
+_ANSWER_READER = (
+    "读入时的单位和层映射：File → Reader Options。"
+    "DXF 错 1000 倍就看里面的 DXF 页。本助手不改读入选项。"
+)
 
 _HOWTO = (
     (re.compile(r"层次.{0,16}(没了|看不见|看不到|不见了|消失)|阵列.{0,8}(没了|看不见|看不到|不见了)|hierarchy\s*levels?|层次在哪|显示层次|(?<![A-Za-z])levels(?![A-Za-z])", re.I), _ANSWER_LEVELS),
@@ -355,11 +386,19 @@ _HOWTO = (
         r"清掉尺子|清尺子|尺子怎么清|清除尺子|清空尺子|clear\s*all\s*rulers",
         re.I,
     ), _ANSWER_CLEAR_RULER),
+    (re.compile(
+        r"尺子样式|尺子颜色|尺子怎么设|ruler\s*propert",
+        re.I,
+    ), _ANSWER_RULER_STYLE),
     (re.compile(r"尺子|怎么量距离|怎么量尺寸|量一下间距|量间距|(?<![A-Za-z])ruler(?![A-Za-z])", re.I), _ANSWER_RULER),
     (re.compile(
         r"关掉所有层|所有层都关|层全关|只显示选中的层|只显示选中层|hide\s*all|show\s*only\s*selected",
         re.I,
     ), _ANSWER_HIDE_ALL),
+    (re.compile(
+        r"隐藏空层|空层怎么|哪些层是空|没用到的层|灰色的层|灰掉的层|层变灰|hide\s*empty",
+        re.I,
+    ), _ANSWER_EMPTY),
     (re.compile(r"隐藏.{0,6}层|层显示|层开关|只看某一层|关掉.{0,8}层", re.I), _ANSWER_LAYER_VIS),
     (re.compile(r"阵列.{0,10}重叠|重叠.{0,10}阵列|阵列.{0,6}叠|周期.{0,8}(太小|小于)|间距.{0,6}小于|间距太小|小于单元", re.I), _ANSWER_ARRAY),
     (re.compile(
@@ -531,6 +570,23 @@ _HOWTO = (
         r"坐标怎么输入|怎么输入坐标|跳到坐标怎么|goto\s*position",
         re.I,
     ), _ANSWER_GOTO),
+    (re.compile(
+        r"层点不中|层选不中|层不能选|无效层|make\s*invalid|层上有个x|层上有个叉",
+        re.I,
+    ), _ANSWER_INVALID),
+    (re.compile(
+        r"恢复会话|打开会话|restore\s*session|\.lys",
+        re.I,
+    ), _ANSWER_SESSION),
+    (re.compile(
+        r"单元库|库视图|从库里拖|library\s*view",
+        re.I,
+    ), _ANSWER_LIBRARY),
+    (re.compile(
+        r"图形浏览器|实例浏览器|browse\s*shapes|browse\s*instances",
+        re.I,
+    ), _ANSWER_BROWSE),
+    (re.compile(r"读入选项|reader\s*options", re.I), _ANSWER_READER),
 )
 
 _REFUSE = (

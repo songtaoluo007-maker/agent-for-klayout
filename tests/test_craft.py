@@ -486,6 +486,56 @@ def test_dispatch_howto_mouse_and_overlay():
     assert dispatch("保存版图") is None
 
 
+def test_dispatch_howto_empty_layer_and_library():
+    style = dispatch("尺子样式怎么改")
+    assert style is not None
+    assert "annotations setup" in style.spoken
+    measure = dispatch("尺子怎么用")
+    assert measure is not None
+    assert "µm" in measure.spoken
+    assert "annotations setup" not in measure.spoken
+    empty = dispatch("没用到的层")
+    assert empty is not None
+    assert "Hide Empty Layers" in empty.spoken
+    one = dispatch("怎么隐藏一层")
+    assert one is not None
+    assert "Hide Empty" not in one.spoken
+    wiped = dispatch("清空一层")
+    assert wiped is not None
+    assert "Clear Layer" in wiped.spoken
+    stuck = dispatch("层点不中")
+    assert stuck is not None
+    assert "Make invalid" in stuck.spoken
+    readonly = dispatch("为什么改不了图")
+    assert readonly is not None
+    assert "编辑模式" in readonly.spoken
+    assert "Make invalid" not in readonly.spoken
+    session = dispatch("恢复会话")
+    assert session is not None
+    assert "Restore Session" in session.spoken
+    saved = dispatch("怎么保存会话")
+    assert saved is not None
+    assert "Save Session" in saved.spoken
+    assert "Restore Session" not in saved.spoken
+    lib = dispatch("单元库在哪")
+    assert lib is not None
+    assert "Library View" in lib.spoken
+    browse = dispatch("图形浏览器在哪")
+    assert browse is not None
+    assert "Browse Shapes" in browse.spoken
+    reader = dispatch("读入选项在哪")
+    assert reader is not None
+    assert "Reader Options" in reader.spoken
+    dxf = dispatch("dxf为什么错1000倍")
+    assert dxf is not None
+    assert "1000" in dxf.spoken
+    assert dispatch("有哪些层") is None
+    assert dispatch("有哪些实例") is None
+    assert dispatch("怎么平移") is None
+    assert dispatch("怎么镜像") is None
+    assert dispatch("保存版图") is None
+
+
 def test_dispatch_howto_oasis_and_levels():
     oasis = dispatch("OASIS 和 GDS 有什么区别")
     assert isinstance(oasis, CraftHit)
