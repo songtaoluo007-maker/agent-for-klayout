@@ -541,6 +541,89 @@ _ANSWER_PANELS = (
     "View → Bookmarks 是书签列表，View → Layer Toolbox 是层花纹。"
     "只是把面板打开，不改图。本助手不能替你拖面板。"
 )
+_ANSWER_CLOSE = (
+    "关掉当前这张图：File → Close。"
+    "关掉打开的每一张：File → Close All。"
+    "这不是关层。层全关是层列表右键 Hide All。"
+    "本助手不能替你关文件。"
+)
+_ANSWER_CLONE = (
+    "把当前窗口再复制一份：File → Clone Panel。"
+    "另开一个空窗口是 File → New Panel，或 File → Open in New Panel。"
+    "本助手不能替你复制窗口。"
+)
+_ANSWER_PULL = (
+    "把其他窗口里的版图收进当前这张：File → Pull In Other Layout。"
+    "这是拷进当前文件，不是 File → Open in Same Panel 那种叠着看。"
+    "本助手不能替你拉。"
+)
+_ANSWER_SAVE_ALL = (
+    "把打开的文件都存盘：File → Save All。"
+    "只存当前这张，仍要精确说「保存版图」，侧栏点允许后才写。"
+    "本助手不会因为这句话去存盘。"
+)
+_ANSWER_REFRESH_LIB = (
+    "单元库内容变了要重读：File → Refresh Libraries。"
+    "这不是 File → Reload，也不打开 Library View。"
+    "本助手不能替你刷新库。"
+)
+_ANSWER_LOAD_LYP = (
+    "读入一套层颜色：File → Load Layer Properties。"
+    "最近用过的在 File → Recent Layer Properties。"
+    "存回去仍是 File → Save Layer Properties。只改显示，不改图形。"
+    "本助手不能替你读。"
+)
+_ANSWER_RECENT_SESSION = (
+    "最近的会话文件：File → Recent Sessions。"
+    "指定打开一个 .lys 仍是 File → Restore Session。"
+    "本助手不能替你打开。"
+)
+_ANSWER_UNDO_LIST = (
+    "从列表里挑一步撤销：Edit → Undo by List。"
+    "重做列表是 Edit → Redo by List。"
+    "直接退回上一步仍是打「撤销」。本助手不能替你点这个列表。"
+)
+_ANSWER_PACKAGES = (
+    "安装或更新 KLayout 软件包：Tools → Manage Packages。"
+    "这是 Salt 包管理，不是 Tools → Manage Technologies，也不是宏。"
+    "本助手不能替你装包。"
+)
+_ANSWER_NO_STIPPLE = (
+    "看图时不要斜线和点状：View → Show Layers Without Fill。"
+    "这只改显示。层花纹本身在 Layer Toolbox，铺假填充是 Edit → Utilities → Fill。"
+    "本助手不能替你改这个开关。"
+)
+_ANSWER_VIS_FOLLOWS = (
+    "点中哪一层就显示哪一层：层列表右键勾 Visibility Follows Selection。"
+    "只显示一次选中的层是右键 Show Only Selected，不是这个开关。"
+    "本助手不能替你勾。"
+)
+_ANSWER_TOP_OBJECTS = (
+    "选择时只点到最上面的对象：View → Select Top Level Objects。"
+    "这不是把单元 Display → Show As New Top，也不是层次里的 Top Level Only。"
+    "本助手不能替你改这个开关。"
+)
+_ANSWER_SEL_BOOL = (
+    "只对选中的图形做运算：Edit → Selection 里，"
+    "交是 Intersection - Others With First，"
+    "减是 Subtraction - Others From First，"
+    "按第一块切开内外是 Separate - First into Inside/Outside Others。"
+    "整层运算仍是 Edit → Layer → Boolean Operations。"
+    "并成一块仍是 Merge Shapes。本助手不会做这些运算。"
+)
+_ANSWER_AREA_PERI = (
+    "选中图形的面积和周长一起算：Edit → Selection → Area and Perimeter。"
+    "重叠的块会并成一次再算。单个图形的属性框仍是 Edit → Properties。"
+    "本助手不能替你算。"
+)
+_ANSWER_LAYOUT_XFORM = (
+    "整张版图一起变，不是只改选中，也不是只转画面："
+    "Edit → Layout 里，左右翻是 Flip Horizontally，上下翻是 Flip Vertically，"
+    "顺时针是 Rotate Clockwise，逆时针是 Rotate Counterclockwise，"
+    "任意角度是 Rotation By Angle，按比例是 Scale，挪开一段是 Move By。"
+    "只转看的方向用 Display → Global Transformation。"
+    "本助手不能改整张版图的方向和比例。"
+)
 
 _HOWTO = (
     (re.compile(r"层次.{0,16}(没了|看不见|看不到|不见了|消失)|阵列.{0,8}(没了|看不见|看不到|不见了)|hierarchy\s*levels?|层次在哪|显示层次|层次加一级|层次减一级|层次只看顶层|(?<![A-Za-z])levels(?![A-Za-z])|(?<![A-Za-z])full\s*hierarchy(?![A-Za-z])|(?<![A-Za-z])box\s*only(?![A-Za-z])|(?<![A-Za-z])top\s*level\s*only(?![A-Za-z])|increment\s*hierarchy", re.I), _ANSWER_LEVELS),
@@ -572,6 +655,10 @@ _HOWTO = (
         r"oasis|(?<![A-Za-z])oas(?![A-Za-z])|gds.{0,8}(?:和|vs|还是).{0,8}oas|oas.{0,8}(?:和|vs|还是).{0,8}gds|只要\s*gds|海德堡|heidelberg",
         re.I,
     ), _ANSWER_OASIS),
+    (re.compile(
+        r"只选顶层对象|只选最上面的对象|(?<![A-Za-z])select\s*top\s*level\s*objects(?![A-Za-z])",
+        re.I,
+    ), _ANSWER_TOP_OBJECTS),
     (re.compile(r"edit\s*in\s*place|就地编辑|改一个.{0,6}全变|点进去.{0,6}全变|点进.{0,12}全变|全部都变|全都变了|所有实例一起|旋转实例|实例.{0,4}转|改旋转", re.I), _ANSWER_EDIT),
     (re.compile(r"改实例|实例属性|select\s*top\s*level|层次.*(阵列|实例)|阵列行列|改阵列的行列|行列怎么改|实例还是单元|单元还是实例|level\s*1(?!\d)", re.I), _ANSWER_EDIT),
     (re.compile(r"阵列.{0,8}(?:层(?!次)|图层)|把.{0,6}(?:层(?!次)|图层).{0,8}阵列|(?:层(?!次)|图层).{0,8}阵列", re.I), _ANSWER_ARRAY),
@@ -584,9 +671,17 @@ _HOWTO = (
     (re.compile(r"画圆|圆形|圆怎么画|圆变成|变成静态|静态单元|static\s*cell|pcell|basic\.circle|没有圆", re.I), _ANSWER_CIRCLE),
     (re.compile(r"阵列里的?(一颗|一个|单个)|拆阵列|打散阵列|resolve\s*arrays|cell\s*variants|做个?副本", re.I), _ANSWER_AREF),
     (re.compile(r"复制粘贴|copy\s*paste|实例和单元|单元和实例|cell.{0,4}instance", re.I), _ANSWER_INSTANCE),
+    (re.compile(
+        r"读入层属性|载入层属性|加载层属性|(?<![A-Za-z])load\s*layer\s*propert",
+        re.I,
+    ), _ANSWER_LOAD_LYP),
     (re.compile(r"层颜色|层属性|\.lyp|(?<![A-Za-z])lyp(?![A-Za-z])|layer\s*propert|保存会话|save\s*session", re.I), _ANSWER_LYP),
     (re.compile(r"(?<![A-Za-z])dbu(?![A-Za-z])|数据库单位|坐标单位|显示单位|单位是微米|单位是\s*um|微米还是纳米", re.I), _ANSWER_DBU),
     (re.compile(r"默认存盘|默认.{0,4}保存|会不会.{0,6}(?:保存|存盘)|会自动保存|不保存|存盘|没存|未保存|星号|save_gds", re.I), _ANSWER_SAVE),
+    (re.compile(
+        r"撤销列表|重做列表|(?<![A-Za-z])undo\s*by\s*list(?![A-Za-z])|(?<![A-Za-z])redo\s*by\s*list(?![A-Za-z])",
+        re.I,
+    ), _ANSWER_UNDO_LIST),
     (re.compile(r"重做|(?<![A-Za-z])redo(?![A-Za-z])", re.I), _ANSWER_REDO),
     (re.compile(r"cells在哪|层面板|窗口左边|右边栏|面板在哪", re.I), _ANSWER_PANES),
     (re.compile(
@@ -603,6 +698,10 @@ _HOWTO = (
     ), _ANSWER_DELETE_CELL),
     (re.compile(r"怎么删除|删掉选中|(?<![A-Za-z])delete(?![A-Za-z])", re.I), _ANSWER_DELETE),
     (re.compile(r"编辑模式|viewer\s*only|只读查看|只读模式|改不了图|改不了版图|进不了编辑", re.I), _ANSWER_EDIT_MODE),
+    (re.compile(
+        r"选中做交集|选中相减|选中切开|(?<![A-Za-z])intersection\s*-\s*others(?![A-Za-z])|(?<![A-Za-z])subtraction\s*-\s*others(?![A-Za-z])|(?<![A-Za-z])separate\s*-\s*first(?![A-Za-z])",
+        re.I,
+    ), _ANSWER_SEL_BOOL),
     (re.compile(
         r"布尔|层运算|合并多边形|合并图形|版图对比|两张版图|两张图怎么比|(?<![A-Za-z])xor(?![A-Za-z])|(?<![A-Za-z])boolean(?![A-Za-z])|diff\s*tool",
         re.I,
@@ -685,6 +784,10 @@ _HOWTO = (
         r"用户属性|(?<![A-Za-z])user\s*properties(?![A-Za-z])",
         re.I,
     ), _ANSWER_USER_PROPS),
+    (re.compile(
+        r"面积和周长|周长和面积|(?<![A-Za-z])area\s*and\s*perimeter(?![A-Za-z])",
+        re.I,
+    ), _ANSWER_AREA_PERI),
     (re.compile(r"属性怎么|怎么看属性|图形属性|面积怎么|怎么量面积|周长怎么", re.I), _ANSWER_PROPS),
     (re.compile(
         r"文字不显示|文字看不见|文字怎么显示|字看不见|字不显示|show\s*texts",
@@ -782,9 +885,17 @@ _HOWTO = (
         re.I,
     ), _ANSWER_INVALID),
     (re.compile(
+        r"最近的会话|最近打开的会话|(?<![A-Za-z])recent\s*sessions(?![A-Za-z])",
+        re.I,
+    ), _ANSWER_RECENT_SESSION),
+    (re.compile(
         r"恢复会话|打开会话|restore\s*session|\.lys",
         re.I,
     ), _ANSWER_SESSION),
+    (re.compile(
+        r"刷新单元库|单元库刷新|(?<![A-Za-z])refresh\s*libraries(?![A-Za-z])",
+        re.I,
+    ), _ANSWER_REFRESH_LIB),
     (re.compile(
         r"单元库|库视图|从库里拖|library\s*view",
         re.I,
@@ -880,6 +991,38 @@ _HOWTO = (
         r"层来源|显示来源|改这一行指向|(?<![A-Za-z])select\s*source(?![A-Za-z])",
         re.I,
     ), _ANSWER_SOURCE),
+    (re.compile(
+        r"关掉这张图|关掉当前这张|关掉所有版图|关掉全部版图|(?<![A-Za-z])close\s*all(?![A-Za-z])",
+        re.I,
+    ), _ANSWER_CLOSE),
+    (re.compile(
+        r"克隆当前面板|克隆面板|复制当前窗口|(?<![A-Za-z])clone\s*panel(?![A-Za-z])",
+        re.I,
+    ), _ANSWER_CLONE),
+    (re.compile(
+        r"把其他版图拉进来|拉入其他版图|(?<![A-Za-z])pull\s*in\s*other(?![A-Za-z])",
+        re.I,
+    ), _ANSWER_PULL),
+    (re.compile(
+        r"全部保存|保存所有|存所有打开的|所有打开的一起写盘|(?<![A-Za-z])save\s*all(?![A-Za-z])",
+        re.I,
+    ), _ANSWER_SAVE_ALL),
+    (re.compile(
+        r"管理软件包|管理插件包|(?<![A-Za-z])manage\s*packages(?![A-Za-z])",
+        re.I,
+    ), _ANSWER_PACKAGES),
+    (re.compile(
+        r"层不要花纹|显示时不要斜线|(?<![A-Za-z])show\s*layers\s*without\s*fill(?![A-Za-z])",
+        re.I,
+    ), _ANSWER_NO_STIPPLE),
+    (re.compile(
+        r"选中层跟着显示|点中哪层就显示|(?<![A-Za-z])visibility\s*follows\s*selection(?![A-Za-z])",
+        re.I,
+    ), _ANSWER_VIS_FOLLOWS),
+    (re.compile(
+        r"整张版图左右翻|整张版图上下翻|整图按角度转|整张版图缩放|整图挪开一段|(?<![A-Za-z])flip\s*horizontally(?![A-Za-z])|(?<![A-Za-z])rotation\s*by\s*angle(?![A-Za-z])",
+        re.I,
+    ), _ANSWER_LAYOUT_XFORM),
 )
 
 _REFUSE = (

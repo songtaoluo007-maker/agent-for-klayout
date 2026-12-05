@@ -791,6 +791,149 @@ def test_dispatch_howto_selection_file_and_hierarchy():
     assert dispatch("上边") is None
 
 
+def test_dispatch_howto_file_close_and_layout_ops():
+    closed = dispatch("关掉这张图")
+    assert closed is not None
+    assert "Close" in closed.spoken
+    assert "Hide All" in closed.spoken
+    every = dispatch("关掉所有版图")
+    assert every is not None
+    assert "Close All" in every.spoken
+    hidden = dispatch("关掉所有层")
+    assert hidden is not None
+    assert "Hide All" in hidden.spoken
+    assert "Close" not in hidden.spoken
+    cloned = dispatch("复制当前窗口")
+    assert cloned is not None
+    assert "Clone Panel" in cloned.spoken
+    panel = dispatch("再开一个窗口")
+    assert panel is not None
+    assert "New Panel" in panel.spoken
+    assert "Clone Panel" not in panel.spoken
+    pulled = dispatch("把其他版图拉进来")
+    assert pulled is not None
+    assert "Pull In Other Layout" in pulled.spoken
+    compared = dispatch("两张版图怎么比")
+    assert compared is not None
+    assert "Pull In" not in compared.spoken
+    saved = dispatch("存所有打开的")
+    assert saved is not None
+    assert "Save All" in saved.spoken
+    asked = dispatch("怎么全部保存")
+    assert asked is not None
+    assert "Save All" in asked.spoken
+    assert dispatch("保存版图") is None
+    session_save = dispatch("怎么保存会话")
+    assert session_save is not None
+    assert "Save All" not in session_save.spoken
+    libs = dispatch("刷新单元库")
+    assert libs is not None
+    assert "Refresh Libraries" in libs.spoken
+    library = dispatch("单元库")
+    assert library is not None
+    assert "Library" in library.spoken
+    assert "Refresh Libraries" not in library.spoken
+    colors = dispatch("读入层属性")
+    assert colors is not None
+    assert "Load Layer Properties" in colors.spoken
+    stored = dispatch("层属性怎么存")
+    assert stored is not None
+    assert "Save Layer Properties" in stored.spoken
+    assert "Load Layer Properties" not in stored.spoken
+    reader = dispatch("读入选项")
+    assert reader is not None
+    assert "Reader Options" in reader.spoken
+    assert "Load Layer" not in reader.spoken
+    recent = dispatch("最近的会话")
+    assert recent is not None
+    assert "Recent Sessions" in recent.spoken
+    opened = dispatch("打开会话")
+    assert opened is not None
+    assert "Restore Session" in opened.spoken
+    assert "Recent Sessions" not in opened.spoken
+    files = dispatch("最近打开的文件")
+    assert files is not None
+    assert "Open Recent" in files.spoken
+    assert "Recent Sessions" not in files.spoken
+    listed = dispatch("撤销列表")
+    assert listed is not None
+    assert "Undo by List" in listed.spoken
+    again = dispatch("重做列表")
+    assert again is not None
+    assert "Redo by List" in again.spoken
+    redo = dispatch("重做")
+    assert redo is not None
+    assert "Redo by List" not in redo.spoken
+    assert dispatch("撤销") is None
+    assert dispatch("撤销上一步") is None
+    packs = dispatch("管理软件包")
+    assert packs is not None
+    assert "Manage Packages" in packs.spoken
+    plain = dispatch("层不要花纹")
+    assert plain is not None
+    assert "Show Layers Without Fill" in plain.spoken
+    stipple = dispatch("层花纹")
+    assert stipple is not None
+    assert "Layer Toolbox" in stipple.spoken
+    assert "Without Fill" not in stipple.spoken
+    follow = dispatch("选中层跟着显示")
+    assert follow is not None
+    assert "Visibility Follows Selection" in follow.spoken
+    only = dispatch("只显示选中的层")
+    assert only is not None
+    assert "Show Only Selected" in only.spoken
+    assert "Visibility Follows" not in only.spoken
+    top_hit = dispatch("只选顶层对象")
+    assert top_hit is not None
+    assert "Select Top Level Objects" in top_hit.spoken
+    levels = dispatch("层次只看顶层")
+    assert levels is not None
+    assert "Top Level Only" in levels.spoken
+    assert "Select Top Level Objects" not in levels.spoken
+    as_top = dispatch("当顶层")
+    assert as_top is not None
+    assert "Show As New Top" in as_top.spoken
+    assert "Select Top Level Objects" not in as_top.spoken
+    crossed = dispatch("选中做交集")
+    assert crossed is not None
+    assert "Intersection - Others With First" in crossed.spoken
+    cut = dispatch("选中相减")
+    assert cut is not None
+    assert "Subtraction - Others From First" in cut.spoken
+    merged = dispatch("怎么合并多边形")
+    assert merged is not None
+    assert "Intersection - Others" not in merged.spoken
+    both = dispatch("面积和周长")
+    assert both is not None
+    assert "Area and Perimeter" in both.spoken
+    area = dispatch("面积怎么看")
+    assert area is not None
+    assert "Properties" in area.spoken
+    assert "Area and Perimeter" not in area.spoken
+    flipped = dispatch("整张版图左右翻")
+    assert flipped is not None
+    assert "Flip Horizontally" in flipped.spoken
+    assert "Global Transformation" in flipped.spoken
+    view_turn = dispatch("画面转一下")
+    assert view_turn is not None
+    assert "Global Transformation" in view_turn.spoken
+    assert "Flip Horizontally" not in view_turn.spoken
+    assert dispatch("怎么放大") is None
+    assert dispatch("怎么平移") is None
+    assert dispatch("怎么镜像") is None
+    assert dispatch("水平翻转") is None
+    assert dispatch("怎么对齐") is None
+    assert dispatch("无填充怎么看") is None
+    assert dispatch("保存版图") is None
+    assert dispatch("上边") is None
+    assert dispatch("有哪些单元") is None
+    assert dispatch("怎么打平") is not None
+    assert dispatch("怎么打平").kind == "refuse"
+    new_cell = dispatch("新建单元")
+    assert new_cell is not None
+    assert new_cell.kind == "refuse"
+
+
 def test_dispatch_howto_oasis_and_levels():
     oasis = dispatch("OASIS 和 GDS 有什么区别")
     assert isinstance(oasis, CraftHit)
