@@ -182,10 +182,50 @@ _ANSWER_PATH = (
     "本助手没有画路径的工具。"
     "要多边形就给出至少 3 个 µm 顶点，例如：画多边形 0,0 30,0 15,25 到 2/0。"
 )
+_ANSWER_CLEAR_RULER = (
+    "清掉尺子：先选中再按 Delete，或一次清光用 Edit → Clear All Rulers。"
+    "尺子不进 GDS。本助手不能替你清。"
+)
+_ANSWER_LAYER_CLEAR = (
+    "清掉一层里的图形：Edit → Layer → Clear Layer，可按当前 cell、顺着层次或全部 cell。"
+    "整层复制：Edit → Layer → Copy Layer。删掉层条目：Edit → Layer → Delete Layer。"
+    "这和隐藏显示不是一回事，隐藏不改 GDS。"
+    "本助手不能清层、复制整层或删层。"
+)
+_ANSWER_SIZE = (
+    "整层胀缩在 Edit → Layer → Size。正数胀、负数缩，单位是 µm。"
+    "本助手不会偏置，也不会按客户规则去加大。"
+)
+_ANSWER_ROUND = (
+    "倒圆角：先选中直角图形，再 Edit → Selection → Round Corners。"
+    "这不是画圆。本助手不能倒角，也不能 insert_pcell。"
+)
+_ANSWER_SEARCH = (
+    "按条件找图形或单元：Edit → Search and Replace。"
+    "可以限定当前 cell、层、面积。"
+    "本助手不能替你开这个框，也不会按搜到的结果改图。"
+)
+_ANSWER_FILL = (
+    "填充在 Edit → Utilities → Fill，用一个已有单元按间距铺满区域。"
+    "本助手不铺 dummy fill，也没有客户密度规则。"
+)
+_ANSWER_SELECT_ALL = (
+    "全选是 Edit → Select All。取消全选是 Unselect All。"
+    "本助手只能按一个框选，不能替你全选。"
+)
+_ANSWER_PROPS = (
+    "选中后看属性：Edit → Properties。面积和周长在这个框里。"
+    "换层不在这里，用 Edit → Selection → Change Layer。"
+    "本助手不能替你开属性框。"
+)
 
 _HOWTO = (
     (re.compile(r"层次.{0,16}(没了|看不见|看不到|不见了|消失)|阵列.{0,8}(没了|看不见|看不到|不见了)|hierarchy\s*levels?|层次在哪|显示层次|(?<![A-Za-z])levels(?![A-Za-z])", re.I), _ANSWER_LEVELS),
     (re.compile(r"点工具栏|工具栏.{0,8}(画|点)|box\s*工具|box\s*模式|move\s*模式|select\s*模式|选择模式|移动模式|鼠标模式|select\s*/\s*move", re.I), _ANSWER_TOOLBAR),
+    (re.compile(
+        r"清掉尺子|清尺子|尺子怎么清|清除尺子|清空尺子|clear\s*all\s*rulers",
+        re.I,
+    ), _ANSWER_CLEAR_RULER),
     (re.compile(r"尺子|怎么量距离|怎么量尺寸|量一下间距|量间距|(?<![A-Za-z])ruler(?![A-Za-z])", re.I), _ANSWER_RULER),
     (re.compile(r"隐藏.{0,6}层|层显示|层开关|只看某一层|关掉.{0,8}层", re.I), _ANSWER_LAYER_VIS),
     (re.compile(r"阵列.{0,10}重叠|重叠.{0,10}阵列|阵列.{0,6}叠|周期.{0,8}(太小|小于)|间距.{0,6}小于|间距太小|小于单元", re.I), _ANSWER_ARRAY),
@@ -206,6 +246,10 @@ _HOWTO = (
     (re.compile(r"默认存盘|默认.{0,4}保存|会不会.{0,6}(?:保存|存盘)|会自动保存|不保存|存盘|没存|未保存|星号|save_gds", re.I), _ANSWER_SAVE),
     (re.compile(r"重做|(?<![A-Za-z])redo(?![A-Za-z])", re.I), _ANSWER_REDO),
     (re.compile(r"cells在哪|层面板|窗口左边|右边栏|面板在哪", re.I), _ANSWER_PANES),
+    (re.compile(
+        r"清空一层|清掉这一层|清层|清空这层|复制一层|整层复制|复制整层|删掉这一层|删除这一层|删层|clear\s*layer|copy\s*layer|delete\s*layer",
+        re.I,
+    ), _ANSWER_LAYER_CLEAR),
     (re.compile(r"怎么删除|删掉选中|(?<![A-Za-z])delete(?![A-Za-z])", re.I), _ANSWER_DELETE),
     (re.compile(r"编辑模式|viewer\s*only|只读查看|只读模式|改不了图|改不了版图|进不了编辑", re.I), _ANSWER_EDIT_MODE),
     (re.compile(
@@ -245,13 +289,31 @@ _HOWTO = (
         r"路径怎么|怎么画路径|走线怎么|(?<![A-Za-z])path(?![A-Za-z])",
         re.I,
     ), _ANSWER_PATH),
+    (re.compile(
+        r"偏置|胀大|图形怎么?加大|图形怎么?缩小|整层加大|整层缩小|层怎么?加大|层怎么?缩小|(?<![A-Za-z])sizing(?![A-Za-z])",
+        re.I,
+    ), _ANSWER_SIZE),
+    (re.compile(r"倒角|圆角|倒圆角|round\s*corners", re.I), _ANSWER_ROUND),
+    (re.compile(
+        r"搜索替换|查找替换|查找图形|搜索图形|search\s*and\s*replace",
+        re.I,
+    ), _ANSWER_SEARCH),
+    (re.compile(
+        r"(?<![不无])填充|假填充|金属填充|dummy\s*fill|(?<![A-Za-z])tiling(?![A-Za-z])",
+        re.I,
+    ), _ANSWER_FILL),
+    (re.compile(
+        r"(?<![完安])全选|取消全选|(?<![A-Za-z])select\s*all(?![A-Za-z])|(?<![A-Za-z])unselect(?![A-Za-z])",
+        re.I,
+    ), _ANSWER_SELECT_ALL),
+    (re.compile(r"属性怎么|怎么看属性|图形属性|面积怎么|怎么量面积|周长怎么", re.I), _ANSWER_PROPS),
 )
 
 _REFUSE = (
     (re.compile(r"画(个|一个)?圆|转成圆|basic\.circle|insert_pcell", re.I), _ANSWER_CIRCLE),
     (re.compile(r"(写|插|加|做)(个)?(文字|文本)|文字上(掩模|板)|insert_text", re.I), _ANSWER_TEXT),
     (re.compile(r"拆(开|掉)?阵列|打散阵列|resolve\s*arrays|只改(阵列里)?(的)?(一颗|一个)(?!顶点|角)", re.I), _ANSWER_AREF),
-    (re.compile(r"新建(一个)?(cell|单元)|创建单元|cell\.create", re.I), "本助手不开放 cell.create。请用已有单元 insert_instance。"),
+    (re.compile(r"新建(一个)?(cell|单元)|创建单元|做成(一个)?单元|cell\.create|make\s*cell", re.I), "本助手不开放 cell.create。把选中做成新单元请自己用 Edit → Selection → Make Cell。已有单元用 insert_instance。"),
     (re.compile(r"改(数据库单位|dbu)|把 dbu", re.I), _ANSWER_DBU),
     (re.compile(r"flatten|打平", re.I), "本助手不开放 flatten。层次要留着；重复结构用 instance，不要打平再复制多边形。"),
     (re.compile(r"(把|将)?.{0,8}(?:图层|[0-9]+/[0-9]+|层(?!次)).{0,8}(做)?阵列", re.I), _ANSWER_ARRAY),

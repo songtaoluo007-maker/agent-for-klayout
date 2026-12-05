@@ -62,6 +62,10 @@ OASIS 通常更小，还保留层名；有的机台（例如 Heidelberg MLA）�
 
 DRC 在 Tools → DRC，要自己写脚本。Agent 不跑 DRC，也没有客户规则，不会编间距或层用途。
 
+整层胀缩：Edit → Layer → Size，正数胀、负数缩，单位是 µm。清掉一层里的图形用 Edit → Layer → Clear Layer；整层复制用 Copy Layer；删掉层条目用 Delete Layer。这和把显示关掉不是一回事。
+
+倒圆角：选中后 Edit → Selection → Round Corners。把选中做成新单元：Edit → Selection → Make Cell。Agent 不开放 cell.create。按条件找图形：Edit → Search and Replace。填充：Edit → Utilities → Fill，用已有单元铺，不编密度规则。全选：Edit → Select All。选中后的面积和周长在 Edit → Properties。清掉尺子：选中后按 Delete，或 Edit → Clear All Rulers。尺子不进 GDS。
+
 ## 本机 Agent 改图时另外容易踩的
 
 - 写入走已装的 **klink 0.7.0**（`127.0.0.1:8765`），侧栏点允许之后才执行。不要重写 klink。

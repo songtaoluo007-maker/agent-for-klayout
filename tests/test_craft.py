@@ -264,6 +264,65 @@ def test_dispatch_howto_boolean_layer_partial_drc_path():
     assert dispatch("当前有哪些层") is None
 
 
+def test_dispatch_howto_size_layer_fill_and_search():
+    size = dispatch("这一层怎么加大")
+    assert size is not None
+    assert "Size" in size.spoken
+    bias = dispatch("怎么偏置")
+    assert bias is not None
+    assert "µm" in bias.spoken
+    clear = dispatch("清空一层")
+    assert clear is not None
+    assert "Clear Layer" in clear.spoken
+    copy = dispatch("复制一层")
+    assert copy is not None
+    assert "Copy Layer" in copy.spoken
+    drop = dispatch("怎么删除这一层")
+    assert drop is not None
+    assert "Delete Layer" in drop.spoken
+    picked = dispatch("怎么删除选中")
+    assert picked is not None
+    assert "Delete" in picked.spoken
+    assert "Clear Layer" not in picked.spoken
+    corner = dispatch("倒角怎么做")
+    assert corner is not None
+    assert "Round Corners" in corner.spoken
+    find = dispatch("怎么查找图形")
+    assert find is not None
+    assert "Search and Replace" in find.spoken
+    fill = dispatch("怎么填充")
+    assert fill is not None
+    assert "Fill" in fill.spoken
+    assert dispatch("无填充怎么看") is None
+    everything = dispatch("怎么全选")
+    assert everything is not None
+    assert "Select All" in everything.spoken
+    area = dispatch("面积怎么看")
+    assert area is not None
+    assert "Properties" in area.spoken
+    props = dispatch("层属性怎么存")
+    assert props is not None
+    assert "Save Layer Properties" in props.spoken
+    ruler = dispatch("尺子怎么用")
+    assert ruler is not None
+    assert "µm" in ruler.spoken
+    assert "Clear All Rulers" not in ruler.spoken
+    wipe = dispatch("尺子怎么清")
+    assert wipe is not None
+    assert "Clear All Rulers" in wipe.spoken
+    cell = dispatch("把选中做成单元")
+    assert cell is not None
+    assert cell.kind == "refuse"
+    assert "Make Cell" in cell.spoken
+    assert "cell.create" in cell.spoken
+    assert dispatch("怎么放大") is None
+    assert dispatch("放大选中") is None
+    assert dispatch("拷贝选中") is None
+    assert dispatch("怎么平移") is None
+    assert dispatch("怎么镜像") is None
+    assert dispatch("保存版图") is None
+
+
 def test_dispatch_howto_oasis_and_levels():
     oasis = dispatch("OASIS 和 GDS 有什么区别")
     assert isinstance(oasis, CraftHit)
