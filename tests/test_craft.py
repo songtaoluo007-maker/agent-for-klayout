@@ -536,6 +536,81 @@ def test_dispatch_howto_empty_layer_and_library():
     assert dispatch("保存版图") is None
 
 
+def test_dispatch_howto_log_layers_and_lvs():
+    log = dispatch("日志在哪")
+    assert log is not None
+    assert "Log Viewer" in log.spoken
+    drc_log = dispatch("drc日志在哪")
+    assert drc_log is not None
+    assert "Log Viewer" in drc_log.spoken
+    assert "DRC" not in drc_log.spoken
+    rules = dispatch("设计规则在哪")
+    assert rules is not None
+    assert "DRC" in rules.spoken
+    assert "Log Viewer" not in rules.spoken
+    marked = dispatch("drc结果在哪")
+    assert marked is not None
+    assert "Marker Browser" in marked.spoken
+    writer = dispatch("写出选项在哪")
+    assert writer is not None
+    assert "Writer Options" in writer.spoken
+    exported = dispatch("怎么导出gds")
+    assert exported is not None
+    assert "Save As" in exported.spoken
+    assert "Writer Options" not in exported.spoken
+    reader = dispatch("读入选项在哪")
+    assert reader is not None
+    assert "Reader Options" in reader.spoken
+    assert "Writer Options" not in reader.spoken
+    flat = dispatch("单元列表改成平的")
+    assert flat is not None
+    assert "Flat Cell List" in flat.spoken
+    assert "Flatten Cell" not in flat.spoken
+    area = dispatch("单元按面积排")
+    assert area is not None
+    assert "By Area" in area.spoken
+    wiped = dispatch("怎么打平")
+    assert wiped is not None
+    assert wiped.kind == "refuse"
+    assert dispatch("有哪些单元") is None
+    tabs = dispatch("层列表分页")
+    assert tabs is not None
+    assert "New Tab" in tabs.spoken
+    group = dispatch("层怎么分组")
+    assert group is not None
+    assert "Ungroup" in group.spoken
+    hidden = dispatch("怎么隐藏一层")
+    assert hidden is not None
+    assert "New Tab" not in hidden.spoken
+    assert "Ungroup" not in hidden.spoken
+    new_layer = dispatch("新建一层")
+    assert new_layer is not None
+    assert "New Layer" in new_layer.spoken
+    new_cell = dispatch("新建单元")
+    assert new_cell is not None
+    assert new_cell.kind == "refuse"
+    assert "New Layer" not in new_cell.spoken
+    shown = dispatch("怎么插入层显示")
+    assert shown is not None
+    assert "Insert Layer Entry" in shown.spoken
+    view25 = dispatch("2.5d怎么看")
+    assert view25 is not None
+    assert "2.5d View" in view25.spoken
+    assert "z(" not in view25.spoken
+    assert "nm" not in view25.spoken.lower()
+    lvs = dispatch("lvs怎么做")
+    assert lvs is not None
+    assert "New LVS Script" in lvs.spoken
+    assert "report_lvs" not in lvs.spoken
+    assert dispatch("怎么放大") is None
+    assert dispatch("怎么平移") is None
+    assert dispatch("怎么镜像") is None
+    assert dispatch("无填充怎么看") is None
+    assert dispatch("保存版图") is None
+    assert dispatch("上边") is None
+    assert dispatch("保存一下版图") is None
+
+
 def test_dispatch_howto_oasis_and_levels():
     oasis = dispatch("OASIS 和 GDS 有什么区别")
     assert isinstance(oasis, CraftHit)

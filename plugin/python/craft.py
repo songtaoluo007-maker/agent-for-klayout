@@ -378,6 +378,45 @@ _ANSWER_READER = (
     "读入时的单位和层映射：File → Reader Options。"
     "DXF 错 1000 倍就看里面的 DXF 页。本助手不改读入选项。"
 )
+_ANSWER_LOG = (
+    "程序打出来的消息在 File → Log Viewer。"
+    "只看日志，不改版图。本助手不能替你开。"
+)
+_ANSWER_WRITER = (
+    "写出时的格式选项在 File → Writer Options。"
+    "这不是另存为，也不会自己存盘。本助手不改写出选项。"
+)
+_ANSWER_CELL_LIST = (
+    "左边 Cells 里右键可以改列表。"
+    "改成一列、不用树：Flat Cell List。"
+    "按名字或按面积排：Sorting → By Name，或 By Area - Small To Large / By Area - Large To Small。"
+    "多张图的单元树并排：Split Mode。"
+    "这只改看的列表，不改版图里的层次。本助手不能替你点。"
+)
+_ANSWER_LAYER_TAB = (
+    "层列表分成几套显示：右键 Tabs → New Tab。"
+    "改名用 Rename Tab，去掉用 Remove Tab。"
+    "只影响看图，可以跟层颜色一起存进 .lyp。本助手不能替你分页。"
+)
+_ANSWER_LAYER_GROUP = (
+    "把几层收成一组：层列表里选中后右键 Group，散开用 Ungroup。"
+    "按每张图分开：Regroup Layer Entries → By Layout Index，也可以 By Datatype 或 By Layer。"
+    "只改层列表怎么收，不改 GDS。本助手不能替你分组。"
+)
+_ANSWER_NEW_LAYER = (
+    "在版图里新建一层：Edit → Layer → New Layer。"
+    "只在列表里加一条显示、不新建版图层：层列表右键 Insert Layer Entry。"
+    "本助手不能加层。"
+)
+_ANSWER_25D = (
+    "立体看一下：Tools → 2.5d View。"
+    "要自己写挤出脚本，新建用 New 2.5d Script，窗口关了用 Open Window。"
+    "这只是看，不进 GDS。本助手不编高度，也不写脚本。"
+)
+_ANSWER_LVS = (
+    "版图对原理图：Tools → LVS，自己写脚本，新建用 New LVS Script。"
+    "本助手不跑 LVS，也不编网表或规则。"
+)
 
 _HOWTO = (
     (re.compile(r"层次.{0,16}(没了|看不见|看不到|不见了|消失)|阵列.{0,8}(没了|看不见|看不到|不见了)|hierarchy\s*levels?|层次在哪|显示层次|(?<![A-Za-z])levels(?![A-Za-z])", re.I), _ANSWER_LEVELS),
@@ -399,6 +438,10 @@ _HOWTO = (
         r"隐藏空层|空层怎么|哪些层是空|没用到的层|灰色的层|灰掉的层|层变灰|hide\s*empty",
         re.I,
     ), _ANSWER_EMPTY),
+    (re.compile(
+        r"新建一层|新加一层|(?<![A-Za-z])new\s*layer(?![A-Za-z])|插入层显示|插入层条目|(?<![A-Za-z])insert\s*layer\s*entry(?![A-Za-z])",
+        re.I,
+    ), _ANSWER_NEW_LAYER),
     (re.compile(r"隐藏.{0,6}层|层显示|层开关|只看某一层|关掉.{0,8}层", re.I), _ANSWER_LAYER_VIS),
     (re.compile(r"阵列.{0,10}重叠|重叠.{0,10}阵列|阵列.{0,6}叠|周期.{0,8}(太小|小于)|间距.{0,6}小于|间距太小|小于单元", re.I), _ANSWER_ARRAY),
     (re.compile(
@@ -442,6 +485,10 @@ _HOWTO = (
         re.I,
     ), _ANSWER_GRID),
     (re.compile(
+        r"写出选项|写出设置|(?<![A-Za-z])writer\s*options(?![A-Za-z])",
+        re.I,
+    ), _ANSWER_WRITER),
+    (re.compile(
         r"另存为|另存一个|另存成|怎么导出|导出(?:成|为|gds|gdsii)?|(?<![A-Za-z])save\s*as(?![A-Za-z])|(?<![A-Za-z])export(?![A-Za-z])",
         re.I,
     ), _ANSWER_SAVE_AS),
@@ -457,6 +504,10 @@ _HOWTO = (
         r"drc结果|标记怎么|报错标记|marker\s*browser|标记浏览器",
         re.I,
     ), _ANSWER_MARKER),
+    (re.compile(
+        r"日志|log\s*viewer",
+        re.I,
+    ), _ANSWER_LOG),
     (re.compile(
         r"设计规则|规则检查|工艺规则|(?<![A-Za-z])drc(?![A-Za-z])",
         re.I,
@@ -587,6 +638,23 @@ _HOWTO = (
         re.I,
     ), _ANSWER_BROWSE),
     (re.compile(r"读入选项|reader\s*options", re.I), _ANSWER_READER),
+    (re.compile(
+        r"单元列表怎么排|单元按面积排|单元列表改成平的|单元列表改成一列|(?<![A-Za-z])flat\s*cell\s*list(?![A-Za-z])|(?<![A-Za-z])split\s*mode(?![A-Za-z])|单元树并排",
+        re.I,
+    ), _ANSWER_CELL_LIST),
+    (re.compile(
+        r"层标签页|层列表分页|层分页|(?<![A-Za-z])new\s*tab(?![A-Za-z])|(?<![A-Za-z])remove\s*tab(?![A-Za-z])|(?<![A-Za-z])rename\s*tab(?![A-Za-z])",
+        re.I,
+    ), _ANSWER_LAYER_TAB),
+    (re.compile(
+        r"层怎么分组|层分组|把层分成组|把层分组|(?<![A-Za-z])ungroup(?![A-Za-z])|regroup\s*layer",
+        re.I,
+    ), _ANSWER_LAYER_GROUP),
+    (re.compile(r"2\.5\s*d|立体怎么看|立体看一下", re.I), _ANSWER_25D),
+    (re.compile(
+        r"(?<![A-Za-z])lvs(?![A-Za-z])|版图对原理图|原理图比对",
+        re.I,
+    ), _ANSWER_LVS),
 )
 
 _REFUSE = (
