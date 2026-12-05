@@ -127,8 +127,9 @@ _ANSWER_OASIS = (
 )
 _ANSWER_LEVELS = (
     "层次 Levels 调浅了，阵列看起来会「没了」，其实实例还在。"
-    "把 Hierarchy Levels 往深处拉，或 Display → Hierarchy。"
-    "这和 Edit in place 不是一回事。本助手不能替你点这个菜单。"
+    "把 Hierarchy Levels 加深一档：Display → Increment Hierarchy。看全：Display → Full Hierarchy。"
+    "只留顶层：Display → Top Level Only。只看框：Display → Box Only。"
+    "这和 Edit in place、把某个单元当顶层，都不是一回事。本助手不能替你点。"
 )
 _ANSWER_TOOLBAR = (
     "Select / Move / Box 是鼠标模式，不是一句命令。"
@@ -488,9 +489,61 @@ _ANSWER_RESTORE_WIN = (
     "这恢复的是窗口布局，不是上一画面，也不是恢复会话。"
     "本助手不能替你复位。"
 )
+_ANSWER_DISTRIBUTE = (
+    "把选中的几块均匀排开：Edit → Selection → Distribute。"
+    "这不是对齐到网格。本助手不能替你排。"
+)
+_ANSWER_SIZE_SHAPES = (
+    "只胀缩选中的图形：Edit → Selection → Size Shapes。"
+    "整层用 Edit → Layer → Size。正数胀、负数缩，单位是 µm。"
+    "本助手不会偏置。"
+)
+_ANSWER_MOVE_UP = (
+    "把选中图形提进父单元：Edit → Selection → Move Up In Hierarchy。"
+    "这是改层次，不是 Display → Ascend 那种只看上层。本助手不能提。"
+)
+_ANSWER_COMBINE = (
+    "画的时候和底下的图形做运算，是工具栏的背景模式，不是层运算。"
+    "正常是 Add。和背景并成一块是 Merge，减掉是 Erase，只留重叠是 Mask，取差是 Diff。"
+    "画完切回 Add。这和 Edit → Selection → Merge Shapes 不是一回事。"
+    "本助手不能替你改这个模式。"
+)
+_ANSWER_NEW_LAYOUT = (
+    "新开一张空版图：File → New Layout。"
+    "对话框里填顶层单元名和数据库单位。"
+    "这不是新建一个单元，也不是新建一层。本助手不能新建版图。"
+)
+_ANSWER_RECENT = (
+    "最近开过的文件：File → Open Recent。"
+    "本助手不能替你打开。"
+)
+_ANSWER_PRINT = (
+    "打印版图：File → Print。"
+    "本助手不能替你打印。"
+)
+_ANSWER_CLIP = (
+    "截图进剪贴板：File → Screenshot to clipboard。"
+    "存成文件仍是 File → Screenshot。本助手不能替你截。"
+)
+_ANSWER_STATS = (
+    "看这张图的统计：File → Layout Statistics。只看数字，不改图。"
+    "数据库单位和技术在 File → Layout Properties。画完不要改数据库单位，多边形会按比例缩放。"
+    "本助手不改这些。"
+)
+_ANSWER_SOURCE = (
+    "改层列表里这一行指向哪一层：右键 Select Source。"
+    "这只改显示从哪取，不搬图形。"
+    "要搬图形用 Edit → Selection → Change Layer，要改层号用 Edit → Layer → Edit Layer Specification。"
+    "本助手不能改来源。"
+)
+_ANSWER_PANELS = (
+    "面板被关掉时再打开：View → Cells 是单元树，View → Libraries 是单元库，"
+    "View → Bookmarks 是书签列表，View → Layer Toolbox 是层花纹。"
+    "只是把面板打开，不改图。本助手不能替你拖面板。"
+)
 
 _HOWTO = (
-    (re.compile(r"层次.{0,16}(没了|看不见|看不到|不见了|消失)|阵列.{0,8}(没了|看不见|看不到|不见了)|hierarchy\s*levels?|层次在哪|显示层次|(?<![A-Za-z])levels(?![A-Za-z])", re.I), _ANSWER_LEVELS),
+    (re.compile(r"层次.{0,16}(没了|看不见|看不到|不见了|消失)|阵列.{0,8}(没了|看不见|看不到|不见了)|hierarchy\s*levels?|层次在哪|显示层次|层次加一级|层次减一级|层次只看顶层|(?<![A-Za-z])levels(?![A-Za-z])|(?<![A-Za-z])full\s*hierarchy(?![A-Za-z])|(?<![A-Za-z])box\s*only(?![A-Za-z])|(?<![A-Za-z])top\s*level\s*only(?![A-Za-z])|increment\s*hierarchy", re.I), _ANSWER_LEVELS),
     (re.compile(r"点工具栏|工具栏.{0,8}(画|点)|box\s*工具|box\s*模式|move\s*模式|select\s*模式|选择模式|移动模式|鼠标模式|select\s*/\s*move", re.I), _ANSWER_TOOLBAR),
     (re.compile(
         r"清掉尺子|清尺子|尺子怎么清|清除尺子|清空尺子|clear\s*all\s*rulers",
@@ -604,6 +657,10 @@ _HOWTO = (
         re.I,
     ), _ANSWER_PATH),
     (re.compile(
+        r"选中怎么加大|选中怎么缩小|选中的图形加大|选中的图形缩小|(?<![A-Za-z])size\s*shapes(?![A-Za-z])",
+        re.I,
+    ), _ANSWER_SIZE_SHAPES),
+    (re.compile(
         r"偏置|胀大|图形怎么?加大|图形怎么?缩小|整层加大|整层缩小|层怎么?加大|层怎么?缩小|(?<![A-Za-z])sizing(?![A-Za-z])",
         re.I,
     ), _ANSWER_SIZE),
@@ -645,9 +702,17 @@ _HOWTO = (
         r"重新加载|重新读入|别人改了|外部改了|磁盘上改了|(?<![A-Za-z])reload(?![A-Za-z])",
         re.I,
     ), _ANSWER_RELOAD),
+    (re.compile(
+        r"单元面板不见|单元树不见|库面板不见|书签面板不见|层工具箱不见|layer\s*toolbox",
+        re.I,
+    ), _ANSWER_PANELS),
     (re.compile(r"书签|(?<![A-Za-z])bookmark(?![A-Za-z])", re.I), _ANSWER_BOOKMARK),
     (re.compile(r"鸟瞰|导航器|(?<![A-Za-z])navigator(?![A-Za-z])", re.I), _ANSWER_NAVIGATOR),
     (re.compile(r"背景色|背景颜色|深色背景|黑底|背景怎么改", re.I), _ANSWER_BACKGROUND),
+    (re.compile(
+        r"剪贴板|screenshot\s*to\s*clipboard",
+        re.I,
+    ), _ANSWER_CLIP),
     (re.compile(r"怎么截图|截图怎么|截图存成|存成图片|画面存成|怎么存截图", re.I), _ANSWER_SCREENSHOT),
     (re.compile(
         r"新面板|新视图|再开一个窗口|分屏|open\s*in\s*new\s*panel|new\s*panel",
@@ -786,6 +851,35 @@ _HOWTO = (
         r"面板复位|窗口布局恢复|(?<![A-Za-z])restore\s*window(?![A-Za-z])",
         re.I,
     ), _ANSWER_RESTORE_WIN),
+    (re.compile(
+        r"均匀排开|等间距摆开|均匀分布|(?<![A-Za-z])distribute(?![A-Za-z])",
+        re.I,
+    ), _ANSWER_DISTRIBUTE),
+    (re.compile(
+        r"图形提到上层|提到父单元|提进父单元|move\s*up\s*in\s*hierarchy",
+        re.I,
+    ), _ANSWER_MOVE_UP),
+    (re.compile(
+        r"擦除模式|背景模式|画的时候减掉|和背景合并|(?<![A-Za-z])combine\s*mode(?![A-Za-z])",
+        re.I,
+    ), _ANSWER_COMBINE),
+    (re.compile(
+        r"新建版图|新开一张空|(?<![A-Za-z])new\s*layout(?![A-Za-z])",
+        re.I,
+    ), _ANSWER_NEW_LAYOUT),
+    (re.compile(
+        r"最近打开|最近开过|(?<![A-Za-z])open\s*recent(?![A-Za-z])",
+        re.I,
+    ), _ANSWER_RECENT),
+    (re.compile(r"怎么打印|打印版图", re.I), _ANSWER_PRINT),
+    (re.compile(
+        r"版图统计|统计这张图|(?<![A-Za-z])layout\s*statistics(?![A-Za-z])|版图属性|(?<![A-Za-z])layout\s*properties(?![A-Za-z])",
+        re.I,
+    ), _ANSWER_STATS),
+    (re.compile(
+        r"层来源|显示来源|改这一行指向|(?<![A-Za-z])select\s*source(?![A-Za-z])",
+        re.I,
+    ), _ANSWER_SOURCE),
 )
 
 _REFUSE = (

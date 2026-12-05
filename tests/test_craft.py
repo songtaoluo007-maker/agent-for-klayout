@@ -713,6 +713,84 @@ def test_dispatch_howto_cell_menus_and_view_toggles():
     assert dispatch("怎么打平").kind == "refuse"
 
 
+def test_dispatch_howto_selection_file_and_hierarchy():
+    spread = dispatch("均匀排开")
+    assert spread is not None
+    assert "Distribute" in spread.spoken
+    assert dispatch("怎么对齐") is None
+    picked = dispatch("选中怎么加大")
+    assert picked is not None
+    assert "Size Shapes" in picked.spoken
+    whole = dispatch("整层加大")
+    assert whole is not None
+    assert "Layer" in whole.spoken
+    assert "Size Shapes" not in whole.spoken
+    assert dispatch("怎么放大") is None
+    up = dispatch("图形提到上层")
+    assert up is not None
+    assert "Move Up In Hierarchy" in up.spoken
+    back = dispatch("回到上层")
+    assert back is not None
+    assert "Ascend" in back.spoken
+    assert "Move Up" not in back.spoken
+    erase = dispatch("擦除模式")
+    assert erase is not None
+    assert "Erase" in erase.spoken
+    assert "Boolean" not in erase.spoken
+    merged = dispatch("合并选中")
+    assert merged is not None
+    assert "Merge Shapes" in merged.spoken
+    assert "Erase" not in merged.spoken
+    blank = dispatch("新建版图")
+    assert blank is not None
+    assert "New Layout" in blank.spoken
+    new_cell = dispatch("新建单元")
+    assert new_cell is not None
+    assert new_cell.kind == "refuse"
+    recent = dispatch("最近打开的文件")
+    assert recent is not None
+    assert "Open Recent" in recent.spoken
+    printed = dispatch("怎么打印版图")
+    assert printed is not None
+    assert "Print" in printed.spoken
+    clip = dispatch("截图到剪贴板")
+    assert clip is not None
+    assert "clipboard" in clip.spoken
+    shot = dispatch("怎么截图")
+    assert shot is not None
+    assert "Screenshot" in shot.spoken
+    assert "clipboard" not in shot.spoken
+    stats = dispatch("版图统计")
+    assert stats is not None
+    assert "Layout Statistics" in stats.spoken
+    assert dispatch("有哪些单元") is None
+    source = dispatch("层来源怎么改")
+    assert source is not None
+    assert "Select Source" in source.spoken
+    moved = dispatch("怎么换层")
+    assert moved is not None
+    assert "Change Layer" in moved.spoken
+    assert "Select Source" not in moved.spoken
+    deeper = dispatch("层次加一级")
+    assert deeper is not None
+    assert "Increment Hierarchy" in deeper.spoken
+    top = dispatch("当顶层")
+    assert top is not None
+    assert "Show As New Top" in top.spoken
+    assert "Top Level Only" not in top.spoken
+    panels = dispatch("书签面板不见了")
+    assert panels is not None
+    assert "Bookmarks" in panels.spoken
+    saved_view = dispatch("书签怎么留")
+    assert saved_view is not None
+    assert "Bookmark This View" in saved_view.spoken
+    assert dispatch("怎么平移") is None
+    assert dispatch("怎么镜像") is None
+    assert dispatch("无填充怎么看") is None
+    assert dispatch("保存版图") is None
+    assert dispatch("上边") is None
+
+
 def test_dispatch_howto_oasis_and_levels():
     oasis = dispatch("OASIS 和 GDS 有什么区别")
     assert isinstance(oasis, CraftHit)
