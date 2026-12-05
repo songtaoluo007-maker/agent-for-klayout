@@ -70,6 +70,8 @@ DRC 在 Tools → DRC，要自己写脚本。Agent 不跑 DRC，也没有客户�
 
 回到刚才的窗口：Display → Previous State，再向前是 Next State。这只退画面，不改版图。把某个单元单独当顶层：左边 Cells 里右键 Show As New Top（中键也可以），或 Display → Show As New Top。藏起一个单元：Cells 里右键 Hide，只影响看图。加底图或 SEM：Edit → Add Image，图片不进 GDS。检查标记：Tools → Marker Browser。本机工艺包：Tools → Technology Manager（.lyt），不是客户 PDK。Gerber、LEF、DEF：File → Import；GDS 用 File → Open。宏在 Macros → Macro Development。Agent 不跑宏，不开放 exec.python。
 
+放大用右键拉框或滚轮。挪画面按住 Shift 再右键拖，不改图形。整个窗口转一下：Display → Global Transformation，只改看的方向。两个窗口一起动：View → Synchronized Views。两张图叠在同一个窗口：File → Open in Same Panel。所有层一起关：层列表右键 Hide All / Show All / Show Only Selected。层的斜线、点状在 Layer Toolbox 里改，不进 GDS，也不是铺填充。选中的几块并成一块：Edit → Selection → Merge Shapes。原地再来一份：Edit → Duplicate。按名字找单元：Display → Select Cell。输入坐标跳过去：Display → Goto Position。
+
 ## 本机 Agent 改图时另外容易踩的
 
 - 写入走已装的 **klink 0.7.0**（`127.0.0.1:8765`），侧栏点允许之后才执行。不要重写 klink。

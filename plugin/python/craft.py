@@ -303,6 +303,50 @@ _ANSWER_MACRO = (
     "宏在 Macros → Macro Development。"
     "本助手不跑宏，不开放 exec.python。"
 )
+_ANSWER_MOUSE = (
+    "放大：右键拉一个框，或滚轮。"
+    "挪画面：按住 Shift 再右键拖。方向键也能挪。"
+    "这只动窗口，不改图形。本助手不能替你拖鼠标。"
+)
+_ANSWER_GLOBAL = (
+    "整个窗口转一下或翻一下：Display → Global Transformation。"
+    "只改看的方向，不改图形。要真的镜像图形，得自己说平移或镜像。"
+)
+_ANSWER_SYNC = (
+    "两个窗口一起动：View → Synchronized Views。"
+    "本助手不能替你开同步。"
+)
+_ANSWER_SAME_PANEL = (
+    "两张图叠在同一个窗口：File → Open in Same Panel。"
+    "要并排看用 File → Open in New Panel。比差异用 Tools → XOR Tool，不是叠开。"
+    "本助手不能替你叠文件。"
+)
+_ANSWER_HIDE_ALL = (
+    "所有层一起关或开：层列表里右键 Hide All、Show All，或 Show Only Selected。"
+    "只影响看图，不改 GDS。本助手不能替你点层列表。"
+)
+_ANSWER_STIPPLE = (
+    "层的斜线、点状是显示花纹，在层列表下面的 Layer Toolbox 里改。"
+    "不进 GDS，也不是铺 dummy fill。"
+    "本助手不能替你改花纹。"
+)
+_ANSWER_MERGE_SEL = (
+    "把选中的几块并成一块：Edit → Selection → Merge Shapes。"
+    "整层合并用 Edit → Layer → Merge，不是这一条。"
+    "本助手不能替你并。"
+)
+_ANSWER_DUPLICATE = (
+    "原地再来一份：Edit → Duplicate。"
+    "这不是复刻选中，也不是复制整层。本助手不能替你 Duplicate。"
+)
+_ANSWER_SELECT_CELL = (
+    "按名字找单元：Display → Select Cell。"
+    "也可以在左边 Cells 里点。本助手不能替你点单元树。"
+)
+_ANSWER_GOTO = (
+    "输入坐标跳过去：Display → Goto Position。"
+    "本助手不能替你填这个框。"
+)
 
 _HOWTO = (
     (re.compile(r"层次.{0,16}(没了|看不见|看不到|不见了|消失)|阵列.{0,8}(没了|看不见|看不到|不见了)|hierarchy\s*levels?|层次在哪|显示层次|(?<![A-Za-z])levels(?![A-Za-z])", re.I), _ANSWER_LEVELS),
@@ -312,6 +356,10 @@ _HOWTO = (
         re.I,
     ), _ANSWER_CLEAR_RULER),
     (re.compile(r"尺子|怎么量距离|怎么量尺寸|量一下间距|量间距|(?<![A-Za-z])ruler(?![A-Za-z])", re.I), _ANSWER_RULER),
+    (re.compile(
+        r"关掉所有层|所有层都关|层全关|只显示选中的层|只显示选中层|hide\s*all|show\s*only\s*selected",
+        re.I,
+    ), _ANSWER_HIDE_ALL),
     (re.compile(r"隐藏.{0,6}层|层显示|层开关|只看某一层|关掉.{0,8}层", re.I), _ANSWER_LAYER_VIS),
     (re.compile(r"阵列.{0,10}重叠|重叠.{0,10}阵列|阵列.{0,6}叠|周期.{0,8}(太小|小于)|间距.{0,6}小于|间距太小|小于单元", re.I), _ANSWER_ARRAY),
     (re.compile(
@@ -388,6 +436,10 @@ _HOWTO = (
         re.I,
     ), _ANSWER_SEARCH),
     (re.compile(
+        r"填充图案|斜线填充|点状填充|层花纹|斜线怎么设|(?<![A-Za-z])stipple(?![A-Za-z])",
+        re.I,
+    ), _ANSWER_STIPPLE),
+    (re.compile(
         r"(?<![不无])填充|假填充|金属填充|dummy\s*fill|(?<![A-Za-z])tiling(?![A-Za-z])",
         re.I,
     ), _ANSWER_FILL),
@@ -450,6 +502,35 @@ _HOWTO = (
         r"宏怎么|宏在哪|宏开发|macro\s*development|(?<![A-Za-z])macro(?![A-Za-z])",
         re.I,
     ), _ANSWER_MACRO),
+    (re.compile(
+        r"右键.{0,8}放大|滚轮缩放|滚轮怎么|拖动画布|怎么拖画面|画面怎么拖|画布怎么拖|shift.{0,6}右键",
+        re.I,
+    ), _ANSWER_MOUSE),
+    (re.compile(
+        r"画面转|视图转|整个窗口转|窗口转|global\s*transformation",
+        re.I,
+    ), _ANSWER_GLOBAL),
+    (re.compile(
+        r"视图同步|两个窗口一起|一起缩放|窗口跟着动|synchronized\s*views",
+        re.I,
+    ), _ANSWER_SYNC),
+    (re.compile(
+        r"同一窗口打开|叠着打开|叠在一起看|同一面板|open\s*in\s*same\s*panel",
+        re.I,
+    ), _ANSWER_SAME_PANEL),
+    (re.compile(r"合并选中|把选中合并", re.I), _ANSWER_MERGE_SEL),
+    (re.compile(
+        r"原地复制|原地再复制|(?<![A-Za-z])duplicate(?![A-Za-z])",
+        re.I,
+    ), _ANSWER_DUPLICATE),
+    (re.compile(
+        r"按名字找单元|按名字选单元|单元怎么搜|搜单元名|select\s*cell",
+        re.I,
+    ), _ANSWER_SELECT_CELL),
+    (re.compile(
+        r"坐标怎么输入|怎么输入坐标|跳到坐标怎么|goto\s*position",
+        re.I,
+    ), _ANSWER_GOTO),
 )
 
 _REFUSE = (
@@ -525,7 +606,7 @@ def dispatch(user_text: str) -> Optional[CraftHit]:
             if pattern.search(blob):
                 return CraftHit("howto", spoken, "howto")
     for pattern, spoken in _HOWTO:
-        if pattern.search(blob) and not re.search(r"画(?!面)|放|插入|保存|平移", blob):
+        if pattern.search(blob) and not re.search(r"画(?!面|布)|(?<!缩)放(?!大)|插入|保存|平移", blob):
             return CraftHit("howto", spoken, "howto")
     return None
 

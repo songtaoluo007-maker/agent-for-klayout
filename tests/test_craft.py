@@ -428,6 +428,64 @@ def test_dispatch_howto_view_history_and_import():
     assert dispatch("当前画布里是什么") is None
 
 
+def test_dispatch_howto_mouse_and_overlay():
+    mouse = dispatch("右键拉框放大")
+    assert mouse is not None
+    assert "Shift" in mouse.spoken
+    drag = dispatch("拖动画布")
+    assert drag is not None
+    assert "不改图形" in drag.spoken
+    turn = dispatch("画面转90")
+    assert turn is not None
+    assert "Global Transformation" in turn.spoken
+    sync = dispatch("两个窗口一起动")
+    assert sync is not None
+    assert "Synchronized Views" in sync.spoken
+    stack = dispatch("两张图叠在一起看")
+    assert stack is not None
+    assert "Same Panel" in stack.spoken
+    xor = dispatch("两张版图怎么比")
+    assert xor is not None
+    assert "XOR Tool" in xor.spoken
+    all_layers = dispatch("关掉所有层")
+    assert all_layers is not None
+    assert "Hide All" in all_layers.spoken
+    one = dispatch("怎么隐藏一层")
+    assert one is not None
+    assert "Save Layer Properties" in one.spoken
+    assert "Hide All" not in one.spoken
+    stipple = dispatch("斜线填充怎么设")
+    assert stipple is not None
+    assert "Layer Toolbox" in stipple.spoken
+    fill = dispatch("怎么填充")
+    assert fill is not None
+    assert "Utilities" in fill.spoken
+    merge = dispatch("合并选中")
+    assert merge is not None
+    assert "Merge Shapes" in merge.spoken
+    layer_merge = dispatch("怎么合并多边形")
+    assert layer_merge is not None
+    assert "Boolean Operations" in layer_merge.spoken or "Merge" in layer_merge.spoken
+    assert "Merge Shapes" not in layer_merge.spoken
+    dup = dispatch("原地复制")
+    assert dup is not None
+    assert "Duplicate" in dup.spoken
+    find = dispatch("按名字找单元")
+    assert find is not None
+    assert "Select Cell" in find.spoken
+    goto = dispatch("坐标怎么输入")
+    assert goto is not None
+    assert "Goto Position" in goto.spoken
+    assert dispatch("怎么放大") is None
+    assert dispatch("怎么平移") is None
+    assert dispatch("怎么镜像") is None
+    assert dispatch("水平翻转怎么做") is None
+    assert dispatch("拷贝选中") is None
+    assert dispatch("无填充怎么看") is None
+    assert dispatch("有哪些单元") is None
+    assert dispatch("保存版图") is None
+
+
 def test_dispatch_howto_oasis_and_levels():
     oasis = dispatch("OASIS 和 GDS 有什么区别")
     assert isinstance(oasis, CraftHit)
