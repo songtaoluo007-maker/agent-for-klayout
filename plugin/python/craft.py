@@ -74,6 +74,7 @@ _ANSWER_LYP = (
     "论坛老做法是让同名 .lyp 跟 GDS 一起自动加载。"
 )
 _ANSWER_DBU = (
+    "面对用户的坐标是 µm。"
     "画完不要改 Database Unit，多边形会按比例缩放。"
     "本机样例 dbu=0.001（1 nm）。本助手不会改 dbu。"
 )
@@ -121,25 +122,36 @@ _ANSWER_TOOLBAR = (
     "本助手不能替你点工具栏或画布。"
     "画方块请打「画方块」或「画个方块」，放置请打完整胶囊名。"
 )
+_ANSWER_RULER = (
+    "尺子是鼠标模式，用来量 µm 距离，不是一句命令。"
+    "本助手不能替你点工具栏，也不会把量到的数写进版图。"
+)
+_ANSWER_LAYER_VIS = (
+    "Layers 里关显示只影响看图，不改 GDS。"
+    "要记住开关和颜色：File → Save Layer Properties（.lyp），或 File → Save Session。"
+    "本助手不能替你点层开关。"
+)
 
 _HOWTO = (
     (re.compile(r"层次.{0,16}(没了|看不见|看不到|不见了|消失)|阵列.{0,8}(没了|看不见|看不到|不见了)|hierarchy\s*levels?", re.I), _ANSWER_LEVELS),
     (re.compile(r"点工具栏|工具栏.{0,8}(画|点)|box\s*工具|box\s*模式|move\s*模式|select\s*模式|选择模式|移动模式|鼠标模式|select\s*/\s*move", re.I), _ANSWER_TOOLBAR),
-    (re.compile(r"阵列.{0,10}重叠|重叠.{0,10}阵列|阵列.{0,6}叠|周期.{0,8}(太小|小于)", re.I), _ANSWER_ARRAY),
+    (re.compile(r"尺子|怎么量距离|怎么量尺寸|量一下间距|量间距|(?<![A-Za-z])ruler(?![A-Za-z])", re.I), _ANSWER_RULER),
+    (re.compile(r"隐藏.{0,6}层|层显示|层开关|只看某一层|关掉.{0,8}层", re.I), _ANSWER_LAYER_VIS),
+    (re.compile(r"阵列.{0,10}重叠|重叠.{0,10}阵列|阵列.{0,6}叠|周期.{0,8}(太小|小于)|间距.{0,6}小于|间距太小|小于单元", re.I), _ANSWER_ARRAY),
     (re.compile(
-        r"oasis|(?<![A-Za-z])oas(?![A-Za-z])|gds.{0,8}(?:和|vs|还是).{0,8}oas|oas.{0,8}(?:和|vs|还是).{0,8}gds",
+        r"oasis|(?<![A-Za-z])oas(?![A-Za-z])|gds.{0,8}(?:和|vs|还是).{0,8}oas|oas.{0,8}(?:和|vs|还是).{0,8}gds|只要\s*gds|海德堡|heidelberg",
         re.I,
     ), _ANSWER_OASIS),
-    (re.compile(r"edit\s*in\s*place|就地编辑|改一个.{0,6}全变|点进去.{0,6}全变|点进.{0,12}全变|全部都变|全都变了|所有实例一起", re.I), _ANSWER_EDIT),
-    (re.compile(r"改实例|实例属性|select\s*top\s*level|层次.*(阵列|实例)", re.I), _ANSWER_EDIT),
+    (re.compile(r"edit\s*in\s*place|就地编辑|改一个.{0,6}全变|点进去.{0,6}全变|点进.{0,12}全变|全部都变|全都变了|所有实例一起|旋转实例|实例.{0,4}转|改旋转", re.I), _ANSWER_EDIT),
+    (re.compile(r"改实例|实例属性|select\s*top\s*level|层次.*(阵列|实例)|阵列行列|改阵列的行列|行列怎么改|实例还是单元|单元还是实例|level\s*1(?!\d)", re.I), _ANSWER_EDIT),
     (re.compile(r"阵列.{0,8}(?:层(?!次)|图层)|把.{0,6}(?:层(?!次)|图层).{0,8}阵列|(?:层(?!次)|图层).{0,8}阵列", re.I), _ANSWER_ARRAY),
     (re.compile(r"怎么.{0,6}(阵列|instance\s*array)|如何.{0,6}阵列|array\s*instance", re.I), _ANSWER_ARRAY),
-    (re.compile(r"文字.{0,8}(掩模|上板|上图|打印)|字怎么上(?:掩模|板)|字.{0,6}不上(?:掩模|板)|文本工具|insert_text|印字", re.I), _ANSWER_TEXT),
+    (re.compile(r"文字.{0,8}(掩模|上板|上图|打印)|字怎么上(?:掩模|板)|字.{0,6}不上(?:掩模|板)|文字工具|字是注释|文本工具|insert_text|印字", re.I), _ANSWER_TEXT),
     (re.compile(r"画圆|圆形|圆怎么画|圆变成|变成静态|静态单元|static\s*cell|pcell|basic\.circle|没有圆", re.I), _ANSWER_CIRCLE),
-    (re.compile(r"阵列里的?(一颗|一个|单个)|拆阵列|打散阵列|resolve\s*arrays|cell\s*variants", re.I), _ANSWER_AREF),
+    (re.compile(r"阵列里的?(一颗|一个|单个)|拆阵列|打散阵列|resolve\s*arrays|cell\s*variants|做个?副本", re.I), _ANSWER_AREF),
     (re.compile(r"复制粘贴|copy\s*paste|实例和单元|单元和实例|cell.{0,4}instance", re.I), _ANSWER_INSTANCE),
     (re.compile(r"层颜色|层属性|\.lyp|(?<![A-Za-z])lyp(?![A-Za-z])|layer\s*propert|保存会话|save\s*session", re.I), _ANSWER_LYP),
-    (re.compile(r"(?<![A-Za-z])dbu(?![A-Za-z])|数据库单位", re.I), _ANSWER_DBU),
+    (re.compile(r"(?<![A-Za-z])dbu(?![A-Za-z])|数据库单位|坐标单位|显示单位|单位是微米", re.I), _ANSWER_DBU),
     (re.compile(r"默认存盘|默认.{0,4}保存|会不会.{0,6}(?:保存|存盘)|会自动保存|不保存|存盘|save_gds", re.I), _ANSWER_SAVE),
     (re.compile(r"编辑模式|viewer\s*only|只读查看|只读模式|改不了图|改不了版图|进不了编辑", re.I), _ANSWER_EDIT_MODE),
     (re.compile(r"怎么.{0,8}(画)?(多边形|三角形)|如何.{0,8}(画)?(多边形|三角形)|多边形怎么画|三角形怎么画"), _ANSWER_POLYGON),
@@ -159,7 +171,7 @@ _REFUSE = (
     (re.compile(r"拆(开|掉)?阵列|打散阵列|resolve\s*arrays|只改(阵列里)?(的)?(一颗|一个)", re.I), _ANSWER_AREF),
     (re.compile(r"新建(一个)?(cell|单元)|创建单元|cell\.create", re.I), "本助手不开放 cell.create。请用已有单元 insert_instance。"),
     (re.compile(r"改(数据库单位|dbu)|把 dbu", re.I), _ANSWER_DBU),
-    (re.compile(r"flatten|打平层次|打平版图", re.I), "本助手不开放 flatten。层次要留着；重复结构用 instance，不要打平再复制多边形。"),
+    (re.compile(r"flatten|打平", re.I), "本助手不开放 flatten。层次要留着；重复结构用 instance，不要打平再复制多边形。"),
     (re.compile(r"(把|将)?.{0,8}(?:图层|[0-9]+/[0-9]+|层(?!次)).{0,8}(做)?阵列", re.I), _ANSWER_ARRAY),
     (re.compile(r"帮我点(一下)?(工具栏|box)|点一下工具栏", re.I), _ANSWER_TOOLBAR),
 )

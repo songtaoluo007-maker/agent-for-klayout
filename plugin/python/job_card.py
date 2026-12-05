@@ -524,7 +524,7 @@ def resolve_capsule(name: str) -> Optional[str]:
 _TYPED_PLACE = re.compile(
     r"^把\s*(?P<child>[A-Za-z_][A-Za-z0-9_]*)\s*"
     r"按现有\s*(?P<pitch>\d+(?:\.\d+)?)\s*(?:um|μm|µm|微米)\s*"
-    r"列距放到(?P<side>左侧|左边|西侧|西边|北侧|北边|南侧|南边|东侧|东边|右侧|右边)空地$"
+    r"列距放到(?P<side>左侧|左边|西侧|西边|北侧|北边|南侧|南边|东侧|东边|右侧|右边)的?(?:空地|空白处)$"
 )
 _TYPED_PLACE_HOWTO = re.compile(r"怎么|如何|为什么|为何|什么意思|\?")
 _TYPED_PLACE_SIDES = {

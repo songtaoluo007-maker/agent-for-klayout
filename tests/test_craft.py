@@ -77,6 +77,7 @@ def test_dispatch_skips_exact_capsules():
     assert dispatch("有哪些层") is None
     assert dispatch("插入矩形") is None
     assert dispatch("把 ESD_CT_Pad_33 按现有 190 µm 列距放到左边空地") is None
+    assert dispatch("把 ESD_CT_Pad_33 按现有 190 µm 列距放到左边的空白处") is None
 
 
 def test_dispatch_howto_typed_polygon_without_points():
@@ -146,6 +147,31 @@ def test_dispatch_howto_axis_dxf_shift_slant():
     slant = dispatch("斜阵列怎么送光罩")
     assert slant is not None
     assert "Resolve Arrays" in slant.spoken
+    ruler = dispatch("尺子怎么用")
+    assert ruler is not None
+    assert "µm" in ruler.spoken
+    hidden = dispatch("怎么隐藏一层")
+    assert hidden is not None
+    assert "不改 GDS" in hidden.spoken
+    unit_name = dispatch("坐标单位是什么")
+    assert unit_name is not None
+    assert "µm" in unit_name.spoken
+    turn = dispatch("怎么旋转实例")
+    assert turn is not None
+    assert "Edit in place" in turn.spoken
+    rows = dispatch("阵列行列怎么改")
+    assert rows is not None
+    assert "Select top level objects" in rows.spoken
+    gap = dispatch("间距小于单元怎么办")
+    assert gap is not None
+    assert "周期必须大于" in gap.spoken
+    note = dispatch("文字工具是注释吗")
+    assert note is not None
+    assert "多边形" in note.spoken
+    flat = dispatch("为什么不能打平")
+    assert flat is not None
+    assert flat.kind == "refuse"
+    assert "flatten" in flat.spoken
     assert dispatch("按已有单元放置到现场原点") is None
 
 
@@ -228,6 +254,9 @@ def test_dispatch_aref_and_text():
     assert aref is not None
     assert "AREF" in aref.spoken
     assert "flatten" in aref.spoken
+    copy = dispatch("给这一路做个副本")
+    assert copy is not None
+    assert "AREF" in copy.spoken
     text = dispatch("文字为什么不上掩模")
     assert text is not None
     assert "多边形" in text.spoken
