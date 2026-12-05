@@ -417,6 +417,77 @@ _ANSWER_LVS = (
     "版图对原理图：Tools → LVS，自己写脚本，新建用 New LVS Script。"
     "本助手不跑 LVS，也不编网表或规则。"
 )
+_ANSWER_RENAME_CELL = (
+    "给单元改名：Edit → Cell → Rename Cell。"
+    "左边 Cells 里右键也有这一项。这改的是单元名，不是按名字去选。"
+    "本助手不能改名。"
+)
+_ANSWER_DELETE_CELL = (
+    "删掉一个单元：Edit → Cell → Delete Cell。"
+    "对话框会问浅删、深删，还是连子单元一起删。"
+    "这不是选中后按 Delete，也不是删一层。本助手不能删单元。"
+)
+_ANSWER_REPLACE_CELL = (
+    "把一个单元换成另一个：Edit → Cell → Replace Cell。"
+    "对话框会问替换多深。本助手不能替你换。"
+)
+_ANSWER_ORIGIN_CELL = (
+    "改某个单元自己的原点：Edit → Cell → Adjust Origin。"
+    "这改的是单元参考点，不是画面上的坐标轴。本助手不能改原点。"
+)
+_ANSWER_STATIC_CELL = (
+    "把当前单元转成普通单元：Edit → Cell → Convert Cell To Static。"
+    "整张图一起转：Edit → Convert All Cells To Static。"
+    "转完就不再跟着 PCell 参数变。本助手不能转。"
+)
+_ANSWER_WHERE_CELL = (
+    "当前单元在左边树的哪一条：Cells 里右键 Where am I?。"
+    "这只是定位，不改层次。本助手不能替你点。"
+)
+_ANSWER_SAVE_CELLS = (
+    "只把选中的单元另存出去：左边 Cells 里右键 Save Selected Cells As。"
+    "这不是「保存版图」，也不是整张图另存为。本助手不能替你另存单元。"
+)
+_ANSWER_USER_PROPS = (
+    "单元上的用户属性：Edit → Cell → User Properties，左边 Cells 右键也有。"
+    "这不是选中图形后的面积和周长。本助手不能改这些属性。"
+)
+_ANSWER_LAYER_SORT = (
+    "层列表怎么排：层列表里右键 Sort By。"
+    "可以按 Name，或按 Layout Index, Layer And Datatype 这几种顺序。"
+    "只改列表顺序，不改 GDS。本助手不能替你排。"
+)
+_ANSWER_LAYER_ENTRY = (
+    "只删层列表里的一行、图形还在：右键 Delete Layer Entry。"
+    "列表里多出来、版图里没有的行：Clean Up Layer Entries。"
+    "版图里有、列表里没有的层：Add Other Layer Entries。"
+    "真要删掉版图里的这一层，用 Edit → Layer → Delete Layer。"
+    "本助手不能改层列表。"
+)
+_ANSWER_MARKERS_VIEW = (
+    "标记整片不显示：View → Show Markers 把它勾上。"
+    "要看检查打出来的条目，仍是 Tools → Marker Browser。"
+    "本助手不能替你开关。"
+)
+_ANSWER_UNRESOLVED = (
+    "缺引用的单元要不要画出来：View → Show Unresolved References。"
+    "只影响看图。本助手不能替你开关。"
+)
+_ANSWER_POINTER = (
+    "鼠标指到图形上就亮一下：View → Highlight Object Under Mouse。"
+    "坐标跟着鼠标：View → Mouse Tracking。十字线：View → Crosshair Cursor。"
+    "只影响看，不改图。本助手不能替你开。"
+)
+_ANSWER_REDRAW = (
+    "画面卡住要重画：Display → Redraw。"
+    "这只刷新窗口，不改版图，也不是重新读文件。"
+    "本助手不能替你重画。"
+)
+_ANSWER_RESTORE_WIN = (
+    "面板拖乱了要回到默认：View → Restore Window。"
+    "这恢复的是窗口布局，不是上一画面，也不是恢复会话。"
+    "本助手不能替你复位。"
+)
 
 _HOWTO = (
     (re.compile(r"层次.{0,16}(没了|看不见|看不到|不见了|消失)|阵列.{0,8}(没了|看不见|看不到|不见了)|hierarchy\s*levels?|层次在哪|显示层次|(?<![A-Za-z])levels(?![A-Za-z])", re.I), _ANSWER_LEVELS),
@@ -453,6 +524,10 @@ _HOWTO = (
     (re.compile(r"阵列.{0,8}(?:层(?!次)|图层)|把.{0,6}(?:层(?!次)|图层).{0,8}阵列|(?:层(?!次)|图层).{0,8}阵列", re.I), _ANSWER_ARRAY),
     (re.compile(r"怎么.{0,6}(阵列|instance\s*array)|如何.{0,6}阵列|array\s*instance", re.I), _ANSWER_ARRAY),
     (re.compile(r"文字.{0,8}(掩模|上板|上图|打印)|字怎么上(?:掩模|板)|字.{0,6}不上(?:掩模|板)|文字工具|字是注释|文本工具|insert_text|印字", re.I), _ANSWER_TEXT),
+    (re.compile(
+        r"全部变成静态|所有单元转成静态|转成静态单元|转换成静态单元|convert\s*all\s*cells\s*to\s*static|convert\s*cell\s*to\s*static",
+        re.I,
+    ), _ANSWER_STATIC_CELL),
     (re.compile(r"画圆|圆形|圆怎么画|圆变成|变成静态|静态单元|static\s*cell|pcell|basic\.circle|没有圆", re.I), _ANSWER_CIRCLE),
     (re.compile(r"阵列里的?(一颗|一个|单个)|拆阵列|打散阵列|resolve\s*arrays|cell\s*variants|做个?副本", re.I), _ANSWER_AREF),
     (re.compile(r"复制粘贴|copy\s*paste|实例和单元|单元和实例|cell.{0,4}instance", re.I), _ANSWER_INSTANCE),
@@ -462,9 +537,17 @@ _HOWTO = (
     (re.compile(r"重做|(?<![A-Za-z])redo(?![A-Za-z])", re.I), _ANSWER_REDO),
     (re.compile(r"cells在哪|层面板|窗口左边|右边栏|面板在哪", re.I), _ANSWER_PANES),
     (re.compile(
+        r"只删层列表|删掉层显示这一行|(?<![A-Za-z])delete\s*layer\s*entry(?![A-Za-z])|清掉多余的层显示|(?<![A-Za-z])clean\s*up\s*layer(?![A-Za-z])|把缺的层补进列表|(?<![A-Za-z])add\s*other\s*layer(?![A-Za-z])",
+        re.I,
+    ), _ANSWER_LAYER_ENTRY),
+    (re.compile(
         r"清空一层|清掉这一层|清层|清空这层|复制一层|整层复制|复制整层|删掉这一层|删除这一层|删层|clear\s*layer|copy\s*layer|delete\s*layer",
         re.I,
     ), _ANSWER_LAYER_CLEAR),
+    (re.compile(
+        r"删除这个单元|删掉这个单元|删除一个单元|删掉一个单元|怎么删除单元|怎么删单元|(?<![A-Za-z])delete\s*cell(?![A-Za-z])",
+        re.I,
+    ), _ANSWER_DELETE_CELL),
     (re.compile(r"怎么删除|删掉选中|(?<![A-Za-z])delete(?![A-Za-z])", re.I), _ANSWER_DELETE),
     (re.compile(r"编辑模式|viewer\s*only|只读查看|只读模式|改不了图|改不了版图|进不了编辑", re.I), _ANSWER_EDIT_MODE),
     (re.compile(
@@ -472,6 +555,10 @@ _HOWTO = (
         re.I,
     ), _ANSWER_BOOLEAN),
     (re.compile(r"怎么.{0,8}(画)?(多边形|三角形)|如何.{0,8}(画)?(多边形|三角形)|多边形怎么画|三角形怎么画"), _ANSWER_POLYGON),
+    (re.compile(
+        r"单元原点|调单元原点|(?<![A-Za-z])adjust\s*origin(?![A-Za-z])",
+        re.I,
+    ), _ANSWER_ORIGIN_CELL),
     (re.compile(
         r"原点轴|显示原点|原点在哪|原点怎么(?:显示|开|看|找)|原点看不见|坐标轴|background.{0,8}axis"
         r"|\(0\s*,\s*0\).{0,8}(?:看不见|在哪|隐形)",
@@ -537,6 +624,10 @@ _HOWTO = (
         r"(?<![完安])全选|取消全选|(?<![A-Za-z])select\s*all(?![A-Za-z])|(?<![A-Za-z])unselect(?![A-Za-z])",
         re.I,
     ), _ANSWER_SELECT_ALL),
+    (re.compile(
+        r"用户属性|(?<![A-Za-z])user\s*properties(?![A-Za-z])",
+        re.I,
+    ), _ANSWER_USER_PROPS),
     (re.compile(r"属性怎么|怎么看属性|图形属性|面积怎么|怎么量面积|周长怎么", re.I), _ANSWER_PROPS),
     (re.compile(
         r"文字不显示|文字看不见|文字怎么显示|字看不见|字不显示|show\s*texts",
@@ -655,6 +746,46 @@ _HOWTO = (
         r"(?<![A-Za-z])lvs(?![A-Za-z])|版图对原理图|原理图比对",
         re.I,
     ), _ANSWER_LVS),
+    (re.compile(
+        r"单元改名|改单元名|(?<![A-Za-z])rename\s*cell(?![A-Za-z])",
+        re.I,
+    ), _ANSWER_RENAME_CELL),
+    (re.compile(
+        r"替换单元|换成另一个单元|(?<![A-Za-z])replace\s*cell(?![A-Za-z])",
+        re.I,
+    ), _ANSWER_REPLACE_CELL),
+    (re.compile(
+        r"这个单元在树的哪|单元树里定位|(?<![A-Za-z])where\s*am\s*i(?![A-Za-z])",
+        re.I,
+    ), _ANSWER_WHERE_CELL),
+    (re.compile(
+        r"只存选中的单元|另存选中单元|(?<![A-Za-z])save\s*selected\s*cells(?![A-Za-z])",
+        re.I,
+    ), _ANSWER_SAVE_CELLS),
+    (re.compile(
+        r"层怎么排序|层列表怎么排|层按名字排|(?<![A-Za-z])sort\s*layers(?![A-Za-z])",
+        re.I,
+    ), _ANSWER_LAYER_SORT),
+    (re.compile(
+        r"标记不显示|标记看不见|(?<![A-Za-z])show\s*markers(?![A-Za-z])",
+        re.I,
+    ), _ANSWER_MARKERS_VIEW),
+    (re.compile(
+        r"未解析引用|悬空引用|(?<![A-Za-z])show\s*unresolved(?![A-Za-z])|(?<![A-Za-z])ghost\s*cell(?![A-Za-z])",
+        re.I,
+    ), _ANSWER_UNRESOLVED),
+    (re.compile(
+        r"鼠标下高亮|指着就高亮|十字光标|十字线|鼠标跟踪|(?<![A-Za-z])crosshair(?![A-Za-z])|(?<![A-Za-z])mouse\s*tracking(?![A-Za-z])|highlight\s*object\s*under\s*mouse",
+        re.I,
+    ), _ANSWER_POINTER),
+    (re.compile(
+        r"刷新画面|怎么重画|(?<![A-Za-z])redraw(?![A-Za-z])",
+        re.I,
+    ), _ANSWER_REDRAW),
+    (re.compile(
+        r"面板复位|窗口布局恢复|(?<![A-Za-z])restore\s*window(?![A-Za-z])",
+        re.I,
+    ), _ANSWER_RESTORE_WIN),
 )
 
 _REFUSE = (

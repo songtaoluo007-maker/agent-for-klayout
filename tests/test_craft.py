@@ -611,6 +611,108 @@ def test_dispatch_howto_log_layers_and_lvs():
     assert dispatch("保存一下版图") is None
 
 
+def test_dispatch_howto_cell_menus_and_view_toggles():
+    renamed = dispatch("单元改名")
+    assert renamed is not None
+    assert "Rename Cell" in renamed.spoken
+    found = dispatch("按名字找单元")
+    assert found is not None
+    assert "Select Cell" in found.spoken
+    assert "Rename Cell" not in found.spoken
+    removed = dispatch("怎么删除这个单元")
+    assert removed is not None
+    assert "Delete Cell" in removed.spoken
+    selected = dispatch("怎么删除选中")
+    assert selected is not None
+    assert "Delete" in selected.spoken
+    assert "Delete Cell" not in selected.spoken
+    layer = dispatch("删除这一层")
+    assert layer is not None
+    assert "Delete Layer" in layer.spoken
+    assert "Delete Layer Entry" not in layer.spoken
+    new_cell = dispatch("新建单元")
+    assert new_cell is not None
+    assert new_cell.kind == "refuse"
+    swapped = dispatch("替换单元")
+    assert swapped is not None
+    assert "Replace Cell" in swapped.spoken
+    origin = dispatch("单元原点")
+    assert origin is not None
+    assert "Adjust Origin" in origin.spoken
+    axis = dispatch("原点怎么显示")
+    assert axis is not None
+    assert "Adjust Origin" not in axis.spoken
+    whole = dispatch("全部变成静态")
+    assert whole is not None
+    assert "Convert All Cells To Static" in whole.spoken
+    circle = dispatch("怎么把圆变成静态")
+    assert circle is not None
+    assert "BASIC.CIRCLE" in circle.spoken
+    assert "Convert All" not in circle.spoken
+    where = dispatch("这个单元在树的哪")
+    assert where is not None
+    assert "Where am I?" in where.spoken
+    assert dispatch("有哪些单元") is None
+    saved = dispatch("只存选中的单元")
+    assert saved is not None
+    assert "Save Selected Cells As" in saved.spoken
+    exported = dispatch("怎么导出gds")
+    assert exported is not None
+    assert "Save Selected" not in exported.spoken
+    props = dispatch("用户属性怎么看")
+    assert props is not None
+    assert "User Properties" in props.spoken
+    area = dispatch("面积怎么看")
+    assert area is not None
+    assert "Properties" in area.spoken
+    assert "User Properties" not in area.spoken
+    order = dispatch("层列表怎么排")
+    assert order is not None
+    assert "Sort By" in order.spoken
+    cells = dispatch("单元列表怎么排")
+    assert cells is not None
+    assert "Flat Cell List" in cells.spoken
+    assert "Sort By" not in cells.spoken
+    row = dispatch("只删层列表里的一行")
+    assert row is not None
+    assert "Delete Layer Entry" in row.spoken
+    assert "Clear Layer" not in row.spoken
+    wiped = dispatch("清空一层")
+    assert wiped is not None
+    assert "Clear Layer" in wiped.spoken
+    marks = dispatch("标记不显示")
+    assert marks is not None
+    assert "Show Markers" in marks.spoken
+    browser = dispatch("标记怎么看")
+    assert browser is not None
+    assert "Marker Browser" in browser.spoken
+    assert "Show Markers" not in browser.spoken
+    ghost = dispatch("未解析引用")
+    assert ghost is not None
+    assert "Show Unresolved References" in ghost.spoken
+    hover = dispatch("鼠标下高亮")
+    assert hover is not None
+    assert "Highlight Object Under Mouse" in hover.spoken
+    refresh = dispatch("刷新画面")
+    assert refresh is not None
+    assert "Redraw" in refresh.spoken
+    assert "Reload" not in refresh.spoken
+    docks = dispatch("面板复位")
+    assert docks is not None
+    assert "Restore Window" in docks.spoken
+    assert "Restore Session" not in docks.spoken
+    assert "Previous State" not in docks.spoken
+    assert dispatch("怎么放大") is None
+    assert dispatch("怎么平移") is None
+    assert dispatch("怎么镜像") is None
+    assert dispatch("怎么对齐") is None
+    assert dispatch("无填充怎么看") is None
+    assert dispatch("保存版图") is None
+    assert dispatch("上边") is None
+    assert dispatch("怎么打平") is not None
+    assert dispatch("怎么打平").kind == "refuse"
+
+
 def test_dispatch_howto_oasis_and_levels():
     oasis = dispatch("OASIS 和 GDS 有什么区别")
     assert isinstance(oasis, CraftHit)
