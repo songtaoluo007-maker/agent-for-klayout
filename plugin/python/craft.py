@@ -127,7 +127,7 @@ _ANSWER_OASIS = (
 )
 _ANSWER_LEVELS = (
     "层次 Levels 调浅了，阵列看起来会「没了」，其实实例还在。"
-    "把 Hierarchy Levels 加深一档：Display → Increment Hierarchy。看全：Display → Full Hierarchy。"
+    "把 Hierarchy Levels 加深一档：Display → Increment Hierarchy。减一档：Display → Decrement Hierarchy。看全：Display → Full Hierarchy。"
     "只留顶层：Display → Top Level Only。只看框：Display → Box Only。"
     "这和 Edit in place、把某个单元当顶层，都不是一回事。本助手不能替你点。"
 )
@@ -701,9 +701,32 @@ _ANSWER_SEL_PCELL = (
     "把选中的多边形收成参数单元：Edit → Selection → Convert To PCell。"
     "画圆仍是先画方块，再转 BASIC.CIRCLE。本助手不开放 insert_pcell。"
 )
+_ANSWER_CELL_COPY = (
+    "在左边单元树里复制一个单元：对它右键 Copy。"
+    "对话框里 Shallow copy 不带下层，Deep copy 连同下层一起复制。"
+    "剪切、粘贴也在这个右键里：Cut、Paste。"
+    "这不是画布上的 Ctrl+C，也不是 Edit → Duplicate，更不是 Edit → Layer → Copy Layer。"
+    "本助手不能替你复制单元。"
+)
+_ANSWER_LAYER_ROW_COPY = (
+    "只复制层列表里的一行显示：层列表右键 Copy，剪切用 Cut，粘到另一处用 Paste。"
+    "这不搬图形。整层图形复制仍是 Edit → Layer → Copy Layer。"
+    "本助手不能替你复制层条目。"
+)
+_ANSWER_SELECT_FILTER = (
+    "某一类对象点不中：Edit → Select 里看勾选。"
+    "全部重新允许选：Enable All。全部不让选：Disable All。"
+    "这不是取消已经选中的东西。取消全选仍是 Unselect All。"
+    "本助手不能替你改这个过滤。"
+)
+_ANSWER_CANCEL = (
+    "停掉正在进行的鼠标操作：Edit → Cancel，或按 Esc。"
+    "这不撤销已经画完的图形。退回上一步仍是打「撤销」。"
+    "本助手不能替你按 Esc。"
+)
 
 _HOWTO = (
-    (re.compile(r"层次.{0,16}(没了|看不见|看不到|不见了|消失)|阵列.{0,8}(没了|看不见|看不到|不见了)|hierarchy\s*levels?|层次在哪|显示层次|层次加一级|层次减一级|层次只看顶层|(?<![A-Za-z])levels(?![A-Za-z])|(?<![A-Za-z])full\s*hierarchy(?![A-Za-z])|(?<![A-Za-z])box\s*only(?![A-Za-z])|(?<![A-Za-z])top\s*level\s*only(?![A-Za-z])|increment\s*hierarchy", re.I), _ANSWER_LEVELS),
+    (re.compile(r"层次.{0,16}(没了|看不见|看不到|不见了|消失)|阵列.{0,8}(没了|看不见|看不到|不见了)|hierarchy\s*levels?|层次在哪|显示层次|层次加一级|层次减一级|层次只看顶层|(?<![A-Za-z])levels(?![A-Za-z])|(?<![A-Za-z])full\s*hierarchy(?![A-Za-z])|(?<![A-Za-z])box\s*only(?![A-Za-z])|(?<![A-Za-z])top\s*level\s*only(?![A-Za-z])|increment\s*hierarchy|decrement\s*hierarchy", re.I), _ANSWER_LEVELS),
     (re.compile(r"点工具栏|工具栏.{0,8}(画|点)|box\s*工具|box\s*模式|move\s*模式|select\s*模式|选择模式|移动模式|鼠标模式|select\s*/\s*move", re.I), _ANSWER_TOOLBAR),
     (re.compile(
         r"清掉尺子|清尺子|尺子怎么清|清除尺子|清空尺子|clear\s*all\s*rulers",
@@ -715,7 +738,7 @@ _HOWTO = (
     ), _ANSWER_RULER_STYLE),
     (re.compile(r"尺子|怎么量距离|怎么量尺寸|量一下间距|量间距|(?<![A-Za-z])ruler(?![A-Za-z])", re.I), _ANSWER_RULER),
     (re.compile(
-        r"关掉所有层|所有层都关|层全关|只显示选中的层|只显示选中层|hide\s*all|show\s*only\s*selected",
+        r"关掉所有层|所有层都关|层全关|只显示选中的层|只显示选中层|层全部重新显示|hide\s*all|show\s*only\s*selected|show\s*all\s*layers",
         re.I,
     ), _ANSWER_HIDE_ALL),
     (re.compile(
@@ -755,6 +778,10 @@ _HOWTO = (
     ), _ANSWER_SEL_STATIC),
     (re.compile(r"画圆|圆形|圆怎么画|圆变成|变成静态|静态单元|static\s*cell|pcell|basic\.circle|没有圆", re.I), _ANSWER_CIRCLE),
     (re.compile(r"阵列里的?(一颗|一个|单个)|拆阵列|打散阵列|resolve\s*arrays|cell\s*variants|做个?副本", re.I), _ANSWER_AREF),
+    (re.compile(
+        r"复制这个单元|单元树里复制|单元连下层复制|浅复制|深复制|(?<![A-Za-z])shallow\s*copy(?![A-Za-z])|(?<![A-Za-z])deep\s*copy(?![A-Za-z])",
+        re.I,
+    ), _ANSWER_CELL_COPY),
     (re.compile(r"复制粘贴|copy\s*paste|实例和单元|单元和实例|cell.{0,4}instance", re.I), _ANSWER_INSTANCE),
     (re.compile(
         r"读入层属性|载入层属性|加载层属性|(?<![A-Za-z])load\s*layer\s*propert",
@@ -773,6 +800,10 @@ _HOWTO = (
         r"只删层列表|删掉层显示这一行|(?<![A-Za-z])delete\s*layer\s*entry(?![A-Za-z])|清掉多余的层显示|(?<![A-Za-z])clean\s*up\s*layer(?![A-Za-z])|把缺的层补进列表|(?<![A-Za-z])add\s*other\s*layer(?![A-Za-z])",
         re.I,
     ), _ANSWER_LAYER_ENTRY),
+    (re.compile(
+        r"复制层条目|层条目复制|层条目剪切|层条目粘贴|层列表这一行复制|(?<![A-Za-z])copy\s*layer\s*entry(?![A-Za-z])",
+        re.I,
+    ), _ANSWER_LAYER_ROW_COPY),
     (re.compile(
         r"清空一层|清掉这一层|清层|清空这层|复制一层|整层复制|复制整层|删掉这一层|删除这一层|删层|clear\s*layer|copy\s*layer|delete\s*layer",
         re.I,
@@ -861,6 +892,14 @@ _HOWTO = (
         r"(?<![不无])填充|假填充|金属填充|dummy\s*fill|(?<![A-Za-z])tiling(?![A-Za-z])",
         re.I,
     ), _ANSWER_FILL),
+    (re.compile(
+        r"选不中实例|实例选不中|什么都选不中|选择过滤|(?<![A-Za-z])enable\s*all(?![A-Za-z])|(?<![A-Za-z])disable\s*all(?![A-Za-z])",
+        re.I,
+    ), _ANSWER_SELECT_FILTER),
+    (re.compile(
+        r"怎么取消当前操作|正在做的怎么取消|按esc取消|(?<![A-Za-z])cancel(?![A-Za-z])",
+        re.I,
+    ), _ANSWER_CANCEL),
     (re.compile(
         r"(?<![完安])全选|取消全选|(?<![A-Za-z])select\s*all(?![A-Za-z])|(?<![A-Za-z])unselect(?![A-Za-z])",
         re.I,

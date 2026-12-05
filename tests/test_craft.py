@@ -1049,6 +1049,74 @@ def test_dispatch_howto_tap_bookmarks_and_layer_rows():
     assert "Make Cell Variants" not in new_cell.spoken
 
 
+def test_dispatch_howto_cell_copy_and_select_filter():
+    copied = dispatch("复制这个单元")
+    assert copied is not None
+    assert copied.kind == "howto"
+    assert "Shallow copy" in copied.spoken
+    assert "Deep copy" in copied.spoken
+    deep = dispatch("单元连下层复制")
+    assert deep is not None
+    assert "Deep copy" in deep.spoken
+    inplace = dispatch("原地复制")
+    assert inplace is not None
+    assert "Duplicate" in inplace.spoken
+    assert "Shallow" not in inplace.spoken
+    layer = dispatch("复制一层")
+    assert layer is not None
+    assert "Copy Layer" in layer.spoken
+    assert "Shallow" not in layer.spoken
+    row = dispatch("复制层条目")
+    assert row is not None
+    assert "不搬图形" in row.spoken
+    pasted = dispatch("复制粘贴")
+    assert pasted is not None
+    assert "insert_instance" in pasted.spoken
+    assert "Shallow" not in pasted.spoken
+    missed = dispatch("选不中实例")
+    assert missed is not None
+    assert "Enable All" in missed.spoken
+    assert "Disable All" in missed.spoken
+    cleared = dispatch("取消全选")
+    assert cleared is not None
+    assert "Unselect All" in cleared.spoken
+    assert "Enable All" not in cleared.spoken
+    stopped = dispatch("怎么取消当前操作")
+    assert stopped is not None
+    assert "Cancel" in stopped.spoken
+    assert "Esc" in stopped.spoken
+    lower = dispatch("层次减一级")
+    assert lower is not None
+    assert "Decrement Hierarchy" in lower.spoken
+    higher = dispatch("层次加一级")
+    assert higher is not None
+    assert "Increment Hierarchy" in higher.spoken
+    shown = dispatch("层全部重新显示")
+    assert shown is not None
+    assert "Show All" in shown.spoken
+    hidden = dispatch("关掉所有层")
+    assert hidden is not None
+    assert "Hide All" in hidden.spoken
+    tips = dispatch("入门提示")
+    assert tips is not None
+    assert "Show All Tips" in tips.spoken
+    assert dispatch("怎么放大") is None
+    assert dispatch("怎么平移") is None
+    assert dispatch("怎么镜像") is None
+    assert dispatch("水平翻转") is None
+    assert dispatch("怎么对齐") is None
+    assert dispatch("无填充怎么看") is None
+    assert dispatch("保存版图") is None
+    assert dispatch("上边") is None
+    assert dispatch("有哪些单元") is None
+    assert dispatch("撤销") is None
+    assert dispatch("缩放到选中") is None
+    assert dispatch("怎么打平").kind == "refuse"
+    new_cell = dispatch("新建单元")
+    assert new_cell is not None
+    assert new_cell.kind == "refuse"
+
+
 def test_dispatch_howto_oasis_and_levels():
     oasis = dispatch("OASIS 和 GDS 有什么区别")
     assert isinstance(oasis, CraftHit)
