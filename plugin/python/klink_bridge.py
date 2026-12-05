@@ -450,7 +450,7 @@ def parse_undo_count(text: str) -> int:
             return max(1, min(int(match.group(1)), UNDO_ALL))
         except (TypeError, ValueError):
             pass
-    if any(k in blob for k in ("撤销", "undo", "悔一步", "都撤")):
+    if any(k in blob for k in ("撤销", "undo", "悔一步", "都撤", "全撤")):
         for word, num in _CN_UNDO:
             if word in blob:
                 return num

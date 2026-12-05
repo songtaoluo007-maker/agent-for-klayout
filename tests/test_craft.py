@@ -71,6 +71,10 @@ def test_dispatch_skips_exact_capsules():
     assert dispatch("撤销一下") is None
     assert dispatch("看一下选中") is None
     assert dispatch("放大一下选中") is None
+    assert dispatch("画方块") is None
+    assert dispatch("画矩形") is None
+    assert dispatch("撤销三步") is None
+    assert dispatch("有哪些层") is None
 
 
 def test_dispatch_howto_typed_polygon_without_points():
@@ -80,6 +84,13 @@ def test_dispatch_howto_typed_polygon_without_points():
     assert "0,0 30,0 15,25" in hit.spoken
     assert "不要只说" in hit.spoken
     assert dispatch("画多边形") is None
+    poly = dispatch("多边形怎么画")
+    assert isinstance(poly, CraftHit)
+    assert poly.kind == "howto"
+    assert "0,0 30,0 15,25" in poly.spoken
+    tri = dispatch("三角形怎么画")
+    assert tri is not None
+    assert "0,0 30,0 15,25" in tri.spoken
 
 
 def test_dispatch_howto_edit_in_place():
@@ -118,6 +129,15 @@ def test_dispatch_howto_axis_dxf_shift_slant():
     dxf = dispatch("DXF 为什么错 1000 倍")
     assert dxf is not None
     assert "Reader Options" in dxf.spoken
+    tight = dispatch("dxf为什么错1000倍")
+    assert tight is not None
+    assert "Reader Options" in tight.spoken
+    unit = dispatch("dbu是什么")
+    assert unit is not None
+    assert "Database Unit" in unit.spoken
+    stuck = dispatch("为什么改不了图")
+    assert stuck is not None
+    assert "编辑模式" in stuck.spoken
     shift = dispatch("多选是 Ctrl 吗")
     assert shift is not None
     assert "Shift" in shift.spoken
@@ -138,6 +158,9 @@ def test_dispatch_howto_oasis_and_levels():
     gone = dispatch("阵列不见了")
     assert isinstance(gone, CraftHit)
     assert "Hierarchy Levels" in gone.spoken
+    shallow = dispatch("层次太浅了看不到阵列")
+    assert isinstance(shallow, CraftHit)
+    assert "Hierarchy Levels" in shallow.spoken
     assert "Edit in place" in levels.spoken
     edit = dispatch("为什么改一个全变了")
     assert edit is not None
@@ -156,6 +179,9 @@ def test_dispatch_howto_toolbar_and_overlap():
     overlap = dispatch("阵列重叠了怎么办")
     assert overlap is not None
     assert "周期必须大于" in overlap.spoken
+    stacked = dispatch("阵列叠在一起了")
+    assert stacked is not None
+    assert "周期必须大于" in stacked.spoken
     sess = dispatch("怎么保存会话")
     assert sess is not None
     assert "Save Session" in sess.spoken
@@ -177,6 +203,9 @@ def test_dispatch_aref_and_text():
     assert text is not None
     assert "多边形" in text.spoken
     assert "insert_text" in text.spoken
+    short = dispatch("字为什么不上掩模")
+    assert short is not None
+    assert "insert_text" in short.spoken
 
 
 def test_guard_submit_aborts_circle_draw_not_box_capsule():

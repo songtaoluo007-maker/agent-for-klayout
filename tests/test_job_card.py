@@ -587,6 +587,24 @@ def test_inspect_capsule_tools_and_need_model_are_named_capsules():
         "撤销一次": "撤销",
         "撤一下": "撤销",
         "悔一下": "撤销",
+        "查一下版图": "查询版图",
+        "查一下当前版图": "查询版图",
+        "有哪些层": "查询版图",
+        "有什么层": "查询版图",
+        "读一下源码": "读工程",
+        "缩放到全图": "看全图",
+        "放大全图": "看全图",
+        "画方块": "画个方块",
+        "画矩形": "画个方块",
+        "复刻一下选中": "复刻选中",
+        "撤销三个": "撤销",
+        "撤销三步": "撤销",
+        "撤销四个": "撤销",
+        "撤销四步": "撤销",
+        "撤销五个": "撤销",
+        "撤销五步": "撤销",
+        "都撤": "撤销",
+        "全撤": "撤销",
     }
     chip_labels = [label for label, _key in SUGGESTIONS]
     chip_keys = [key for _label, key in SUGGESTIONS]
@@ -597,6 +615,10 @@ def test_inspect_capsule_tools_and_need_model_are_named_capsules():
     assert resolve_capsule("撤销一下刚才画的") is None
     assert resolve_capsule("看一下选中的焊盘") is None
     assert resolve_capsule("放大一下选中再放一排") is None
+    assert resolve_capsule("画方块再大一点") is None
+    assert resolve_capsule("撤销三步再看看") is None
+    assert resolve_capsule("有哪些层可以改") is None
+    assert resolve_capsule("都撤掉刚才的") is None
     assert resolve_capsule("南侧再放一排") == "按现有阵列再往南放一排"
     assert resolve_capsule("东侧再放一排") == "按现有阵列再往东放一排"
     assert resolve_capsule("按现有阵列再往西放一排") == "按现有阵列再放一排"

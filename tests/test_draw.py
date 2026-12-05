@@ -152,6 +152,12 @@ def test_replicate_asks_and_secure_denies():
 
 def test_undo_count_from_chinese():
     assert parse_undo_count("撤销") == 1
+    assert parse_undo_count("撤销三个") == 3
+    assert parse_undo_count("撤销三步") == 3
+    assert parse_undo_count("撤销四步") == 4
+    assert parse_undo_count("撤销五个") == 5
+    assert parse_undo_count("都撤") == 20
+    assert parse_undo_count("全撤") == 20
     assert parse_undo_count("撤销一下") == 1
     assert parse_undo_count("撤销一次") == 1
     assert parse_undo_count("撤一下") == 1
