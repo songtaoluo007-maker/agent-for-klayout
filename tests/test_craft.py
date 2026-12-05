@@ -934,6 +934,121 @@ def test_dispatch_howto_file_close_and_layout_ops():
     assert new_cell.kind == "refuse"
 
 
+def test_dispatch_howto_tap_bookmarks_and_layer_rows():
+    tapped = dispatch("把边吸过来")
+    assert tapped is not None
+    assert "Tap" in tapped.spoken
+    vertex = dispatch("改一个顶点")
+    assert vertex is not None
+    assert "Partial" in vertex.spoken
+    assert "Tap" not in vertex.spoken
+    dragged = dispatch("粘贴时拖着走")
+    assert dragged is not None
+    assert "Paste Interactive" in dragged.spoken
+    copied = dispatch("复制时拖着走")
+    assert copied is not None
+    assert "Duplicate Interactive" in copied.spoken
+    inplace = dispatch("原地复制")
+    assert inplace is not None
+    assert "Duplicate" in inplace.spoken
+    assert "Interactive" not in inplace.spoken
+    nxt = dispatch("选下一个图形")
+    assert nxt is not None
+    assert "Select Next Item" in nxt.spoken
+    picked = dispatch("取消全选")
+    assert picked is not None
+    assert "Unselect All" in picked.spoken
+    assert "Select Next" not in picked.spoken
+    saved = dispatch("书签存成文件")
+    assert saved is not None
+    assert "Save Bookmarks" in saved.spoken
+    kept = dispatch("书签怎么留")
+    assert kept is not None
+    assert "Bookmark This View" in kept.spoken
+    assert "Save Bookmarks" not in kept.spoken
+    flipped = dispatch("层列表反选")
+    assert flipped is not None
+    assert "Invert Selection" in flipped.spoken
+    unselect = dispatch("取消全选")
+    assert unselect is not None
+    assert "Invert Selection" not in unselect.spoken
+    renamed = dispatch("层条目改名")
+    assert renamed is not None
+    assert "Rename" in renamed.spoken
+    cell = dispatch("单元改名")
+    assert cell is not None
+    assert "Rename Cell" in cell.spoken
+    assert "显示名" not in cell.spoken
+    layer = dispatch("怎么换层")
+    assert layer is not None
+    assert "Change Layer" in layer.spoken
+    assert "显示名" not in layer.spoken
+    window = dispatch("只看当前窗口里有没有图形")
+    assert window is not None
+    assert "Test For Shapes In View" in window.spoken
+    empty = dispatch("隐藏空层")
+    assert empty is not None
+    assert "Hide Empty Layers" in empty.spoken
+    leaving = dispatch("退出程序")
+    assert leaving is not None
+    assert "Exit" in leaving.spoken
+    one = dispatch("关掉这张图")
+    assert one is not None
+    assert "Close" in one.spoken
+    assert "Exit" not in one.spoken
+    tips = dispatch("入门提示")
+    assert tips is not None
+    assert "Show All Tips" in tips.spoken
+    brought = dispatch("其他格式导进当前图")
+    assert brought is not None
+    assert "Other Files Into Current" in brought.spoken
+    lef = dispatch("怎么导入lef")
+    assert lef is not None
+    assert "Import" in lef.spoken
+    assert "Other Files Into Current" not in lef.spoken
+    straight = dispatch("只能横平竖直")
+    assert straight is not None
+    assert "Manhattan" in straight.spoken
+    grid = dispatch("网格")
+    assert grid is not None
+    assert "Show Grid" in grid.spoken
+    assert "Manhattan" not in grid.spoken
+    own = dispatch("每个实例单独一份")
+    assert own is not None
+    assert own.kind == "howto"
+    assert "Make Cell Variants" in own.spoken
+    split = dispatch("拆阵列")
+    assert split is not None
+    assert split.kind == "refuse"
+    plain = dispatch("选中变成普通图形")
+    assert plain is not None
+    assert "Convert To Static Cell" in plain.spoken
+    whole = dispatch("全部变成静态")
+    assert whole is not None
+    assert "Convert All Cells To Static" in whole.spoken
+    assert "Convert To Static Cell" not in whole.spoken
+    circle = dispatch("怎么把圆变成静态")
+    assert circle is not None
+    assert "BASIC.CIRCLE" in circle.spoken
+    assert "普通图形" not in circle.spoken
+    assert dispatch("怎么放大") is None
+    assert dispatch("怎么平移") is None
+    assert dispatch("怎么镜像") is None
+    assert dispatch("水平翻转") is None
+    assert dispatch("怎么对齐") is None
+    assert dispatch("无填充怎么看") is None
+    assert dispatch("保存版图") is None
+    assert dispatch("上边") is None
+    assert dispatch("有哪些单元") is None
+    assert dispatch("撤销") is None
+    assert dispatch("缩放到选中") is None
+    assert dispatch("怎么打平").kind == "refuse"
+    new_cell = dispatch("新建单元")
+    assert new_cell is not None
+    assert new_cell.kind == "refuse"
+    assert "Make Cell Variants" not in new_cell.spoken
+
+
 def test_dispatch_howto_oasis_and_levels():
     oasis = dispatch("OASIS 和 GDS 有什么区别")
     assert isinstance(oasis, CraftHit)

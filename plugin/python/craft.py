@@ -624,6 +624,83 @@ _ANSWER_LAYOUT_XFORM = (
     "只转看的方向用 Display → Global Transformation。"
     "本助手不能改整张版图的方向和比例。"
 )
+_ANSWER_TAP = (
+    "把离鼠标最近的边或角吸过来：Edit → Selection → Tap。"
+    "这是一次性吸过去，不是工具栏 Partial 那种一直改顶点。"
+    "本助手不能替你吸。"
+)
+_ANSWER_INTERACTIVE = (
+    "粘贴后还能拖到位置：Edit → Paste Interactive。"
+    "复制一份再拖：Edit → Duplicate Interactive。"
+    "原地再来一份、不跟着走，仍是 Edit → Duplicate。"
+    "本助手不能替你拖。"
+)
+_ANSWER_SELECT_NEXT = (
+    "选中下一个图形：Edit → Select Next Item。"
+    "要加进已选的、不换掉原来的，按住 Shift 用 Select Next Item too。"
+    "一次全选仍是 Edit → Select All。本助手不能替你逐个点。"
+)
+_ANSWER_BOOKMARK_FILE = (
+    "书签存成文件：Bookmarks → Save Bookmarks。读回来：Bookmarks → Load Bookmarks。"
+    "最近用过的在 Bookmarks → Recent Bookmark Files。整理列表：Bookmarks → Manage Bookmarks。"
+    "跳到某个书签：Bookmarks → Goto Bookmark。"
+    "书签跟着当前选中走：书签面板右键 Follow Selection。"
+    "记下现在这个窗口仍是 Bookmarks → Bookmark This View。"
+    "本助手不能替你读写书签。"
+)
+_ANSWER_LAYER_INVERT = (
+    "层列表里反着选：右键 Invert Selection。"
+    "这是选层，不是画布上取消全选。取消全选是 Edit → Unselect All。"
+    "本助手不能替你反选。"
+)
+_ANSWER_LAYER_TOGGLE = (
+    "把层列表里选中行的显示反过来：右键 Toggle Visibility。"
+    "全部关掉仍是 Hide All。本助手不能替你点。"
+)
+_ANSWER_LAYER_RENAME = (
+    "只改层列表里这一行的显示名：右键 Rename。"
+    "不改层号。改层号用 Edit → Layer → Edit Layer Specification。"
+    "给单元改名是 Edit → Cell → Rename Cell。本助手不能改显示名。"
+)
+_ANSWER_SHAPES_IN_VIEW = (
+    "按当前窗口判断哪些层是空的：层列表右键 Test For Shapes In View。"
+    "整个文件里的空层变灰，仍是 Hide Empty Layers。"
+    "只改显示。本助手不能替你勾。"
+)
+_ANSWER_EXIT = (
+    "退出 KLayout：File → Exit。"
+    "只关当前这张图是 File → Close，不是退出程序。"
+    "本助手不能替你退出。"
+)
+_ANSWER_TIPS = (
+    "把入门提示再打开：Help → Show All Tips。"
+    "说明书在 Help → Assistant。"
+    "本助手不能替你开帮助。"
+)
+_ANSWER_IMPORT_CURRENT = (
+    "把别的格式导进当前这张图：File → Import → Other Files Into Current。"
+    "这不是另开一个文件，也不是把已经打开的另一张版图 Pull In 进来。"
+    "DXF 比例不对仍看 File → Reader Options。本助手不能替你导。"
+)
+_ANSWER_ANGLE = (
+    "画的时候限制方向：Edit → Editor Options（F3）里的 Angle Constraints。"
+    "横平竖直是 Manhattan，斜向 45 度是 Diagonal，任意角度是 Any Angle。"
+    "这是鼠标约束，不是网格，也不改已经画好的图形。本助手不能替你改。"
+)
+_ANSWER_VARIANTS = (
+    "让每个实例各自一份、改一个不影响其他：Edit → Selection → Make Cell Variants。"
+    "这不是新建单元，也不是把阵列拆开。本助手不开放 cell.create，也不能替你做。"
+)
+_ANSWER_SEL_STATIC = (
+    "把选中的参数图形收成普通图形：Edit → Selection → Convert To Static Cell。"
+    "整个单元转成普通单元是 Edit → Cell → Convert Cell To Static。"
+    "整张图是 Edit → Convert All Cells To Static。"
+    "本助手不能转。"
+)
+_ANSWER_SEL_PCELL = (
+    "把选中的多边形收成参数单元：Edit → Selection → Convert To PCell。"
+    "画圆仍是先画方块，再转 BASIC.CIRCLE。本助手不开放 insert_pcell。"
+)
 
 _HOWTO = (
     (re.compile(r"层次.{0,16}(没了|看不见|看不到|不见了|消失)|阵列.{0,8}(没了|看不见|看不到|不见了)|hierarchy\s*levels?|层次在哪|显示层次|层次加一级|层次减一级|层次只看顶层|(?<![A-Za-z])levels(?![A-Za-z])|(?<![A-Za-z])full\s*hierarchy(?![A-Za-z])|(?<![A-Za-z])box\s*only(?![A-Za-z])|(?<![A-Za-z])top\s*level\s*only(?![A-Za-z])|increment\s*hierarchy", re.I), _ANSWER_LEVELS),
@@ -668,6 +745,14 @@ _HOWTO = (
         r"全部变成静态|所有单元转成静态|转成静态单元|转换成静态单元|convert\s*all\s*cells\s*to\s*static|convert\s*cell\s*to\s*static",
         re.I,
     ), _ANSWER_STATIC_CELL),
+    (re.compile(
+        r"收成参数单元|(?<![A-Za-z])convert\s*to\s*pcell(?![A-Za-z])",
+        re.I,
+    ), _ANSWER_SEL_PCELL),
+    (re.compile(
+        r"选中变成普通图形|(?<![A-Za-z])convert\s*to\s*static\s*cell(?![A-Za-z])",
+        re.I,
+    ), _ANSWER_SEL_STATIC),
     (re.compile(r"画圆|圆形|圆怎么画|圆变成|变成静态|静态单元|static\s*cell|pcell|basic\.circle|没有圆", re.I), _ANSWER_CIRCLE),
     (re.compile(r"阵列里的?(一颗|一个|单个)|拆阵列|打散阵列|resolve\s*arrays|cell\s*variants|做个?副本", re.I), _ANSWER_AREF),
     (re.compile(r"复制粘贴|copy\s*paste|实例和单元|单元和实例|cell.{0,4}instance", re.I), _ANSWER_INSTANCE),
@@ -809,6 +894,10 @@ _HOWTO = (
         r"单元面板不见|单元树不见|库面板不见|书签面板不见|层工具箱不见|layer\s*toolbox",
         re.I,
     ), _ANSWER_PANELS),
+    (re.compile(
+        r"书签存成文件|读入书签|保存书签|管理书签|跳到某个书签|书签跟着选中|最近的书签|(?<![A-Za-z])load\s*bookmarks(?![A-Za-z])|(?<![A-Za-z])save\s*bookmarks(?![A-Za-z])|(?<![A-Za-z])goto\s*bookmark(?![A-Za-z])",
+        re.I,
+    ), _ANSWER_BOOKMARK_FILE),
     (re.compile(r"书签|(?<![A-Za-z])bookmark(?![A-Za-z])", re.I), _ANSWER_BOOKMARK),
     (re.compile(r"鸟瞰|导航器|(?<![A-Za-z])navigator(?![A-Za-z])", re.I), _ANSWER_NAVIGATOR),
     (re.compile(r"背景色|背景颜色|深色背景|黑底|背景怎么改", re.I), _ANSWER_BACKGROUND),
@@ -868,6 +957,10 @@ _HOWTO = (
         re.I,
     ), _ANSWER_SAME_PANEL),
     (re.compile(r"合并选中|把选中合并", re.I), _ANSWER_MERGE_SEL),
+    (re.compile(
+        r"粘贴时拖着走|粘贴到鼠标|(?<![A-Za-z])paste\s*interactive(?![A-Za-z])|复制时拖着走|(?<![A-Za-z])duplicate\s*interactive(?![A-Za-z])",
+        re.I,
+    ), _ANSWER_INTERACTIVE),
     (re.compile(
         r"原地复制|原地再复制|(?<![A-Za-z])duplicate(?![A-Za-z])",
         re.I,
@@ -1023,6 +1116,50 @@ _HOWTO = (
         r"整张版图左右翻|整张版图上下翻|整图按角度转|整张版图缩放|整图挪开一段|(?<![A-Za-z])flip\s*horizontally(?![A-Za-z])|(?<![A-Za-z])rotation\s*by\s*angle(?![A-Za-z])",
         re.I,
     ), _ANSWER_LAYOUT_XFORM),
+    (re.compile(
+        r"把边吸过来|把最近的边吸|(?<![A-Za-z])tap(?![A-Za-z])",
+        re.I,
+    ), _ANSWER_TAP),
+    (re.compile(
+        r"选下一个图形|选中下一个|(?<![A-Za-z])select\s*next\s*item(?![A-Za-z])",
+        re.I,
+    ), _ANSWER_SELECT_NEXT),
+    (re.compile(
+        r"层列表反选|(?<![A-Za-z])invert\s*selection(?![A-Za-z])",
+        re.I,
+    ), _ANSWER_LAYER_INVERT),
+    (re.compile(
+        r"显示反一反|(?<![A-Za-z])toggle\s*visibility(?![A-Za-z])",
+        re.I,
+    ), _ANSWER_LAYER_TOGGLE),
+    (re.compile(
+        r"层条目改名|层列表这一行改名",
+        re.I,
+    ), _ANSWER_LAYER_RENAME),
+    (re.compile(
+        r"只看当前窗口里有没有图形|(?<![A-Za-z])test\s*for\s*shapes\s*in\s*view(?![A-Za-z])",
+        re.I,
+    ), _ANSWER_SHAPES_IN_VIEW),
+    (re.compile(
+        r"退出程序|退出\s*klayout|(?<![A-Za-z])exit(?![A-Za-z])",
+        re.I,
+    ), _ANSWER_EXIT),
+    (re.compile(
+        r"入门提示|显示所有提示|(?<![A-Za-z])show\s*all\s*tips(?![A-Za-z])|(?<![A-Za-z])assistant(?![A-Za-z])",
+        re.I,
+    ), _ANSWER_TIPS),
+    (re.compile(
+        r"其他格式导进当前|导进当前这张图|(?<![A-Za-z])other\s*files\s*into\s*current(?![A-Za-z])",
+        re.I,
+    ), _ANSWER_IMPORT_CURRENT),
+    (re.compile(
+        r"只能横平竖直|只能正交|(?<![A-Za-z])angle\s*constraints(?![A-Za-z])|(?<![A-Za-z])manhattan(?![A-Za-z])",
+        re.I,
+    ), _ANSWER_ANGLE),
+    (re.compile(
+        r"每个实例单独一份|各自一份",
+        re.I,
+    ), _ANSWER_VARIANTS),
 )
 
 _REFUSE = (
