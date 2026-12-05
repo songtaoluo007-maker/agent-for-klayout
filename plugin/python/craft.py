@@ -157,6 +157,31 @@ _ANSWER_SAVE_AS = (
     "本助手只有你明确说「保存版图」才写回当前打开的文件，仍要点允许。"
     "不会另存成新文件，也不会做格式转换。"
 )
+_ANSWER_BOOLEAN = (
+    "层运算在 Edit → Layer → Boolean Operations；同一层并起来用同菜单的 Merge。"
+    "比较两张版图：Tools → XOR Tool 看几何差，Tools → Diff Tool 按单元和对象比。"
+    "本助手不做布尔、不合并多边形、不跑 XOR，也不会为了运算打平。"
+)
+_ANSWER_LAYER_MOVE = (
+    "选中后换层：先在 Layers 里点目标层（带框的是当前层），再 Edit → Selection → Change Layer。"
+    "只在同一张版图、同一个 cell 里搬，不跨层次。"
+    "要改整层的层号：Edit → Layer → Edit Layer Specification，存盘时图形跟着重映射。"
+    "本助手不能换层，也不会改层号。"
+)
+_ANSWER_PARTIAL = (
+    "改一个顶点或一条边，要点工具栏的 Partial，不是整颗搬走。"
+    "点中顶点或边再拖；删掉选中的点按 Delete。"
+    "本助手不能点 Partial，也不能只改一个顶点。"
+)
+_ANSWER_DRC = (
+    "DRC 在 Tools → DRC，要自己写脚本。"
+    "本助手不跑 DRC，也没有客户规则，不会编间距或层用途。"
+)
+_ANSWER_PATH = (
+    "Path 是鼠标模式，用来画有线宽的路径，不是一句命令。"
+    "本助手没有画路径的工具。"
+    "要多边形就给出至少 3 个 µm 顶点，例如：画多边形 0,0 30,0 15,25 到 2/0。"
+)
 
 _HOWTO = (
     (re.compile(r"层次.{0,16}(没了|看不见|看不到|不见了|消失)|阵列.{0,8}(没了|看不见|看不到|不见了)|hierarchy\s*levels?|层次在哪|显示层次|(?<![A-Za-z])levels(?![A-Za-z])", re.I), _ANSWER_LEVELS),
@@ -183,6 +208,10 @@ _HOWTO = (
     (re.compile(r"cells在哪|层面板|窗口左边|右边栏|面板在哪", re.I), _ANSWER_PANES),
     (re.compile(r"怎么删除|删掉选中|(?<![A-Za-z])delete(?![A-Za-z])", re.I), _ANSWER_DELETE),
     (re.compile(r"编辑模式|viewer\s*only|只读查看|只读模式|改不了图|改不了版图|进不了编辑", re.I), _ANSWER_EDIT_MODE),
+    (re.compile(
+        r"布尔|层运算|合并多边形|合并图形|版图对比|两张版图|两张图怎么比|(?<![A-Za-z])xor(?![A-Za-z])|(?<![A-Za-z])boolean(?![A-Za-z])|diff\s*tool",
+        re.I,
+    ), _ANSWER_BOOLEAN),
     (re.compile(r"怎么.{0,8}(画)?(多边形|三角形)|如何.{0,8}(画)?(多边形|三角形)|多边形怎么画|三角形怎么画"), _ANSWER_POLYGON),
     (re.compile(
         r"原点轴|显示原点|原点在哪|原点怎么(?:显示|开|看|找)|原点看不见|坐标轴|background.{0,8}axis"
@@ -200,17 +229,34 @@ _HOWTO = (
         r"另存为|另存一个|另存成|怎么导出|导出(?:成|为|gds|gdsii)?|(?<![A-Za-z])save\s*as(?![A-Za-z])|(?<![A-Za-z])export(?![A-Za-z])",
         re.I,
     ), _ANSWER_SAVE_AS),
+    (re.compile(
+        r"换层|换到另一层|改层号|层号怎么|(?<![A-Za-z])change\s*layer(?![A-Za-z])",
+        re.I,
+    ), _ANSWER_LAYER_MOVE),
+    (re.compile(
+        r"改顶点|改一个顶点|拉顶点|顶点怎么|挪一个角|拉一个角|改一个角|(?<![A-Za-z])partial(?![A-Za-z])",
+        re.I,
+    ), _ANSWER_PARTIAL),
+    (re.compile(
+        r"设计规则|规则检查|(?<![A-Za-z])drc(?![A-Za-z])",
+        re.I,
+    ), _ANSWER_DRC),
+    (re.compile(
+        r"路径怎么|怎么画路径|走线怎么|(?<![A-Za-z])path(?![A-Za-z])",
+        re.I,
+    ), _ANSWER_PATH),
 )
 
 _REFUSE = (
     (re.compile(r"画(个|一个)?圆|转成圆|basic\.circle|insert_pcell", re.I), _ANSWER_CIRCLE),
     (re.compile(r"(写|插|加|做)(个)?(文字|文本)|文字上(掩模|板)|insert_text", re.I), _ANSWER_TEXT),
-    (re.compile(r"拆(开|掉)?阵列|打散阵列|resolve\s*arrays|只改(阵列里)?(的)?(一颗|一个)", re.I), _ANSWER_AREF),
+    (re.compile(r"拆(开|掉)?阵列|打散阵列|resolve\s*arrays|只改(阵列里)?(的)?(一颗|一个)(?!顶点|角)", re.I), _ANSWER_AREF),
     (re.compile(r"新建(一个)?(cell|单元)|创建单元|cell\.create", re.I), "本助手不开放 cell.create。请用已有单元 insert_instance。"),
     (re.compile(r"改(数据库单位|dbu)|把 dbu", re.I), _ANSWER_DBU),
     (re.compile(r"flatten|打平", re.I), "本助手不开放 flatten。层次要留着；重复结构用 instance，不要打平再复制多边形。"),
     (re.compile(r"(把|将)?.{0,8}(?:图层|[0-9]+/[0-9]+|层(?!次)).{0,8}(做)?阵列", re.I), _ANSWER_ARRAY),
     (re.compile(r"帮我点(一下)?(工具栏|box)|点一下工具栏", re.I), _ANSWER_TOOLBAR),
+    (re.compile(r"画路径|画一条路径|走线|insert_path", re.I), _ANSWER_PATH),
 )
 
 _QUESTION = re.compile(r"怎么|如何|为什么|为何|什么意思|是不是|会不会|吗\b|？|\?")

@@ -216,6 +216,54 @@ def test_dispatch_howto_axis_dxf_shift_slant():
     assert dispatch("按已有单元放置到现场原点") is None
 
 
+def test_dispatch_howto_boolean_layer_partial_drc_path():
+    boolean = dispatch("两层怎么做布尔")
+    assert boolean is not None
+    assert "Boolean Operations" in boolean.spoken
+    merge = dispatch("怎么合并多边形")
+    assert merge is not None
+    assert "Merge" in merge.spoken
+    assert "至少 3 个" not in merge.spoken
+    xor = dispatch("两张版图怎么比")
+    assert xor is not None
+    assert "XOR Tool" in xor.spoken
+    layer = dispatch("怎么换层")
+    assert layer is not None
+    assert "Change Layer" in layer.spoken
+    number = dispatch("层号怎么改")
+    assert number is not None
+    assert "Edit Layer Specification" in number.spoken
+    vertex = dispatch("怎么改顶点")
+    assert vertex is not None
+    assert "Partial" in vertex.spoken
+    one = dispatch("只改一个顶点")
+    assert one is not None
+    assert "Partial" in one.spoken
+    assert "AREF" not in one.spoken
+    drc = dispatch("drc怎么跑")
+    assert drc is not None
+    assert "不跑 DRC" in drc.spoken
+    rules = dispatch("设计规则在哪")
+    assert rules is not None
+    assert "客户规则" in rules.spoken
+    path = dispatch("路径怎么画")
+    assert path is not None
+    assert "Path" in path.spoken
+    drawn = dispatch("画路径")
+    assert drawn is not None
+    assert drawn.kind == "refuse"
+    assert "没有画路径" in drawn.spoken
+    poly = dispatch("怎么画多边形")
+    assert poly is not None
+    assert "至少 3 个" in poly.spoken
+    assert dispatch("画多边形 0,0 30,0 15,25 到 2/0") is None
+    assert dispatch("怎么平移") is None
+    assert dispatch("怎么镜像") is None
+    assert dispatch("保存版图") is None
+    assert dispatch("画个方块") is None
+    assert dispatch("当前有哪些层") is None
+
+
 def test_dispatch_howto_oasis_and_levels():
     oasis = dispatch("OASIS 和 GDS 有什么区别")
     assert isinstance(oasis, CraftHit)

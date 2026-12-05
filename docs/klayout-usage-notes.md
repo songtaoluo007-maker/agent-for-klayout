@@ -56,6 +56,12 @@ OASIS 通常更小，还保留层名；有的机台（例如 Heidelberg MLA）�
 
 另存为是 File → Save As，可以换路径或换成 GDS。Agent 只有你明确说「保存版图」才写回当前打开的文件，不会另存成新文件，也不会做格式转换。
 
+层运算：Edit → Layer → Boolean Operations；同一层并起来用同菜单的 Merge。比较两张版图用 Tools → XOR Tool（几何差）或 Tools → Diff Tool（按单元和对象比）。Agent 不做布尔，也不会为了运算打平。
+
+选中后换层：先在 Layers 里点目标层，再 Edit → Selection → Change Layer。只在同一张版图、同一个 cell 里搬。改整层的层号用 Edit → Layer → Edit Layer Specification。改一个顶点或一条边要点工具栏 Partial，不是整颗搬走。Path 是鼠标模式；Agent 没有画路径的工具，要多边形就给出至少 3 个 µm 顶点。
+
+DRC 在 Tools → DRC，要自己写脚本。Agent 不跑 DRC，也没有客户规则，不会编间距或层用途。
+
 ## 本机 Agent 改图时另外容易踩的
 
 - 写入走已装的 **klink 0.7.0**（`127.0.0.1:8765`），侧栏点允许之后才执行。不要重写 klink。
