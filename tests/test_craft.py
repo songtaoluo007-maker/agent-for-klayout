@@ -58,6 +58,14 @@ def test_dispatch_skips_exact_capsules():
     assert dispatch("按现有阵列再往西放一排") is None
     assert dispatch("查询一下当前版图") is None
     assert dispatch("左侧再放一排") is None
+    assert dispatch("再往西放一排") is None
+    assert dispatch("往西放一排") is None
+    assert dispatch("再往左放一排") is None
+    assert dispatch("往左放一排") is None
+    assert dispatch("再往东放一排") is None
+    assert dispatch("往右放一排") is None
+    assert dispatch("再往北放一排") is None
+    assert dispatch("往南放一排") is None
     assert dispatch("复刻当前选中") is None
     assert dispatch("看一下全图") is None
 

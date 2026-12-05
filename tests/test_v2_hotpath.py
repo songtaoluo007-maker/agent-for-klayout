@@ -422,13 +422,25 @@ def test_v2_capsule_south_and_east_row_zero_model_rounds(monkeypatch, tmp_path):
     cases = (
         ("按现有阵列再往南放一排", "south_gap", "y-"),
         ("南侧再放一排", "south_gap", "y-"),
+        ("再往南放一排", "south_gap", "y-"),
+        ("往南放一排", "south_gap", "y-"),
         ("按现有阵列再往东放一排", "east_gap", "x+"),
         ("东侧再放一排", "east_gap", "x+"),
+        ("再往东放一排", "east_gap", "x+"),
+        ("往东放一排", "east_gap", "x+"),
+        ("再往右放一排", "east_gap", "x+"),
+        ("往右放一排", "east_gap", "x+"),
         ("按现有阵列再往西放一排", "west_gap", "x-"),
         ("按现有阵列再往左放一排", "west_gap", "x-"),
         ("左侧再放一排", "west_gap", "x-"),
+        ("再往西放一排", "west_gap", "x-"),
+        ("往西放一排", "west_gap", "x-"),
+        ("再往左放一排", "west_gap", "x-"),
+        ("往左放一排", "west_gap", "x-"),
         ("按现有阵列再往右放一排", "east_gap", "x+"),
         ("右侧再放一排", "east_gap", "x+"),
+        ("再往北放一排", "north_gap", "y+"),
+        ("往北放一排", "north_gap", "y+"),
     )
     for prompt, policy, axis in cases:
         klink_calls = []
@@ -464,6 +476,9 @@ def test_v2_capsule_south_and_east_row_zero_model_rounds(monkeypatch, tmp_path):
         if axis == "y-":
             assert abs(float(pos[0]) - float(live["origin_um"][0])) <= 0.02
             assert float(pos[1]) < float(live["origin_um"][1])
+        elif axis == "y+":
+            assert abs(float(pos[0]) - float(live["origin_um"][0])) <= 0.02
+            assert float(pos[1]) > float(live["origin_um"][1])
         elif axis == "x-":
             assert abs(float(pos[1]) - float(live["origin_um"][1])) <= 0.02
             assert float(pos[0]) < float(live["origin_um"][0])

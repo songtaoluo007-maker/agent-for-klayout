@@ -580,6 +580,34 @@ def test_inspect_capsule_tools_and_need_model_are_named_capsules():
     assert resolve_capsule("按现有阵列再往右放一排") == "按现有阵列再往东放一排"
     assert resolve_capsule("左侧再放一排") == "按现有阵列再放一排"
     assert resolve_capsule("右侧再放一排") == "按现有阵列再往东放一排"
+    row_shorts = {
+        "再往西放一排": "按现有阵列再放一排",
+        "往西放一排": "按现有阵列再放一排",
+        "再往左放一排": "按现有阵列再放一排",
+        "往左放一排": "按现有阵列再放一排",
+        "再往东放一排": "按现有阵列再往东放一排",
+        "往东放一排": "按现有阵列再往东放一排",
+        "再往右放一排": "按现有阵列再往东放一排",
+        "往右放一排": "按现有阵列再往东放一排",
+        "再往北放一排": "按现有阵列再往北放一排",
+        "往北放一排": "按现有阵列再往北放一排",
+        "再往南放一排": "按现有阵列再往南放一排",
+        "往南放一排": "按现有阵列再往南放一排",
+    }
+    chip_labels = [label for label, _key in SUGGESTIONS]
+    chip_keys = [key for _label, key in SUGGESTIONS]
+    for alias, key in row_shorts.items():
+        assert resolve_capsule(alias) == key
+        assert alias not in CAPSULE_MAP
+        assert alias not in chip_labels
+        assert alias not in chip_keys
+    assert resolve_capsule("再往西放一排，再画框") is None
+    assert resolve_capsule("往北放一排。") is None
+    assert resolve_capsule("往上放一排") is None
+    assert resolve_capsule("往下放一排") is None
+    assert resolve_capsule("再往上放一排") is None
+    assert resolve_capsule("上侧再放一排") is None
+    assert resolve_capsule("下侧再放一排") is None
     assert resolve_capsule("复刻当前选中") == "复刻选中"
     assert resolve_capsule("看一下全图") == "看全图"
     assert resolve_capsule("高亮一下视口") == "高亮视口"
