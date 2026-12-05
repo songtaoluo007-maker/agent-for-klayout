@@ -192,6 +192,27 @@ def test_dispatch_howto_axis_dxf_shift_slant():
     gone = dispatch("怎么删除选中")
     assert gone is not None
     assert "Delete" in gone.spoken
+    grid = dispatch("网格怎么开")
+    assert grid is not None
+    assert "Show Grid" in grid.spoken
+    where_grid = dispatch("grid在哪")
+    assert where_grid is not None
+    assert "Grids" in where_grid.spoken
+    snap = dispatch("捕捉怎么开")
+    assert snap is not None
+    assert "Editor grid" in snap.spoken
+    save_as = dispatch("另存为怎么做")
+    assert save_as is not None
+    assert "Save As" in save_as.spoken
+    export_gds = dispatch("怎么导出gds")
+    assert export_gds is not None
+    assert "保存版图" in export_gds.spoken
+    assert "另存" in export_gds.spoken
+    assert dispatch("保存版图") is None
+    assert dispatch("保存一下版图") is None
+    assert dispatch("怎么平移") is None
+    assert dispatch("怎么镜像") is None
+    assert dispatch("水平翻转怎么做") is None
     assert dispatch("按已有单元放置到现场原点") is None
 
 

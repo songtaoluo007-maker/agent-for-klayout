@@ -144,6 +144,19 @@ _ANSWER_LAYER_VIS = (
     "要记住开关和颜色：File → Save Layer Properties（.lyp），或 File → Save Session。"
     "本助手不能替你点层开关。"
 )
+_ANSWER_GRID = (
+    "网格是显示和鼠标捕捉，不是一句写入命令。"
+    "显示：View → Show Grid。换一档：View → Grids"
+    "（档位在 File → Setup → Application → Default Grids）。"
+    "画图格点：Edit → Editor Options（F3）里的 Editor grid，可关、跟全局网格、或单独指定。"
+    "尺子吸边或吸点：Edit → Ruler and annotations setup 里的 Snap to grid / Snap to edge。"
+    "本助手不能替你开网格，也不会把已有图形吸到格点上。"
+)
+_ANSWER_SAVE_AS = (
+    "另存为是 File → Save As，可以换路径或换成 GDS。"
+    "本助手只有你明确说「保存版图」才写回当前打开的文件，仍要点允许。"
+    "不会另存成新文件，也不会做格式转换。"
+)
 
 _HOWTO = (
     (re.compile(r"层次.{0,16}(没了|看不见|看不到|不见了|消失)|阵列.{0,8}(没了|看不见|看不到|不见了)|hierarchy\s*levels?|层次在哪|显示层次|(?<![A-Za-z])levels(?![A-Za-z])", re.I), _ANSWER_LEVELS),
@@ -179,6 +192,14 @@ _HOWTO = (
     (re.compile(r"(?<![A-Za-z])dxf(?![A-Za-z])|autocad|1000\s*倍", re.I), _ANSWER_DXF),
     (re.compile(r"shift.{0,8}多选|多选.{0,8}(ctrl|control)|ctrl.{0,8}多选|怎么多选|如何多选|多选怎么", re.I), _ANSWER_SHIFT),
     (re.compile(r"斜向|斜阵列|斜着阵列|非正交", re.I), _ANSWER_SLANT),
+    (re.compile(
+        r"网格|捕捉|吸附|(?<![A-Za-z])grid(?![A-Za-z])|(?<![A-Za-z])snap(?![A-Za-z])|snap\s*to",
+        re.I,
+    ), _ANSWER_GRID),
+    (re.compile(
+        r"另存为|另存一个|另存成|怎么导出|导出(?:成|为|gds|gdsii)?|(?<![A-Za-z])save\s*as(?![A-Za-z])|(?<![A-Za-z])export(?![A-Za-z])",
+        re.I,
+    ), _ANSWER_SAVE_AS),
 )
 
 _REFUSE = (

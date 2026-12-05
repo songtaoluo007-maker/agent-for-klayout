@@ -50,6 +50,12 @@ GDS 没有圆图元。方块 → Convert to PCell → BASIC.CIRCLE；送光罩�
 
 OASIS 通常更小，还保留层名；有的机台（例如 Heidelberg MLA）仍只要 GDS，编辑用 OAS、导出前再转即可。从 AutoCAD 来的 DXF 经常单位错 1000 倍，先看 File → Reader Options → DXF。
 
+## 网格、捕捉、另存为
+
+显示网格：View → Show Grid。换一档：View → Grids，档位在 File → Setup → Application → Default Grids。画图时的格点在 Edit → Editor Options（F3）的 Editor grid：可关、跟全局网格、或单独指定。尺子吸到格点或吸到边/点：Edit → Ruler and annotations setup 里的 Snap to grid / Snap to edge。这只影响鼠标，不会把已经画好的图形吸到格点上。
+
+另存为是 File → Save As，可以换路径或换成 GDS。Agent 只有你明确说「保存版图」才写回当前打开的文件，不会另存成新文件，也不会做格式转换。
+
 ## 本机 Agent 改图时另外容易踩的
 
 - 写入走已装的 **klink 0.7.0**（`127.0.0.1:8765`），侧栏点允许之后才执行。不要重写 klink。
