@@ -263,6 +263,14 @@ def test_parse_typed_place_pins_child_and_west_gap():
     assert parse_typed_place("把 ESD_CT_Pad_33 按现有 190 µm 列距放到南侧空地")["origin_policy"] == "south_gap"
     assert parse_typed_place("把 ESD_CT_Pad_33 按现有 190 µm 列距放到东侧空地")["origin_policy"] == "east_gap"
     assert parse_typed_place("把 ESD_CT_Pad_33 按现有 190 µm 列距放到右侧空地")["origin_policy"] == "east_gap"
+    assert parse_typed_place("把 ESD_CT_Pad_33 按现有 190 µm 列距放到左边空地")["origin_policy"] == "west_gap"
+    assert parse_typed_place("把 ESD_CT_Pad_33 按现有 190 µm 列距放到西边空地")["origin_policy"] == "west_gap"
+    assert parse_typed_place("把 ESD_CT_Pad_33 按现有 190 µm 列距放到北边空地")["origin_policy"] == "north_gap"
+    assert parse_typed_place("把 ESD_CT_Pad_33 按现有 190 µm 列距放到南边空地")["origin_policy"] == "south_gap"
+    assert parse_typed_place("把 ESD_CT_Pad_33 按现有 190 µm 列距放到东边空地")["origin_policy"] == "east_gap"
+    assert parse_typed_place("把 ESD_CT_Pad_33 按现有 190 µm 列距放到右边空地")["origin_policy"] == "east_gap"
+    assert parse_typed_place("把 ESD_CT_Pad_33 按现有 190 µm 列距放到上边空地") is None
+    assert parse_typed_place("把 ESD_CT_Pad_33 按现有 190 µm 列距放到下边空地") is None
     assert parse_typed_place("把这个放到左侧空地") is None
     assert parse_typed_place("把 ESD_CT_Pad_33 放到左侧空地") is None
     assert parse_typed_place("怎么把 ESD_CT_Pad_33 按现有 190 µm 列距放到左侧空地") is None
@@ -591,6 +599,11 @@ def test_inspect_capsule_tools_and_need_model_are_named_capsules():
         "查一下当前版图": "查询版图",
         "有哪些层": "查询版图",
         "有什么层": "查询版图",
+        "当前有哪些层": "查询版图",
+        "图层有哪些": "查询版图",
+        "有几层": "查询版图",
+        "适应一下窗口": "看全图",
+        "插入矩形": "画个方块",
         "读一下源码": "读工程",
         "缩放到全图": "看全图",
         "放大全图": "看全图",
@@ -618,6 +631,8 @@ def test_inspect_capsule_tools_and_need_model_are_named_capsules():
     assert resolve_capsule("画方块再大一点") is None
     assert resolve_capsule("撤销三步再看看") is None
     assert resolve_capsule("有哪些层可以改") is None
+    assert resolve_capsule("有几层能画") is None
+    assert resolve_capsule("插入矩形再大一点") is None
     assert resolve_capsule("都撤掉刚才的") is None
     assert resolve_capsule("南侧再放一排") == "按现有阵列再往南放一排"
     assert resolve_capsule("东侧再放一排") == "按现有阵列再往东放一排"

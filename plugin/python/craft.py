@@ -124,20 +124,23 @@ _ANSWER_TOOLBAR = (
 
 _HOWTO = (
     (re.compile(r"层次.{0,16}(没了|看不见|看不到|不见了|消失)|阵列.{0,8}(没了|看不见|看不到|不见了)|hierarchy\s*levels?", re.I), _ANSWER_LEVELS),
-    (re.compile(r"点工具栏|工具栏.{0,8}(画|点)|box\s*工具|鼠标模式|select\s*/\s*move", re.I), _ANSWER_TOOLBAR),
+    (re.compile(r"点工具栏|工具栏.{0,8}(画|点)|box\s*工具|box\s*模式|move\s*模式|select\s*模式|选择模式|移动模式|鼠标模式|select\s*/\s*move", re.I), _ANSWER_TOOLBAR),
     (re.compile(r"阵列.{0,10}重叠|重叠.{0,10}阵列|阵列.{0,6}叠|周期.{0,8}(太小|小于)", re.I), _ANSWER_ARRAY),
-    (re.compile(r"oasis|\.oas\b|gds\s*(和|vs|还是)\s*oas|oas\s*(和|vs|还是)\s*gds", re.I), _ANSWER_OASIS),
-    (re.compile(r"edit\s*in\s*place|就地编辑|改一个.{0,6}全变|点进去.{0,6}全变|所有实例一起", re.I), _ANSWER_EDIT),
+    (re.compile(
+        r"oasis|(?<![A-Za-z])oas(?![A-Za-z])|gds.{0,8}(?:和|vs|还是).{0,8}oas|oas.{0,8}(?:和|vs|还是).{0,8}gds",
+        re.I,
+    ), _ANSWER_OASIS),
+    (re.compile(r"edit\s*in\s*place|就地编辑|改一个.{0,6}全变|点进去.{0,6}全变|点进.{0,12}全变|全部都变|全都变了|所有实例一起", re.I), _ANSWER_EDIT),
     (re.compile(r"改实例|实例属性|select\s*top\s*level|层次.*(阵列|实例)", re.I), _ANSWER_EDIT),
     (re.compile(r"阵列.{0,8}(?:层(?!次)|图层)|把.{0,6}(?:层(?!次)|图层).{0,8}阵列|(?:层(?!次)|图层).{0,8}阵列", re.I), _ANSWER_ARRAY),
     (re.compile(r"怎么.{0,6}(阵列|instance\s*array)|如何.{0,6}阵列|array\s*instance", re.I), _ANSWER_ARRAY),
     (re.compile(r"文字.{0,8}(掩模|上板|上图|打印)|字怎么上(?:掩模|板)|字.{0,6}不上(?:掩模|板)|文本工具|insert_text|印字", re.I), _ANSWER_TEXT),
-    (re.compile(r"画圆|圆形|圆怎么画|pcell|basic\.circle|没有圆", re.I), _ANSWER_CIRCLE),
+    (re.compile(r"画圆|圆形|圆怎么画|圆变成|变成静态|静态单元|static\s*cell|pcell|basic\.circle|没有圆", re.I), _ANSWER_CIRCLE),
     (re.compile(r"阵列里的?(一颗|一个|单个)|拆阵列|打散阵列|resolve\s*arrays|cell\s*variants", re.I), _ANSWER_AREF),
-    (re.compile(r"复制粘贴|copy\s*paste|实例和单元|cell.{0,4}instance", re.I), _ANSWER_INSTANCE),
+    (re.compile(r"复制粘贴|copy\s*paste|实例和单元|单元和实例|cell.{0,4}instance", re.I), _ANSWER_INSTANCE),
     (re.compile(r"层颜色|层属性|\.lyp|(?<![A-Za-z])lyp(?![A-Za-z])|layer\s*propert|保存会话|save\s*session", re.I), _ANSWER_LYP),
     (re.compile(r"(?<![A-Za-z])dbu(?![A-Za-z])|数据库单位", re.I), _ANSWER_DBU),
-    (re.compile(r"默认存盘|会不会保存|不保存|save_gds", re.I), _ANSWER_SAVE),
+    (re.compile(r"默认存盘|默认.{0,4}保存|会不会.{0,6}(?:保存|存盘)|会自动保存|不保存|存盘|save_gds", re.I), _ANSWER_SAVE),
     (re.compile(r"编辑模式|viewer\s*only|只读查看|只读模式|改不了图|改不了版图|进不了编辑", re.I), _ANSWER_EDIT_MODE),
     (re.compile(r"怎么.{0,8}(画)?(多边形|三角形)|如何.{0,8}(画)?(多边形|三角形)|多边形怎么画|三角形怎么画"), _ANSWER_POLYGON),
     (re.compile(
@@ -146,8 +149,8 @@ _HOWTO = (
         re.I,
     ), _ANSWER_AXIS),
     (re.compile(r"(?<![A-Za-z])dxf(?![A-Za-z])|autocad|1000\s*倍", re.I), _ANSWER_DXF),
-    (re.compile(r"shift.{0,8}多选|多选.{0,8}(ctrl|control)|ctrl.{0,8}多选", re.I), _ANSWER_SHIFT),
-    (re.compile(r"斜(向|阵列)|非正交", re.I), _ANSWER_SLANT),
+    (re.compile(r"shift.{0,8}多选|多选.{0,8}(ctrl|control)|ctrl.{0,8}多选|怎么多选|如何多选|多选怎么", re.I), _ANSWER_SHIFT),
+    (re.compile(r"斜向|斜阵列|斜着阵列|非正交", re.I), _ANSWER_SLANT),
 )
 
 _REFUSE = (
@@ -161,7 +164,7 @@ _REFUSE = (
     (re.compile(r"帮我点(一下)?(工具栏|box)|点一下工具栏", re.I), _ANSWER_TOOLBAR),
 )
 
-_QUESTION = re.compile(r"怎么|如何|为什么|为何|什么意思|是不是|吗\b|？|\?")
+_QUESTION = re.compile(r"怎么|如何|为什么|为何|什么意思|是不是|会不会|吗\b|？|\?")
 
 
 @dataclass(frozen=True)

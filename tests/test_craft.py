@@ -75,6 +75,8 @@ def test_dispatch_skips_exact_capsules():
     assert dispatch("画矩形") is None
     assert dispatch("撤销三步") is None
     assert dispatch("有哪些层") is None
+    assert dispatch("插入矩形") is None
+    assert dispatch("把 ESD_CT_Pad_33 按现有 190 µm 列距放到左边空地") is None
 
 
 def test_dispatch_howto_typed_polygon_without_points():
@@ -176,6 +178,33 @@ def test_dispatch_howto_toolbar_and_overlap():
     assert refuse is not None
     assert refuse.kind == "refuse"
     assert "鼠标模式" in refuse.spoken
+    saved = dispatch("会不会自动保存")
+    assert saved is not None
+    assert "不存盘" in saved.spoken
+    auto = dispatch("会自动保存吗")
+    assert auto is not None
+    assert "保存版图" in auto.spoken
+    cell = dispatch("单元和实例有什么区别")
+    assert cell is not None
+    assert "insert_instance" in cell.spoken
+    multi = dispatch("怎么多选")
+    assert multi is not None
+    assert "Shift" in multi.spoken
+    box = dispatch("box模式是什么")
+    assert box is not None
+    assert "鼠标模式" in box.spoken
+    oas = dispatch("oas文件和gds有什么区别")
+    assert oas is not None
+    assert "OASIS" in oas.spoken or "层名" in oas.spoken
+    slanted = dispatch("斜着阵列怎么送光罩")
+    assert slanted is not None
+    assert "Resolve Arrays" in slanted.spoken
+    changed = dispatch("为什么全部都变了")
+    assert changed is not None
+    assert "Edit in place" in changed.spoken
+    static = dispatch("怎么把圆变成静态")
+    assert static is not None
+    assert "Static Cell" in static.spoken
     overlap = dispatch("阵列重叠了怎么办")
     assert overlap is not None
     assert "周期必须大于" in overlap.spoken
