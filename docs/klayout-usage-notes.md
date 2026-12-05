@@ -66,6 +66,8 @@ DRC 在 Tools → DRC，要自己写脚本。Agent 不跑 DRC，也没有客户�
 
 倒圆角：选中后 Edit → Selection → Round Corners。把选中做成新单元：Edit → Selection → Make Cell。Agent 不开放 cell.create。按条件找图形：Edit → Search and Replace。填充：Edit → Utilities → Fill，用已有单元铺，不编密度规则。全选：Edit → Select All。选中后的面积和周长在 Edit → Properties。清掉尺子：选中后按 Delete，或 Edit → Clear All Rulers。尺子不进 GDS。
 
+标注文字看不见：View → Show Texts，只影响显示。单元外框：View → Show Cell Frames。鸟瞰：View → Navigator。记下当前窗口：Bookmarks → Bookmark This View。带着父单元看子单元：Display → Descend，返回用 Display → Ascend；这不是去改子 cell。背景色和原点轴同一页：Preferences → Display → Background。画面存成图片：File → Screenshot。再开一个视图：File → Open in New Panel 或 File → New Panel。磁盘上的文件被改过：File → Reload，没存的改动会丢。快捷键：File → Setup → Application → Customize Menu。追网：Tools → Trace Net，要先有层间连接；Agent 不追网，也不编连接。
+
 ## 本机 Agent 改图时另外容易踩的
 
 - 写入走已装的 **klink 0.7.0**（`127.0.0.1:8765`），侧栏点允许之后才执行。不要重写 klink。

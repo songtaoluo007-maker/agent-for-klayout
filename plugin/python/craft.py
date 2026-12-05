@@ -218,6 +218,55 @@ _ANSWER_PROPS = (
     "换层不在这里，用 Edit → Selection → Change Layer。"
     "本助手不能替你开属性框。"
 )
+_ANSWER_SHOW_TEXT = (
+    "标注文字看不见，多半是显示关了：View → Show Texts。"
+    "这只影响看图。文字要上掩模仍得变成多边形，本助手不开放 insert_text。"
+)
+_ANSWER_CELL_FRAME = (
+    "单元外框：View → Show Cell Frames。"
+    "层次调浅时靠这个框认实例。本助手不能替你开关。"
+)
+_ANSWER_DESCEND = (
+    "带着父单元的上下文看子单元：选中实例或图形，Display → Descend。"
+    "返回用 Display → Ascend。"
+    "这是看层次，不是改子 cell。点进去改图形，所有实例会一起变。"
+    "本助手不能替你下钻。"
+)
+_ANSWER_RELOAD = (
+    "磁盘上的文件被改过：File → Reload 重新读入。"
+    "KLayout 通常也会自己提示。这会丢掉还没存的改动。"
+    "本助手不会重新加载，也不会自动存盘。"
+)
+_ANSWER_BOOKMARK = (
+    "记下当前窗口：Bookmarks → Bookmark This View。"
+    "列表可在 View → Bookmark List 里点回去。"
+    "本助手不能替你存书签。"
+)
+_ANSWER_NAVIGATOR = (
+    "鸟瞰小窗：View → Navigator。"
+    "它只帮你看当前位置，不改版图。本助手不能替你开。"
+)
+_ANSWER_BACKGROUND = (
+    "背景色在 Preferences → Display → Background，和原点轴同一页。"
+    "本助手不能替你改配色。"
+)
+_ANSWER_SCREENSHOT = (
+    "要把画面存成图片：File → Screenshot。"
+    "侧栏描述画布不是存文件。本助手不能替你写出图片。"
+)
+_ANSWER_PANEL = (
+    "再开一个视图：File → Open in New Panel，空视图用 File → New Panel。"
+    "本助手不能替你分屏。"
+)
+_ANSWER_KEYS = (
+    "快捷键在 File → Setup → Application → Customize Menu。"
+    "本助手不能改你的键位。"
+)
+_ANSWER_TRACE = (
+    "追网：Tools → Trace Net，先设好层和层之间的连接，再点图形。"
+    "整片提取用 Tools → Trace All Nets。"
+    "本助手不追网，也不编连接关系。"
+)
 
 _HOWTO = (
     (re.compile(r"层次.{0,16}(没了|看不见|看不到|不见了|消失)|阵列.{0,8}(没了|看不见|看不到|不见了)|hierarchy\s*levels?|层次在哪|显示层次|(?<![A-Za-z])levels(?![A-Za-z])", re.I), _ANSWER_LEVELS),
@@ -307,6 +356,32 @@ _HOWTO = (
         re.I,
     ), _ANSWER_SELECT_ALL),
     (re.compile(r"属性怎么|怎么看属性|图形属性|面积怎么|怎么量面积|周长怎么", re.I), _ANSWER_PROPS),
+    (re.compile(
+        r"文字不显示|文字看不见|文字怎么显示|字看不见|字不显示|show\s*texts",
+        re.I,
+    ), _ANSWER_SHOW_TEXT),
+    (re.compile(
+        r"单元框|单元外框|cell\s*frames|show\s*cell\s*frames",
+        re.I,
+    ), _ANSWER_CELL_FRAME),
+    (re.compile(
+        r"下到子|进入子单元|进入子cell|回到上层|返回上层|上到父单元|下钻|(?<![A-Za-z])descend(?![A-Za-z])|(?<![A-Za-z])ascend(?![A-Za-z])",
+        re.I,
+    ), _ANSWER_DESCEND),
+    (re.compile(
+        r"重新加载|重新读入|别人改了|外部改了|磁盘上改了|(?<![A-Za-z])reload(?![A-Za-z])",
+        re.I,
+    ), _ANSWER_RELOAD),
+    (re.compile(r"书签|(?<![A-Za-z])bookmark(?![A-Za-z])", re.I), _ANSWER_BOOKMARK),
+    (re.compile(r"鸟瞰|导航器|(?<![A-Za-z])navigator(?![A-Za-z])", re.I), _ANSWER_NAVIGATOR),
+    (re.compile(r"背景色|背景颜色|深色背景|黑底|背景怎么改", re.I), _ANSWER_BACKGROUND),
+    (re.compile(r"怎么截图|截图怎么|截图存成|存成图片|画面存成|怎么存截图", re.I), _ANSWER_SCREENSHOT),
+    (re.compile(
+        r"新面板|新视图|再开一个窗口|分屏|open\s*in\s*new\s*panel|new\s*panel",
+        re.I,
+    ), _ANSWER_PANEL),
+    (re.compile(r"快捷键|热键|键位怎么|customize\s*menu", re.I), _ANSWER_KEYS),
+    (re.compile(r"追网|顺网|连通关系|trace\s*net", re.I), _ANSWER_TRACE),
 )
 
 _REFUSE = (

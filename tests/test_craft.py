@@ -323,6 +323,62 @@ def test_dispatch_howto_size_layer_fill_and_search():
     assert dispatch("保存版图") is None
 
 
+def test_dispatch_howto_view_chrome():
+    texts = dispatch("字看不见")
+    assert texts is not None
+    assert "Show Texts" in texts.spoken
+    mask = dispatch("字为什么不上掩模")
+    assert mask is not None
+    assert "insert_text" in mask.spoken
+    assert "Show Texts" not in mask.spoken
+    frame = dispatch("单元框怎么开")
+    assert frame is not None
+    assert "Show Cell Frames" in frame.spoken
+    down = dispatch("怎么进入子单元")
+    assert down is not None
+    assert "Descend" in down.spoken
+    up = dispatch("怎么回到上层")
+    assert up is not None
+    assert "Ascend" in up.spoken
+    changed = dispatch("为什么点进去全变了")
+    assert changed is not None
+    assert "Edit in place" in changed.spoken
+    assert "Descend" not in changed.spoken
+    again = dispatch("别人改了怎么重新加载")
+    assert again is not None
+    assert "Reload" in again.spoken
+    mark = dispatch("书签怎么留")
+    assert mark is not None
+    assert "Bookmark This View" in mark.spoken
+    bird = dispatch("鸟瞰在哪")
+    assert bird is not None
+    assert "Navigator" in bird.spoken
+    bg = dispatch("背景色怎么改")
+    assert bg is not None
+    assert "Background" in bg.spoken
+    axis = dispatch("原点怎么显示")
+    assert axis is not None
+    assert "Axis" in axis.spoken
+    shot = dispatch("截图怎么存")
+    assert shot is not None
+    assert "Screenshot" in shot.spoken
+    panel = dispatch("再开一个窗口")
+    assert panel is not None
+    assert "New Panel" in panel.spoken
+    keys = dispatch("快捷键怎么改")
+    assert keys is not None
+    assert "Customize Menu" in keys.spoken
+    net = dispatch("怎么追网")
+    assert net is not None
+    assert "Trace Net" in net.spoken
+    assert dispatch("当前画布里是什么") is None
+    assert dispatch("无填充怎么看") is None
+    assert dispatch("怎么放大") is None
+    assert dispatch("怎么平移") is None
+    assert dispatch("怎么镜像") is None
+    assert dispatch("保存版图") is None
+
+
 def test_dispatch_howto_oasis_and_levels():
     oasis = dispatch("OASIS 和 GDS 有什么区别")
     assert isinstance(oasis, CraftHit)
