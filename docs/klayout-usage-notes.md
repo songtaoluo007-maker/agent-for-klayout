@@ -68,6 +68,8 @@ DRC 在 Tools → DRC，要自己写脚本。Agent 不跑 DRC，也没有客户�
 
 标注文字看不见：View → Show Texts，只影响显示。单元外框：View → Show Cell Frames。鸟瞰：View → Navigator。记下当前窗口：Bookmarks → Bookmark This View。带着父单元看子单元：Display → Descend，返回用 Display → Ascend；这不是去改子 cell。背景色和原点轴同一页：Preferences → Display → Background。画面存成图片：File → Screenshot。再开一个视图：File → Open in New Panel 或 File → New Panel。磁盘上的文件被改过：File → Reload，没存的改动会丢。快捷键：File → Setup → Application → Customize Menu。追网：Tools → Trace Net，要先有层间连接；Agent 不追网，也不编连接。
 
+回到刚才的窗口：Display → Previous State，再向前是 Next State。这只退画面，不改版图。把某个单元单独当顶层：左边 Cells 里右键 Show As New Top（中键也可以），或 Display → Show As New Top。藏起一个单元：Cells 里右键 Hide，只影响看图。加底图或 SEM：Edit → Add Image，图片不进 GDS。检查标记：Tools → Marker Browser。本机工艺包：Tools → Technology Manager（.lyt），不是客户 PDK。Gerber、LEF、DEF：File → Import；GDS 用 File → Open。宏在 Macros → Macro Development。Agent 不跑宏，不开放 exec.python。
+
 ## 本机 Agent 改图时另外容易踩的
 
 - 写入走已装的 **klink 0.7.0**（`127.0.0.1:8765`），侧栏点允许之后才执行。不要重写 klink。

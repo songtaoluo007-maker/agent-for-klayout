@@ -379,6 +379,55 @@ def test_dispatch_howto_view_chrome():
     assert dispatch("保存版图") is None
 
 
+def test_dispatch_howto_view_history_and_import():
+    back = dispatch("回到刚才的画面")
+    assert back is not None
+    assert "Previous State" in back.spoken
+    assert "撤销" not in back.spoken
+    top = dispatch("把这个单元当顶层")
+    assert top is not None
+    assert "Show As New Top" in top.spoken
+    hide = dispatch("隐藏这个单元")
+    assert hide is not None
+    assert "Hide" in hide.spoken
+    layer = dispatch("怎么隐藏一层")
+    assert layer is not None
+    assert "Save Layer Properties" in layer.spoken
+    assert "Hide" not in layer.spoken
+    image = dispatch("怎么加底图")
+    assert image is not None
+    assert "Add Image" in image.spoken
+    marks = dispatch("drc结果在哪")
+    assert marks is not None
+    assert "Marker Browser" in marks.spoken
+    drc = dispatch("drc怎么跑")
+    assert drc is not None
+    assert "不跑 DRC" in drc.spoken
+    assert "Marker Browser" not in drc.spoken
+    tech = dispatch("工艺怎么设")
+    assert tech is not None
+    assert "Technology Manager" in tech.spoken
+    assert "不是客户 PDK" in tech.spoken
+    gerber = dispatch("gerber怎么开")
+    assert gerber is not None
+    assert "Import" in gerber.spoken
+    where = dispatch("宏在哪")
+    assert where is not None
+    assert where.kind == "howto"
+    assert "Macro Development" in where.spoken
+    run = dispatch("帮我跑宏")
+    assert run is not None
+    assert run.kind == "refuse"
+    assert "exec.python" in run.spoken
+    assert dispatch("怎么导出gds") is not None
+    assert "Save As" in dispatch("怎么导出gds").spoken
+    assert dispatch("验收刚才") is None
+    assert dispatch("怎么镜像") is None
+    assert dispatch("怎么平移") is None
+    assert dispatch("保存版图") is None
+    assert dispatch("当前画布里是什么") is None
+
+
 def test_dispatch_howto_oasis_and_levels():
     oasis = dispatch("OASIS 和 GDS 有什么区别")
     assert isinstance(oasis, CraftHit)

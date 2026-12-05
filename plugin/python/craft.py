@@ -267,6 +267,42 @@ _ANSWER_TRACE = (
     "整片提取用 Tools → Trace All Nets。"
     "本助手不追网，也不编连接关系。"
 )
+_ANSWER_PREVIOUS = (
+    "回到刚才的窗口：Display → Previous State。再向前是 Display → Next State。"
+    "这只退画面，不改版图。本助手不能替你退视图。"
+)
+_ANSWER_NEW_TOP = (
+    "把某个单元单独当顶层看：左边 Cells 里右键 Show As New Top，中键点它也行，"
+    "或 Display → Show As New Top。"
+    "回到刚才的画面用 Display → Previous State。这不改层次。"
+    "本助手不能替你换顶层。"
+)
+_ANSWER_HIDE_CELL = (
+    "藏起一个单元：左边 Cells 里对它右键 Hide。再显示用 Show，全部用 Show All。"
+    "只影响看图，不改 GDS。和 Layers 里关一层不是一回事。"
+    "本助手不能替你藏单元。"
+)
+_ANSWER_IMAGE = (
+    "加底图或 SEM：Edit → Add Image。"
+    "像素尺寸和中心按 µm 填，对准用 landmarks。图片不进 GDS。"
+    "本助手不能加图片。"
+)
+_ANSWER_MARKER = (
+    "DRC 或检查打出来的标记在 Tools → Marker Browser。"
+    "本助手不打开标记，也不编规则。"
+)
+_ANSWER_TECH = (
+    "本机工艺包在 Tools → Technology Manager，可以带层颜色和连接，存成 .lyt。"
+    "这不是客户 PDK。本助手不设工艺，也不编规则。"
+)
+_ANSWER_IMPORT = (
+    "Gerber、LEF、DEF 用 File → Import。GDS 直接 File → Open。"
+    "本助手不能替你导入。"
+)
+_ANSWER_MACRO = (
+    "宏在 Macros → Macro Development。"
+    "本助手不跑宏，不开放 exec.python。"
+)
 
 _HOWTO = (
     (re.compile(r"层次.{0,16}(没了|看不见|看不到|不见了|消失)|阵列.{0,8}(没了|看不见|看不到|不见了)|hierarchy\s*levels?|层次在哪|显示层次|(?<![A-Za-z])levels(?![A-Za-z])", re.I), _ANSWER_LEVELS),
@@ -331,7 +367,11 @@ _HOWTO = (
         re.I,
     ), _ANSWER_PARTIAL),
     (re.compile(
-        r"设计规则|规则检查|(?<![A-Za-z])drc(?![A-Za-z])",
+        r"drc结果|标记怎么|报错标记|marker\s*browser|标记浏览器",
+        re.I,
+    ), _ANSWER_MARKER),
+    (re.compile(
+        r"设计规则|规则检查|工艺规则|(?<![A-Za-z])drc(?![A-Za-z])",
         re.I,
     ), _ANSWER_DRC),
     (re.compile(
@@ -382,6 +422,34 @@ _HOWTO = (
     ), _ANSWER_PANEL),
     (re.compile(r"快捷键|热键|键位怎么|customize\s*menu", re.I), _ANSWER_KEYS),
     (re.compile(r"追网|顺网|连通关系|trace\s*net", re.I), _ANSWER_TRACE),
+    (re.compile(
+        r"上一视图|回到刚才的画面|刚才那个窗口|上一画面|previous\s*state|last\s*state",
+        re.I,
+    ), _ANSWER_PREVIOUS),
+    (re.compile(
+        r"当顶层|当成顶层|设为顶层|当新顶|显示成顶层|show\s*as\s*new\s*top",
+        re.I,
+    ), _ANSWER_NEW_TOP),
+    (re.compile(
+        r"隐藏单元|隐藏这个单元|单元别显示|显示全部单元|(?<![A-Za-z])hide\s*cell(?![A-Za-z])",
+        re.I,
+    ), _ANSWER_HIDE_CELL),
+    (re.compile(
+        r"加底图|套底图|加图片|叠图片|套图|add\s*image",
+        re.I,
+    ), _ANSWER_IMAGE),
+    (re.compile(
+        r"工艺怎么|绑定工艺|(?<![A-Za-z])technology(?![A-Za-z])|\.lyt",
+        re.I,
+    ), _ANSWER_TECH),
+    (re.compile(
+        r"gerber|导入lef|导入def|(?<![A-Za-z])lef(?![A-Za-z])|def怎么|def文件",
+        re.I,
+    ), _ANSWER_IMPORT),
+    (re.compile(
+        r"宏怎么|宏在哪|宏开发|macro\s*development|(?<![A-Za-z])macro(?![A-Za-z])",
+        re.I,
+    ), _ANSWER_MACRO),
 )
 
 _REFUSE = (
@@ -394,6 +462,7 @@ _REFUSE = (
     (re.compile(r"(把|将)?.{0,8}(?:图层|[0-9]+/[0-9]+|层(?!次)).{0,8}(做)?阵列", re.I), _ANSWER_ARRAY),
     (re.compile(r"帮我点(一下)?(工具栏|box)|点一下工具栏", re.I), _ANSWER_TOOLBAR),
     (re.compile(r"画路径|画一条路径|走线|insert_path", re.I), _ANSWER_PATH),
+    (re.compile(r"exec\.python|跑宏|跑脚本|执行脚本|执行宏", re.I), _ANSWER_MACRO),
 )
 
 _QUESTION = re.compile(r"怎么|如何|为什么|为何|什么意思|是不是|会不会|吗\b|？|\?")
@@ -456,7 +525,7 @@ def dispatch(user_text: str) -> Optional[CraftHit]:
             if pattern.search(blob):
                 return CraftHit("howto", spoken, "howto")
     for pattern, spoken in _HOWTO:
-        if pattern.search(blob) and not re.search(r"画|放|插入|保存|平移", blob):
+        if pattern.search(blob) and not re.search(r"画(?!面)|放|插入|保存|平移", blob):
             return CraftHit("howto", spoken, "howto")
     return None
 
