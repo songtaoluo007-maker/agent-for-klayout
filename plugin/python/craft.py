@@ -79,8 +79,21 @@ _ANSWER_DBU = (
     "本机样例 dbu=0.001（1 nm）。本助手不会改 dbu。"
 )
 _ANSWER_SAVE = (
+    "标题上的星号表示还没写进磁盘。"
     "默认可撤销、默认不存盘。关掉 KLayout 且不保存，磁盘上的 GDS 不变。"
     "只有你明确说「保存版图」才 save_gds。"
+)
+_ANSWER_REDO = (
+    "没有重做。要退回上一步，打「撤销」或「撤销上一步」。全部退回打「都撤」。"
+)
+_ANSWER_PANES = (
+    "左边是 Cells、Layers、Layer Toolbox：选层和开关显示，不改 GDS。"
+    "中间是画布。右边是 Agent Channel，允许和拒绝在这里。"
+    "本助手不能替你拖面板。"
+)
+_ANSWER_DELETE = (
+    "本助手没有删除工具。请在编辑模式里自己选中后按 Delete。"
+    "如果是刚才这次写入，打「撤销」。"
 )
 _ANSWER_EDIT_MODE = (
     "默认经常是只读查看器。要改图必须进编辑模式：klayout_app.exe -e，"
@@ -133,7 +146,7 @@ _ANSWER_LAYER_VIS = (
 )
 
 _HOWTO = (
-    (re.compile(r"层次.{0,16}(没了|看不见|看不到|不见了|消失)|阵列.{0,8}(没了|看不见|看不到|不见了)|hierarchy\s*levels?", re.I), _ANSWER_LEVELS),
+    (re.compile(r"层次.{0,16}(没了|看不见|看不到|不见了|消失)|阵列.{0,8}(没了|看不见|看不到|不见了)|hierarchy\s*levels?|层次在哪|显示层次|(?<![A-Za-z])levels(?![A-Za-z])", re.I), _ANSWER_LEVELS),
     (re.compile(r"点工具栏|工具栏.{0,8}(画|点)|box\s*工具|box\s*模式|move\s*模式|select\s*模式|选择模式|移动模式|鼠标模式|select\s*/\s*move", re.I), _ANSWER_TOOLBAR),
     (re.compile(r"尺子|怎么量距离|怎么量尺寸|量一下间距|量间距|(?<![A-Za-z])ruler(?![A-Za-z])", re.I), _ANSWER_RULER),
     (re.compile(r"隐藏.{0,6}层|层显示|层开关|只看某一层|关掉.{0,8}层", re.I), _ANSWER_LAYER_VIS),
@@ -151,8 +164,11 @@ _HOWTO = (
     (re.compile(r"阵列里的?(一颗|一个|单个)|拆阵列|打散阵列|resolve\s*arrays|cell\s*variants|做个?副本", re.I), _ANSWER_AREF),
     (re.compile(r"复制粘贴|copy\s*paste|实例和单元|单元和实例|cell.{0,4}instance", re.I), _ANSWER_INSTANCE),
     (re.compile(r"层颜色|层属性|\.lyp|(?<![A-Za-z])lyp(?![A-Za-z])|layer\s*propert|保存会话|save\s*session", re.I), _ANSWER_LYP),
-    (re.compile(r"(?<![A-Za-z])dbu(?![A-Za-z])|数据库单位|坐标单位|显示单位|单位是微米", re.I), _ANSWER_DBU),
-    (re.compile(r"默认存盘|默认.{0,4}保存|会不会.{0,6}(?:保存|存盘)|会自动保存|不保存|存盘|save_gds", re.I), _ANSWER_SAVE),
+    (re.compile(r"(?<![A-Za-z])dbu(?![A-Za-z])|数据库单位|坐标单位|显示单位|单位是微米|单位是\s*um|微米还是纳米", re.I), _ANSWER_DBU),
+    (re.compile(r"默认存盘|默认.{0,4}保存|会不会.{0,6}(?:保存|存盘)|会自动保存|不保存|存盘|没存|未保存|星号|save_gds", re.I), _ANSWER_SAVE),
+    (re.compile(r"重做|(?<![A-Za-z])redo(?![A-Za-z])", re.I), _ANSWER_REDO),
+    (re.compile(r"cells在哪|层面板|窗口左边|右边栏|面板在哪", re.I), _ANSWER_PANES),
+    (re.compile(r"怎么删除|删掉选中|(?<![A-Za-z])delete(?![A-Za-z])", re.I), _ANSWER_DELETE),
     (re.compile(r"编辑模式|viewer\s*only|只读查看|只读模式|改不了图|改不了版图|进不了编辑", re.I), _ANSWER_EDIT_MODE),
     (re.compile(r"怎么.{0,8}(画)?(多边形|三角形)|如何.{0,8}(画)?(多边形|三角形)|多边形怎么画|三角形怎么画"), _ANSWER_POLYGON),
     (re.compile(

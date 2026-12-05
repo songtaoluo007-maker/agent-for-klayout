@@ -676,6 +676,9 @@ def test_v2_undo_capsule_zero_model_rounds(monkeypatch, tmp_path):
         ("撤销两个", 2),
         ("撤销两步", 2),
         ("撤销三步", 3),
+        ("撤销上一步", 1),
+        ("撤销上一次", 1),
+        ("往回撤一步", 1),
         ("都撤", 20),
     )
     for prompt, times in cases:

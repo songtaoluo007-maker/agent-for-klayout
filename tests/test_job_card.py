@@ -598,6 +598,9 @@ def test_inspect_capsule_tools_and_need_model_are_named_capsules():
         "放大到选中": "缩放到选中",
         "撤销一下": "撤销",
         "撤销一次": "撤销",
+        "撤销上一步": "撤销",
+        "撤销上一次": "撤销",
+        "往回撤一步": "撤销",
         "撤一下": "撤销",
         "悔一下": "撤销",
         "查一下版图": "查询版图",
@@ -631,6 +634,8 @@ def test_inspect_capsule_tools_and_need_model_are_named_capsules():
         assert alias not in chip_labels
         assert alias not in chip_keys
     assert resolve_capsule("撤销一下刚才画的") is None
+    assert resolve_capsule("撤销上一步再看看") is None
+    assert resolve_capsule("验收一下") is None
     assert resolve_capsule("看一下选中的焊盘") is None
     assert resolve_capsule("放大一下选中再放一排") is None
     assert resolve_capsule("画方块再大一点") is None

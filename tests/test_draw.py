@@ -167,6 +167,9 @@ def test_undo_count_from_chinese():
     assert parse_undo_count("全部撤销") == 20
     assert parse_undo_count("撤销所有") == 20
     assert parse_undo_count("撤销这次画图") == 20
+    assert parse_undo_count("撤销上一步") == 1
+    assert parse_undo_count("撤销上一次") == 1
+    assert parse_undo_count("往回撤一步") == 1
     assert parse_undo_count("继续撤销") == 20
     assert parse_undo_count("我说的是撤销所有") == 20
     assert resolve_undo_times("撤销这次画图", last_draw=5) == 5

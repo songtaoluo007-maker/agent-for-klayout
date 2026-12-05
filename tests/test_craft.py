@@ -74,6 +74,8 @@ def test_dispatch_skips_exact_capsules():
     assert dispatch("画方块") is None
     assert dispatch("画矩形") is None
     assert dispatch("撤销三步") is None
+    assert dispatch("撤销上一步") is None
+    assert dispatch("往回撤一步") is None
     assert dispatch("有哪些层") is None
     assert dispatch("插入矩形") is None
     assert dispatch("把 ESD_CT_Pad_33 按现有 190 µm 列距放到左边空地") is None
@@ -172,6 +174,24 @@ def test_dispatch_howto_axis_dxf_shift_slant():
     assert flat is not None
     assert flat.kind == "refuse"
     assert "flatten" in flat.spoken
+    redo = dispatch("怎么重做")
+    assert redo is not None
+    assert "没有重做" in redo.spoken
+    levels = dispatch("层次在哪调")
+    assert levels is not None
+    assert "Hierarchy Levels" in levels.spoken
+    panes = dispatch("cells在哪")
+    assert panes is not None
+    assert "Cells" in panes.spoken
+    star = dispatch("星号是什么意思")
+    assert star is not None
+    assert "星号" in star.spoken
+    nano = dispatch("微米还是纳米")
+    assert nano is not None
+    assert "µm" in nano.spoken
+    gone = dispatch("怎么删除选中")
+    assert gone is not None
+    assert "Delete" in gone.spoken
     assert dispatch("按已有单元放置到现场原点") is None
 
 
