@@ -123,7 +123,7 @@ _ANSWER_TOOLBAR = (
 )
 
 _HOWTO = (
-    (re.compile(r"层次.{0,16}(没了|看不见|消失)|阵列.{0,8}(没了|看不见)|hierarchy\s*levels?", re.I), _ANSWER_LEVELS),
+    (re.compile(r"层次.{0,16}(没了|看不见|不见了|消失)|阵列.{0,8}(没了|看不见|不见了)|hierarchy\s*levels?", re.I), _ANSWER_LEVELS),
     (re.compile(r"点工具栏|工具栏.{0,8}(画|点)|box\s*工具|鼠标模式|select\s*/\s*move", re.I), _ANSWER_TOOLBAR),
     (re.compile(r"阵列.{0,10}重叠|重叠.{0,10}阵列|周期.{0,8}(太小|小于)", re.I), _ANSWER_ARRAY),
     (re.compile(r"oasis|\.oas\b|gds\s*(和|vs|还是)\s*oas|oas\s*(和|vs|还是)\s*gds", re.I), _ANSWER_OASIS),
@@ -132,15 +132,19 @@ _HOWTO = (
     (re.compile(r"阵列.{0,8}(?:层(?!次)|图层)|把.{0,6}(?:层(?!次)|图层).{0,8}阵列|(?:层(?!次)|图层).{0,8}阵列", re.I), _ANSWER_ARRAY),
     (re.compile(r"怎么.{0,6}(阵列|instance\s*array)|如何.{0,6}阵列|array\s*instance", re.I), _ANSWER_ARRAY),
     (re.compile(r"文字.{0,8}(掩模|上板|上图|打印)|文本工具|insert_text|印字", re.I), _ANSWER_TEXT),
-    (re.compile(r"画圆|圆形|pcell|basic\.circle|没有圆", re.I), _ANSWER_CIRCLE),
+    (re.compile(r"画圆|圆形|圆怎么画|pcell|basic\.circle|没有圆", re.I), _ANSWER_CIRCLE),
     (re.compile(r"阵列里的?(一颗|一个|单个)|拆阵列|打散阵列|resolve\s*arrays|cell\s*variants", re.I), _ANSWER_AREF),
     (re.compile(r"复制粘贴|copy\s*paste|实例和单元|cell.{0,4}instance", re.I), _ANSWER_INSTANCE),
-    (re.compile(r"层颜色|\.lyp|layer\s*propert|保存会话|save\s*session", re.I), _ANSWER_LYP),
+    (re.compile(r"层颜色|层属性|\.lyp|(?<![A-Za-z])lyp(?![A-Za-z])|layer\s*propert|保存会话|save\s*session", re.I), _ANSWER_LYP),
     (re.compile(r"\bdbu\b|数据库单位", re.I), _ANSWER_DBU),
     (re.compile(r"默认存盘|会不会保存|不保存|save_gds", re.I), _ANSWER_SAVE),
     (re.compile(r"编辑模式|viewer\s*only|只读查看", re.I), _ANSWER_EDIT_MODE),
     (re.compile(r"怎么.{0,8}(画)?(多边形|三角形)|如何.{0,8}(画)?(多边形|三角形)"), _ANSWER_POLYGON),
-    (re.compile(r"原点轴|显示原点|坐标轴|background.{0,8}axis", re.I), _ANSWER_AXIS),
+    (re.compile(
+        r"原点轴|显示原点|原点在哪|原点怎么(?:显示|开|看|找)|原点看不见|坐标轴|background.{0,8}axis"
+        r"|\(0\s*,\s*0\).{0,8}(?:看不见|在哪|隐形)",
+        re.I,
+    ), _ANSWER_AXIS),
     (re.compile(r"\bdxf\b|autocad|1000\s*倍", re.I), _ANSWER_DXF),
     (re.compile(r"shift.{0,8}多选|多选.{0,8}(ctrl|control)|ctrl.{0,8}多选", re.I), _ANSWER_SHIFT),
     (re.compile(r"斜(向|阵列)|非正交", re.I), _ANSWER_SLANT),

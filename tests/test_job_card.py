@@ -573,6 +573,30 @@ def test_inspect_capsule_tools_and_need_model_are_named_capsules():
     assert resolve_capsule("缩放到当前选中") == "缩放到选中"
     assert resolve_capsule("撤销两个") == "撤销"
     assert resolve_capsule("全部撤销") == "撤销"
+    spoken = {
+        "适应一下全图": "看全图",
+        "读一下项目": "读工程",
+        "高亮一下当前视口": "高亮视口",
+        "标一下当前视口": "高亮视口",
+        "看一下选中": "当前选中",
+        "看一下当前选中": "当前选中",
+        "选了什么": "当前选中",
+        "放大一下选中": "缩放到选中",
+        "放大到选中": "缩放到选中",
+        "撤销一下": "撤销",
+        "撤销一次": "撤销",
+        "撤一下": "撤销",
+        "悔一下": "撤销",
+    }
+    chip_labels = [label for label, _key in SUGGESTIONS]
+    chip_keys = [key for _label, key in SUGGESTIONS]
+    for alias, key in spoken.items():
+        assert resolve_capsule(alias) == key
+        assert alias not in chip_labels
+        assert alias not in chip_keys
+    assert resolve_capsule("撤销一下刚才画的") is None
+    assert resolve_capsule("看一下选中的焊盘") is None
+    assert resolve_capsule("放大一下选中再放一排") is None
     assert resolve_capsule("南侧再放一排") == "按现有阵列再往南放一排"
     assert resolve_capsule("东侧再放一排") == "按现有阵列再往东放一排"
     assert resolve_capsule("按现有阵列再往西放一排") == "按现有阵列再放一排"

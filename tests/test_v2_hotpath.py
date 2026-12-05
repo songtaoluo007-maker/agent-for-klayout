@@ -665,7 +665,17 @@ def test_v2_undo_capsule_zero_model_rounds(monkeypatch, tmp_path):
     monkeypatch.delenv("AGENT_CHANNEL_DEEPSEEK_FAKE", raising=False)
     import deepseek_acp as ds
 
-    cases = (("撤销", 1), ("撤销一步", 1), ("悔一步", 1), ("撤销两个", 2), ("撤销两步", 2))
+    cases = (
+        ("撤销", 1),
+        ("撤销一步", 1),
+        ("悔一步", 1),
+        ("撤销一下", 1),
+        ("撤销一次", 1),
+        ("撤一下", 1),
+        ("悔一下", 1),
+        ("撤销两个", 2),
+        ("撤销两步", 2),
+    )
     for prompt, times in cases:
         klink_calls = []
         completes = []

@@ -68,6 +68,9 @@ def test_dispatch_skips_exact_capsules():
     assert dispatch("往南放一排") is None
     assert dispatch("复刻当前选中") is None
     assert dispatch("看一下全图") is None
+    assert dispatch("撤销一下") is None
+    assert dispatch("看一下选中") is None
+    assert dispatch("放大一下选中") is None
 
 
 def test_dispatch_howto_typed_polygon_without_points():
@@ -91,6 +94,10 @@ def test_dispatch_refuse_circle_and_layer_array():
     circle = dispatch("画个圆")
     assert circle is not None
     assert "没有圆图元" in circle.spoken
+    asked = dispatch("圆怎么画")
+    assert asked is not None
+    assert asked.kind == "howto"
+    assert "没有圆图元" in asked.spoken
     assert "insert_pcell" in circle.spoken
     layer = dispatch("把 2/0 层阵列一下")
     assert layer is not None
@@ -102,6 +109,12 @@ def test_dispatch_howto_axis_dxf_shift_slant():
     axis = dispatch("原点轴怎么开")
     assert isinstance(axis, CraftHit)
     assert "Axis" in axis.spoken
+    where = dispatch("原点在哪")
+    assert where is not None
+    assert "Axis" in where.spoken
+    show = dispatch("原点怎么显示")
+    assert show is not None
+    assert "(0,0)" in show.spoken
     dxf = dispatch("DXF 为什么错 1000 倍")
     assert dxf is not None
     assert "Reader Options" in dxf.spoken
@@ -122,6 +135,9 @@ def test_dispatch_howto_oasis_and_levels():
     levels = dispatch("层次调浅了阵列看起来没了")
     assert isinstance(levels, CraftHit)
     assert "Hierarchy Levels" in levels.spoken
+    gone = dispatch("阵列不见了")
+    assert isinstance(gone, CraftHit)
+    assert "Hierarchy Levels" in gone.spoken
     assert "Edit in place" in levels.spoken
     edit = dispatch("为什么改一个全变了")
     assert edit is not None
@@ -143,6 +159,12 @@ def test_dispatch_howto_toolbar_and_overlap():
     sess = dispatch("怎么保存会话")
     assert sess is not None
     assert "Save Session" in sess.spoken
+    props = dispatch("层属性怎么存")
+    assert props is not None
+    assert "Save Layer Properties" in props.spoken
+    bare = dispatch("lyp怎么跟版图一起打开")
+    assert bare is not None
+    assert ".lyp" in bare.spoken
     assert dispatch("画个方块") is None
 
 
