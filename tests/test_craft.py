@@ -1217,6 +1217,68 @@ def test_dispatch_howto_clip_array_and_images():
     assert "Make Array" not in new_cell.spoken
 
 
+def test_dispatch_howto_ruler_snap_and_copy_mode():
+    angle = dispatch("量个角度")
+    assert angle is not None
+    assert angle.kind == "howto"
+    assert "Angle" in angle.spoken
+    assert "Multi-ruler" in angle.spoken
+    radius = dispatch("量半径")
+    assert radius is not None
+    assert "Radius" in radius.spoken
+    cross = dispatch("十字量")
+    assert cross is not None
+    assert "Cross" in cross.spoken
+    edge = dispatch("沿着边量")
+    assert edge is not None
+    assert "Measure edge" in edge.spoken
+    plain = dispatch("尺子怎么用")
+    assert plain is not None
+    assert "鼠标模式" in plain.spoken
+    assert "Multi-ruler" not in plain.spoken
+    ortho = dispatch("只能横平竖直")
+    assert ortho is not None
+    assert "Manhattan" in ortho.spoken
+    assert "Multi-ruler" not in ortho.spoken
+    snapped = dispatch("怎么吸到别的图形")
+    assert snapped is not None
+    assert "Snap to other objects" in snapped.spoken
+    moving = dispatch("挪的时候吸到格点")
+    assert moving is not None
+    assert "Snap to grid while moving" in moving.spoken
+    grid = dispatch("网格怎么开")
+    assert grid is not None
+    assert "Show Grid" in grid.spoken
+    assert "Snap to other objects" not in grid.spoken
+    caught = dispatch("捕捉怎么开")
+    assert caught is not None
+    assert "Show Grid" in caught.spoken
+    assert "Snap to other objects" not in caught.spoken
+    asked = dispatch("复制时问带不带内容")
+    assert asked is not None
+    assert "Copy mode" in asked.spoken
+    assert "Deep mode" in asked.spoken
+    cell = dispatch("复制这个单元")
+    assert cell is not None
+    assert "Shallow copy" in cell.spoken
+    assert "Copy mode" not in cell.spoken
+    shown = dispatch("挪的时候还看见图")
+    assert shown is not None
+    assert "Show shapes while moving" in shown.spoken
+    tapped = dispatch("把边吸过来")
+    assert tapped is not None
+    assert "Tap" in tapped.spoken
+    assert "Measure edge" not in tapped.spoken
+    assert dispatch("怎么放大") is None
+    assert dispatch("怎么平移") is None
+    assert dispatch("怎么镜像") is None
+    assert dispatch("水平翻转") is None
+    assert dispatch("怎么对齐") is None
+    assert dispatch("保存版图") is None
+    assert dispatch("上边") is None
+    assert dispatch("撤销") is None
+
+
 def test_dispatch_howto_oasis_and_levels():
     oasis = dispatch("OASIS 和 GDS 有什么区别")
     assert isinstance(oasis, CraftHit)

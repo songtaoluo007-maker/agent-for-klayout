@@ -84,6 +84,8 @@ DRC 在 Tools → DRC，要自己写脚本。Agent 不跑 DRC，也没有客户�
 
 按矩形把当前单元裁出去：Edit → Utilities → Clip Tool。可以填坐标、用某一层上的方块，或用尺子两端当角；裁完多出一个顶层单元，层次还留着，任意角度的实例裁不准。把已经选中的实例或图形排成阵列：Edit → Selection → Make Array，不是把整层拿去阵列。清掉底图：Edit → Images → Clear All Images；叠放顺序是 Image Stack，只隐藏是 View → Show Images，新加仍是 Add Image。画布上复制选中：Edit → Copy / Cut / Paste，不是单元树的 Copy，也不是 Copy Layer。鸟瞰窗口的 Options 里可以 Freeze。不带父单元钻进去是 Display → Descend Into，带着上下文仍是 Descend。
 
+尺子按钮的下拉里有几种模板，也可以在 Edit → Ruler And Annotation Setup 的 Templates 页里改：折线 Multi-ruler、十字 Cross、沿着边 Measure edge、角度 Angle、半径 Radius，椭圆和方框只是标注。画的时候吸到别的图形，或挪的时候吸到格点，在 Edit → Editor Options（F3）→ Basic Editing → Snapping：Snap to other objects，以及 Snap to grid while moving。复制实例带不带里面的图形，在同一页 Hierarchical Features → Copy mode（Shallow / Deep / Ask），不是单元树右键的 Shallow copy。拖动时还看得到图形：Instance Display → Show shapes while moving。
+
 给单元改名、删掉或换成另一个，用 Edit → Cell 里的 Rename Cell、Delete Cell、Replace Cell。改单元自己的原点用 Adjust Origin，不是画面坐标轴。转成普通单元用 Convert Cell To Static，整张图用 Edit → Convert All Cells To Static。当前单元在树的哪一条：Cells 右键 Where am I?。只另存选中的单元：同一处右键 Save Selected Cells As，不是保存整张版图。单元用户属性在 User Properties，不是图形的面积框。层列表排序用右键 Sort By。只删列表里的一行用 Delete Layer Entry，图形还在；清掉多余行用 Clean Up Layer Entries，把缺的层补进来用 Add Other Layer Entries。标记整片不显示时勾 View → Show Markers。缺引用的单元用 View → Show Unresolved References。鼠标指着就亮、坐标跟随和十字线在 View 菜单里。画面卡住用 Display → Redraw，只刷新窗口。面板拖乱了用 View → Restore Window，不是恢复会话。
 
 ## 本机 Agent 改图时另外容易踩的

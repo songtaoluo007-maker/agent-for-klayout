@@ -751,6 +751,26 @@ _ANSWER_CANVAS_COPY = (
     "单元树右键 Copy 是复制单元，层列表右键 Copy 不搬图形，整层图形是 Copy Layer。"
     "本助手不能替你复制。"
 )
+_ANSWER_RULER_KIND = (
+    "尺子有几种模板，在尺子按钮的下拉里选，也可以在 Edit → Ruler And Annotation Setup 的 Templates 页里改。"
+    "折线是 Multi-ruler，十字是 Cross，沿着边量是 Measure edge，量角度是 Angle，量半径是 Radius。"
+    "量椭圆是 Ellipse，量方框是 Box。这些只是标注，不进 GDS。"
+    "清掉仍是 Clear All Rulers。本助手不能替你量。"
+)
+_ANSWER_SNAP_OBJECTS = (
+    "画的时候吸到别的图形：Edit → Editor Options（F3）→ Basic Editing → Snapping 里的 Snap to other objects。"
+    "挪的时候吸到格点：同一处的 Snap to grid while moving。"
+    "这不是 View → Show Grid，也不是尺子设置里的 Snap to edge。本助手不能替你开。"
+)
+_ANSWER_COPY_MODE = (
+    "复制实例时带不带里面的图形：Edit → Editor Options（F3）→ Basic Editing → Hierarchical Features → Copy mode。"
+    "只复制实例是 Shallow mode (instance only)，连同单元内容是 Deep mode (instance and cell)，每次问是 Ask。"
+    "这不是单元树右键的 Shallow copy / Deep copy。本助手不能替你改。"
+)
+_ANSWER_MOVE_SHAPES = (
+    "拖动时还看得到图形：Edit → Editor Options（F3）→ Basic Editing → Instance Display 里的 Show shapes while moving。"
+    "后面的数字是最多画多少个。这只影响拖动时的显示，不改版图。本助手不能替你改。"
+)
 
 _HOWTO = (
     (re.compile(r"层次.{0,16}(没了|看不见|看不到|不见了|消失)|阵列.{0,8}(没了|看不见|看不到|不见了)|hierarchy\s*levels?|层次在哪|显示层次|层次加一级|层次减一级|层次只看顶层|(?<![A-Za-z])levels(?![A-Za-z])|(?<![A-Za-z])full\s*hierarchy(?![A-Za-z])|(?<![A-Za-z])box\s*only(?![A-Za-z])|(?<![A-Za-z])top\s*level\s*only(?![A-Za-z])|increment\s*hierarchy|decrement\s*hierarchy", re.I), _ANSWER_LEVELS),
@@ -763,6 +783,10 @@ _HOWTO = (
         r"尺子样式|尺子颜色|尺子怎么设|ruler\s*propert",
         re.I,
     ), _ANSWER_RULER_STYLE),
+    (re.compile(
+        r"量个角度|量半径|十字量|折线量距离|沿着边量|量一个椭圆|量一个方框|multi-ruler|measure\s*edge",
+        re.I,
+    ), _ANSWER_RULER_KIND),
     (re.compile(r"尺子|怎么量距离|怎么量尺寸|量一下间距|量间距|(?<![A-Za-z])ruler(?![A-Za-z])", re.I), _ANSWER_RULER),
     (re.compile(
         r"关掉所有层|所有层都关|层全关|只显示选中的层|只显示选中层|层全部重新显示|hide\s*all|show\s*only\s*selected|show\s*all\s*layers",
@@ -1242,6 +1266,18 @@ _HOWTO = (
         r"选中后复制|选中剪切掉|选中粘回去",
         re.I,
     ), _ANSWER_CANVAS_COPY),
+    (re.compile(
+        r"怎么吸到别的图形|挪的时候吸到格点",
+        re.I,
+    ), _ANSWER_SNAP_OBJECTS),
+    (re.compile(
+        r"复制时问带不带内容|复制实例带不带",
+        re.I,
+    ), _ANSWER_COPY_MODE),
+    (re.compile(
+        r"挪的时候还看见图|拖动时还显示图形",
+        re.I,
+    ), _ANSWER_MOVE_SHAPES),
 )
 
 _REFUSE = (
