@@ -1117,6 +1117,106 @@ def test_dispatch_howto_cell_copy_and_select_filter():
     assert new_cell.kind == "refuse"
 
 
+def test_dispatch_howto_clip_array_and_images():
+    clipped = dispatch("按框裁出版图")
+    assert clipped is not None
+    assert clipped.kind == "howto"
+    assert "Clip Tool" in clipped.spoken
+    named = dispatch("裁成新单元")
+    assert named is not None
+    assert "Clip Tool" in named.spoken
+    filled = dispatch("怎么填充")
+    assert filled is not None
+    assert "Fill" in filled.spoken
+    assert "Clip Tool" not in filled.spoken
+    flat = dispatch("怎么打平")
+    assert flat is not None
+    assert flat.kind == "refuse"
+    assert "Clip Tool" not in flat.spoken
+    arrayed = dispatch("把选中排成阵列")
+    assert arrayed is not None
+    assert arrayed.kind == "howto"
+    assert "Make Array" in arrayed.spoken
+    picked = dispatch("选中实例排成阵列")
+    assert picked is not None
+    assert "Make Array" in picked.spoken
+    fresh = dispatch("怎么阵列")
+    assert fresh is not None
+    assert "Instance" in fresh.spoken
+    assert "Make Array" not in fresh.spoken
+    layer = dispatch("把这一层做成阵列")
+    assert layer is not None
+    assert layer.kind == "refuse"
+    assert "Make Array" not in layer.spoken
+    cleared = dispatch("清掉所有底图")
+    assert cleared is not None
+    assert "Clear All Images" in cleared.spoken
+    front = dispatch("底图怎么放到最前")
+    assert front is not None
+    assert "Selected Images to Front" in front.spoken
+    hidden = dispatch("底图不显示")
+    assert hidden is not None
+    assert "Show Images" in hidden.spoken
+    added = dispatch("怎么加底图")
+    assert added is not None
+    assert "Add Image" in added.spoken
+    assert "Clear All Images" not in added.spoken
+    copied = dispatch("选中后复制")
+    assert copied is not None
+    assert "Edit → Copy" in copied.spoken
+    assert "Edit → Paste" in copied.spoken
+    cut = dispatch("选中剪切掉")
+    assert cut is not None
+    assert "Edit → Cut" in cut.spoken
+    pasted = dispatch("复制粘贴")
+    assert pasted is not None
+    assert "insert_instance" in pasted.spoken
+    assert "Edit → Copy" not in pasted.spoken
+    inplace = dispatch("原地复制")
+    assert inplace is not None
+    assert "Duplicate" in inplace.spoken
+    assert "Edit → Copy" not in inplace.spoken
+    cell = dispatch("复制这个单元")
+    assert cell is not None
+    assert "Shallow copy" in cell.spoken
+    assert "Edit → Copy" not in cell.spoken
+    whole = dispatch("复制一层")
+    assert whole is not None
+    assert "Copy Layer" in whole.spoken
+    assert "Edit → Copy" not in whole.spoken
+    frozen = dispatch("鸟瞰冻住")
+    assert frozen is not None
+    assert "Freeze" in frozen.spoken
+    assert "Show All Hierarchy Levels" in frozen.spoken
+    into = dispatch("不带父单元进去")
+    assert into is not None
+    assert "Descend Into" in into.spoken
+    context = dispatch("怎么进入子单元")
+    assert context is not None
+    assert "Descend" in context.spoken
+    changed = dispatch("为什么点进去全变了")
+    assert changed is not None
+    assert "Edit in place" in changed.spoken
+    assert "Descend" not in changed.spoken
+    assert dispatch("怎么放大") is None
+    assert dispatch("怎么平移") is None
+    assert dispatch("怎么镜像") is None
+    assert dispatch("水平翻转") is None
+    assert dispatch("怎么对齐") is None
+    assert dispatch("无填充怎么看") is None
+    assert dispatch("保存版图") is None
+    assert dispatch("上边") is None
+    assert dispatch("有哪些单元") is None
+    assert dispatch("撤销") is None
+    assert dispatch("缩放到选中") is None
+    assert dispatch("怎么打平").kind == "refuse"
+    new_cell = dispatch("新建单元")
+    assert new_cell is not None
+    assert new_cell.kind == "refuse"
+    assert "Clip Tool" not in new_cell.spoken
+    assert "Make Array" not in new_cell.spoken
+
+
 def test_dispatch_howto_oasis_and_levels():
     oasis = dispatch("OASIS 和 GDS 有什么区别")
     assert isinstance(oasis, CraftHit)

@@ -228,7 +228,8 @@ _ANSWER_CELL_FRAME = (
     "层次调浅时靠这个框认实例。本助手不能替你开关。"
 )
 _ANSWER_DESCEND = (
-    "带着父单元的上下文看子单元：选中实例或图形，Display → Descend。"
+    "带着父单元的上下文看子单元：选中实例，Display → Descend。"
+    "不带上下文、当前单元换成这一颗：Display → Descend Into。"
     "返回用 Display → Ascend。"
     "这是看层次，不是改子 cell。点进去改图形，所有实例会一起变。"
     "本助手不能替你下钻。"
@@ -245,7 +246,9 @@ _ANSWER_BOOKMARK = (
 )
 _ANSWER_NAVIGATOR = (
     "鸟瞰小窗：View → Navigator。"
-    "它只帮你看当前位置，不改版图。本助手不能替你开。"
+    "窗口里的 Options：Freeze 让画面不跟着动，"
+    "Show All Hierarchy Levels 画全层次，Show Images 只影响鸟瞰里的底图。"
+    "它不改版图。本助手不能替你开。"
 )
 _ANSWER_BACKGROUND = (
     "背景色在 Preferences → Display → Background，和原点轴同一页。"
@@ -724,6 +727,30 @@ _ANSWER_CANCEL = (
     "这不撤销已经画完的图形。退回上一步仍是打「撤销」。"
     "本助手不能替你按 Esc。"
 )
+_ANSWER_CLIP_TOOL = (
+    "按矩形把当前单元裁出去：Edit → Utilities → Clip Tool。"
+    "可以填四个坐标，用某一层上的方块，或用尺子两端当角。对话框里填新单元的名字。"
+    "裁完多出一个顶层单元，子层次还留着。转过任意角度的实例裁不准。"
+    "这不是填充，也不是打平。本助手不能替你裁。"
+)
+_ANSWER_MAKE_ARRAY = (
+    "把已经选中的实例或图形排成阵列：Edit → Selection → Make Array。"
+    "填行数、列数和间距。这不是把整层拿去阵列，也不是拆开已有阵列。"
+    "从零做阵列仍是先做单元再 Instance。本助手不能替你排。"
+)
+_ANSWER_IMAGE_STACK = (
+    "清掉全部底图：Edit → Images → Clear All Images。"
+    "选中的底图挪到最前或最后：同一菜单里的 "
+    "Image Stack: Selected Images to Front，或 Selected Images to Back。"
+    "只是不显示：View → Show Images。图片不进 GDS。新加仍是 Edit → Add Image。"
+    "本助手不能替你改底图。"
+)
+_ANSWER_CANVAS_COPY = (
+    "把选中的图形或实例复制：Edit → Copy。剪切是 Edit → Cut，贴回来是 Edit → Paste。"
+    "原地再来一份仍是 Edit → Duplicate。粘贴时拖着走是 Paste Interactive。"
+    "单元树右键 Copy 是复制单元，层列表右键 Copy 不搬图形，整层图形是 Copy Layer。"
+    "本助手不能替你复制。"
+)
 
 _HOWTO = (
     (re.compile(r"层次.{0,16}(没了|看不见|看不到|不见了|消失)|阵列.{0,8}(没了|看不见|看不到|不见了)|hierarchy\s*levels?|层次在哪|显示层次|层次加一级|层次减一级|层次只看顶层|(?<![A-Za-z])levels(?![A-Za-z])|(?<![A-Za-z])full\s*hierarchy(?![A-Za-z])|(?<![A-Za-z])box\s*only(?![A-Za-z])|(?<![A-Za-z])top\s*level\s*only(?![A-Za-z])|increment\s*hierarchy|decrement\s*hierarchy", re.I), _ANSWER_LEVELS),
@@ -922,7 +949,7 @@ _HOWTO = (
         re.I,
     ), _ANSWER_CELL_FRAME),
     (re.compile(
-        r"下到子|进入子单元|进入子cell|回到上层|返回上层|上到父单元|下钻|(?<![A-Za-z])descend(?![A-Za-z])|(?<![A-Za-z])ascend(?![A-Za-z])",
+        r"下到子|进入子单元|进入子cell|回到上层|返回上层|上到父单元|下钻|不带父单元进去|不带上下文进去|(?<![A-Za-z])descend(?:\s*into)?(?![A-Za-z])|(?<![A-Za-z])ascend(?![A-Za-z])",
         re.I,
     ), _ANSWER_DESCEND),
     (re.compile(
@@ -1199,6 +1226,22 @@ _HOWTO = (
         r"每个实例单独一份|各自一份",
         re.I,
     ), _ANSWER_VARIANTS),
+    (re.compile(
+        r"按框裁|裁出版图|裁成新单元|(?<![A-Za-z])clip\s*tool(?![A-Za-z])",
+        re.I,
+    ), _ANSWER_CLIP_TOOL),
+    (re.compile(
+        r"把选中排成阵列|选中实例排成阵列|(?<![A-Za-z])make\s*array(?![A-Za-z])",
+        re.I,
+    ), _ANSWER_MAKE_ARRAY),
+    (re.compile(
+        r"清掉所有底图|底图移到最前|底图怎么放到最前|底图不显示|(?<![A-Za-z])clear\s*all\s*images(?![A-Za-z])|(?<![A-Za-z])show\s*images(?![A-Za-z])",
+        re.I,
+    ), _ANSWER_IMAGE_STACK),
+    (re.compile(
+        r"选中后复制|选中剪切掉|选中粘回去",
+        re.I,
+    ), _ANSWER_CANVAS_COPY),
 )
 
 _REFUSE = (
