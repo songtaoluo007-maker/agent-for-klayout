@@ -1141,6 +1141,120 @@ def test_v2_typed_polygon_zero_model_rounds(monkeypatch, tmp_path):
     assert not any(str(c.get("intent") or "") == "draw" for c in stored)
 
 
+def test_v2_industrial_brief_zero_model_rounds(monkeypatch, tmp_path):
+    sys.path.insert(0, str(PY_DIR))
+    monkeypatch.setenv("AGENT_CHANNEL_HOME", str(tmp_path))
+    monkeypatch.setenv("AGENT_CHANNEL_LAYOUT", str(tmp_path / "x.gds"))
+    monkeypatch.setenv("AGENT_CHANNEL_LOOP", "v2")
+    monkeypatch.delenv("AGENT_CHANNEL_DEEPSEEK_FAKE", raising=False)
+    import deepseek_acp as ds
+
+    prompt = (
+        "按规格画\n"
+        "层 2/0 矩形 0,0,40,8\n"
+        "层 2/0 矩形 0,12,40,20\n"
+        "层 113/0 矩形 0,0,4,4\n"
+        "层 8/0 多边形 0,0 20,0 20,6 10,10\n"
+        "单元 ESD_CT_Pad_33 原点 100,200 阵列 4x1 间距 190,0,0,190\n"
+    )
+    klink_calls = []
+    completes = []
+    spoken = []
+    gates = []
+
+    def fake_klink(method, params=None, timeout=20.0):
+        payload = dict(params or {})
+        klink_calls.append((method, payload))
+        if method == "layout.info":
+            return {
+                "has_view": True,
+                "cell": "00_new",
+                "file": str(tmp_path / "x.gds"),
+                "dbu": 0.001,
+                "layers": [{"layer": 2, "datatype": 0}],
+            }
+        if method == "instance.insert":
+            return {"ok": True, "child": payload.get("child"), "parent": "00_new", "bbox_dbu": [0, 0, 1, 1]}
+        if method in ("shape.insert_boxes", "shape.insert_polygon"):
+            return {"ok": True, "cell": "00_new"}
+        return {}
+
+    def fake_complete(messages, effort="none", tools=None, tool_choice=None):
+        names = [t["function"]["name"] for t in (tools or [])]
+        completes.append(list(names))
+        raise AssertionError("industrial brief must not call the model, got %s" % names)
+
+    monkeypatch.setattr(ds, "complete_chat_deepseek", fake_complete)
+    monkeypatch.setattr(ds, "call_klink", fake_klink)
+    agent = ds.DeepSeekAgent()
+    agent._say = lambda t: spoken.append(t)
+    agent._think = lambda t: None
+    agent._update = lambda u: None
+    agent._effort = "none"
+    agent._gate = lambda call_id, spec, kind: gates.append(kind) or "allow-once"
+    reply = agent._agent_loop([{"role": "user", "content": prompt}])
+
+    assert agent._tool_rounds == 0
+    assert agent._stage == "done"
+    assert completes == []
+    assert gates == ["instance_write"]
+    assert not any(m == "view.viewport" for m, _p in klink_calls)
+    instances = [p for m, p in klink_calls if m == "instance.insert"]
+    assert len(instances) == 1
+    assert instances[0]["child"] == "ESD_CT_Pad_33"
+    assert instances[0]["position_um"] == [100.0, 200.0]
+    assert instances[0]["parent"] == "00_new"
+    assert instances[0]["array"]["na"] == 4 and instances[0]["array"]["a_um"] == [190.0, 0.0]
+    boxes = [p for m, p in klink_calls if m == "shape.insert_boxes"]
+    assert [p["layer"] for p in boxes] == [2, 113]
+    assert len(boxes[0]["boxes_um"]) == 2
+    polys = [p for m, p in klink_calls if m == "shape.insert_polygon"]
+    assert len(polys) == 1 and polys[0]["points_um"][0] == [0.0, 0.0]
+    blob = "\n".join(spoken) + "\n" + (reply or "")
+    assert "按规格写入" in blob
+    assert "已收下作业卡" not in blob
+    stored = agent._store.load_cards()
+    assert not any(str(c.get("intent") or "") == "draw" for c in stored)
+
+
+def test_v2_industrial_brief_missing_writes_nothing(monkeypatch, tmp_path):
+    sys.path.insert(0, str(PY_DIR))
+    monkeypatch.setenv("AGENT_CHANNEL_HOME", str(tmp_path))
+    monkeypatch.setenv("AGENT_CHANNEL_LAYOUT", str(tmp_path / "x.gds"))
+    monkeypatch.setenv("AGENT_CHANNEL_LOOP", "v2")
+    monkeypatch.delenv("AGENT_CHANNEL_DEEPSEEK_FAKE", raising=False)
+    import deepseek_acp as ds
+
+    klink_calls = []
+    completes = []
+    spoken = []
+
+    def fake_klink(method, params=None, timeout=20.0):
+        klink_calls.append((method, dict(params or {})))
+        return {}
+
+    def fake_complete(messages, effort="none", tools=None, tool_choice=None):
+        names = [t["function"]["name"] for t in (tools or [])]
+        completes.append(list(names))
+        raise AssertionError("incomplete brief must not call the model, got %s" % names)
+
+    monkeypatch.setattr(ds, "complete_chat_deepseek", fake_complete)
+    monkeypatch.setattr(ds, "call_klink", fake_klink)
+    agent = ds.DeepSeekAgent()
+    agent._say = lambda t: spoken.append(t)
+    agent._think = lambda t: None
+    agent._update = lambda u: None
+    agent._effort = "none"
+    agent._gate = lambda call_id, spec, kind: "allow-once"
+    reply = agent._agent_loop([{"role": "user", "content": "按规格画\n层 2/0 多边形 0,0 10,0"}])
+
+    assert agent._tool_rounds == 0
+    assert completes == []
+    assert klink_calls == []
+    blob = "\n".join(spoken) + "\n" + (reply or "")
+    assert "没有写入" in blob and "至少 3 个" in blob
+
+
 def test_v2_bare_polygon_does_not_invent_vertices(monkeypatch, tmp_path):
     sys.path.insert(0, str(PY_DIR))
     monkeypatch.setenv("AGENT_CHANNEL_HOME", str(tmp_path))

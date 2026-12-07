@@ -376,6 +376,18 @@ class StubAgent:
             self._say(craft)
             _result(req_id, {"stopReason": "end_turn"})
             return
+        try:
+            from klink_bridge import parse_industrial_brief
+        except Exception:
+            parse_industrial_brief = None
+        brief = parse_industrial_brief(text) if parse_industrial_brief else None
+        if brief and brief.get("ok"):
+            self._say(
+                (brief.get("summary") or "规格已看懂。")
+                + "这个离线助手不会补坐标，也没有写入。接到 DeepSeek 后，允许一次就按这些行落笔。"
+            )
+            _result(req_id, {"stopReason": "end_turn"})
+            return
         kind = self._classify(text)
         if (
             kind not in ("draw_box", "draw_polygon", "undo", "save_gds", "web")

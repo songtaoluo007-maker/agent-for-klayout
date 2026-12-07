@@ -26,6 +26,7 @@ from klink_bridge import (
     bbox_um_to_dbu,
     call_klink,
     file_to_data_url,
+    parse_industrial_brief,
     parse_typed_polygon,
     plan_draw,
     resolve_undo_times,
@@ -1391,6 +1392,13 @@ class DeepSeekAgent(StubAgent):
                 self._say(spoken)
             self._emit_usage()
             return spoken or "已结束这一轮。"
+        brief = parse_industrial_brief(self._user_prompt_text(messages))
+        if brief and brief.get("ok"):
+            spoken = self._flush_industrial_brief(brief)
+            if spoken:
+                self._say(spoken)
+            self._emit_usage()
+            return spoken or "已结束这一轮。"
         spoken_bits = []
         if self._try_see_chip(messages, spoken_bits):
             self._emit_usage()
@@ -1716,6 +1724,29 @@ class DeepSeekAgent(StubAgent):
         )
         return spoken or ""
 
+    def _flush_industrial_brief(self, brief: dict) -> str:
+        """Write an already-parsed explicit spec. Coordinates stay on the brief, not the model."""
+        bits = [str(brief.get("summary") or "").strip()]
+        for op in brief.get("ops") or []:
+            if not isinstance(op, dict):
+                bits.append("规格里有一条无法执行，后面的不再写入。已写入的可以撤销，没有保存。")
+                break
+            tool = str(op.get("tool") or "")
+            args = {key: value for key, value in op.items() if key != "tool"}
+            spoken, _shot = self._run_model_tool(
+                self._synthetic_call(tool, args, "industrial_%s" % (tool or "op"))
+            )
+            text = spoken or ""
+            if text:
+                bits.append(text)
+            if text.startswith("已取消") or text.startswith("已中止") or not (
+                text.startswith("已放置") or text.startswith("已在")
+            ):
+                if self._write_ok:
+                    bits.append("后面的不再写入。已写入的可以撤销，没有保存。")
+                break
+        return "\n".join(bit for bit in bits if bit)
+
     def _try_see_chip(self, messages, spoken_bits: list) -> bool:
         from job_card import SEE_CHIP
 
@@ -1785,6 +1816,18 @@ class DeepSeekAgent(StubAgent):
             self._capsule_exact = True
             return True
         if self._try_see_chip(messages, spoken_bits):
+            return True
+        brief = parse_industrial_brief(raw)
+        if brief and brief.get("ok"):
+            spoken = self._flush_industrial_brief(brief)
+            if spoken:
+                spoken_bits.append(spoken)
+                self._say(spoken)
+            self._capsule_exact = True
+            if getattr(self, "_ask_rejected", False) and not self._write_ok:
+                self._stage = "aborted"
+                return True
+            self._stage = "done"
             return True
         parsed_poly = parse_typed_polygon(raw)
         if parsed_poly:

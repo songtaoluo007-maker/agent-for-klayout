@@ -18,6 +18,7 @@ from klink_bridge import (  # noqa: E402
     parse_layer_ld,
     parse_replicate_shapes,
     parse_size_um,
+    parse_industrial_brief,
     parse_typed_polygon,
     parse_undo_count,
     plan_draw,
@@ -88,6 +89,60 @@ def test_parse_typed_polygon_needs_prefix_and_three_points():
     )
     assert len(invented["params"]["points_um"]) >= 3
     assert parse_typed_polygon("画多边形") is None
+
+
+_SPEC = """按规格画
+层 2/0 矩形 0,0,40,8
+层 2/0 矩形 0,12,40,20
+层 113/0 矩形 0,0,4,4
+层 8/0 多边形 0,0 20,0 20,6 10,10
+单元 ESD_CT_Pad_33 原点 100,200 阵列 4x1 间距 190,0,0,190
+"""
+
+
+def test_parse_industrial_brief_groups_layers_and_keeps_explicit_array():
+    doc = parse_industrial_brief(_SPEC)
+    assert doc["ok"] is True
+    tools = [op["tool"] for op in doc["ops"]]
+    assert tools == ["insert_instance", "insert_boxes", "insert_boxes", "insert_polygon"]
+    inst = doc["ops"][0]
+    assert inst["child"] == "ESD_CT_Pad_33"
+    assert inst["position_um"] == [100.0, 200.0]
+    assert inst["array"] == {"na": 4, "nb": 1, "a_um": [190.0, 0.0], "b_um": [0.0, 190.0]}
+    assert doc["ops"][1]["layer"] == 2 and len(doc["ops"][1]["boxes_um"]) == 2
+    assert doc["ops"][2]["layer"] == 113 and doc["ops"][2]["boxes_um"] == [[0.0, 0.0, 4.0, 4.0]]
+    assert doc["ops"][3]["points_um"] == [[0.0, 0.0], [20.0, 0.0], [20.0, 6.0], [10.0, 10.0]]
+    assert "不存盘" in doc["summary"]
+
+
+def test_parse_industrial_brief_refuses_to_invent():
+    missing_layer = parse_industrial_brief("按规格画\n矩形 0,0,10,20")
+    assert missing_layer["ok"] is False and missing_layer["ops"] == []
+    assert "没有写入" in missing_layer["spoken"]
+    short_poly = parse_industrial_brief("按规格画\n层 2/0 多边形 0,0 10,0")
+    assert short_poly["ok"] is False and "至少 3 个" in short_poly["spoken"]
+    no_pitch = parse_industrial_brief("按规格画\n单元 ESD_CT_Pad_33 原点 0,0 阵列 4x1")
+    assert no_pitch["ok"] is False and "190" in no_pitch["spoken"] and no_pitch["ops"] == []
+    flat = parse_industrial_brief("按规格画\n层 2/0 矩形 10,0,10,5")
+    assert flat["ok"] is False and "右边必须大于左边" in flat["spoken"]
+    bare = parse_industrial_brief("按规格画")
+    assert bare["ok"] is False and "逐行写全" in bare["spoken"]
+    question = parse_industrial_brief("按规格画怎么写")
+    assert question["ok"] is False and question["ops"] == []
+    new_cell = parse_industrial_brief("按规格画\n新建一个单元 PAD 原点 0,0")
+    assert new_cell["ok"] is False and "不能新建单元" in new_cell["spoken"]
+    assert parse_industrial_brief("画多边形 0,0 30,0 15,25 到 2/0") is None
+    assert parse_industrial_brief("怎么对齐") is None
+    assert parse_industrial_brief("怎么放大") is None
+    assert parse_industrial_brief("怎么平移") is None
+    assert parse_industrial_brief("怎么镜像") is None
+    assert parse_industrial_brief("水平翻转") is None
+    assert parse_industrial_brief("保存版图") is None
+    assert parse_industrial_brief("画个方块") is None
+    assert parse_industrial_brief("无填充怎么看") is None
+    too_many = "按规格画\n" + "\n".join("层 2/0 矩形 %s,0,%s,1" % (i, i + 1) for i in range(65))
+    over = parse_industrial_brief(too_many)
+    assert over["ok"] is False and "64" in over["spoken"] and over["ops"] == []
 
 
 def test_draw_always_asks():

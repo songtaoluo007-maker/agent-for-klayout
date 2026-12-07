@@ -82,6 +82,28 @@ def test_dispatch_skips_exact_capsules():
     assert dispatch("把 ESD_CT_Pad_33 按现有 190 µm 列距放到左边的空白处") is None
 
 
+def test_dispatch_industrial_brief_complete_is_not_stolen():
+    assert dispatch("按规格画\n层 2/0 矩形 0,0,40,8\n层 8/0 多边形 0,0 20,0 10,6") is None
+    text = format_craft("按规格画\n层 2/0 矩形 0,0,10,20")
+    assert "缺一行" in text
+    assert len(text) <= 900
+    assert "缺一行" not in format_craft("查询版图")
+
+
+def test_dispatch_industrial_brief_missing_does_not_write():
+    hit = dispatch("按规格画\n层 2/0 多边形 0,0 10,0")
+    assert isinstance(hit, CraftHit)
+    assert hit.kind == "refuse"
+    assert "没有写入" in hit.spoken
+    assert "至少 3 个" in hit.spoken
+    asked = dispatch("按规格画怎么写")
+    assert asked is not None and asked.kind == "refuse" and "没有写入" in asked.spoken
+    assert dispatch("怎么对齐") is None
+    assert dispatch("怎么放大") is None
+    assert dispatch("保存版图") is None
+    assert dispatch("画多边形 0,0 30,0 15,25 到 2/0") is None
+
+
 def test_dispatch_howto_typed_polygon_without_points():
     hit = dispatch("怎么画多边形")
     assert isinstance(hit, CraftHit)

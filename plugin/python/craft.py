@@ -36,6 +36,10 @@ _EXTRAS = (
         re.compile(r"(?<![A-Za-z])dbu(?![A-Za-z])|数据库单位", re.I),
         "- 画完不要改 Database Unit，多边形会按比例缩放。",
     ),
+    (
+        re.compile(r"按规格画|画一套|工业画图"),
+        "- 按规格画要逐行写明层号和 µm，缺一行整套不画、不补顶点。重复结构写单元名、原点和阵列间距，不手画焊盘。",
+    ),
 )
 
 _ANSWER_EDIT = (
@@ -101,6 +105,7 @@ _ANSWER_EDIT_MODE = (
 )
 _ANSWER_POLYGON = (
     "请给出至少 3 个 µm 顶点，例如：画多边形 0,0 30,0 15,25 到 2/0。"
+    "好几层、好几个图形用「按规格画」，一行一个，缺的不补。"
     "GDS 多边形是点列，没有圆。不要只说「画多边形」。"
     "允许后才写入，默认可撤销、不存盘。"
 )
@@ -1380,10 +1385,14 @@ def _capsule_like(text: str) -> bool:
     if blob in (ACCEPT_LAST_CHIP, SAVE_CHIP, SEE_CHIP) or resolve_capsule(blob) or parse_typed_place(blob):
         return True
     try:
-        from klink_bridge import parse_typed_polygon
+        from klink_bridge import parse_industrial_brief, parse_typed_polygon
     except Exception:
+        parse_industrial_brief = None
         parse_typed_polygon = None
     if parse_typed_polygon and parse_typed_polygon(blob):
+        return True
+    brief = parse_industrial_brief(blob) if parse_industrial_brief else None
+    if brief and brief.get("ok"):
         return True
     for name in CAPSULE_MAP:
         if len(name) >= 4 and name in blob:
@@ -1408,8 +1417,18 @@ def format_craft(user_text: str = "") -> str:
 
 
 def dispatch(user_text: str) -> Optional[CraftHit]:
-    blob = " ".join((user_text or "").split())
-    if not blob or _capsule_like(blob):
+    original = (user_text or "").strip()
+    blob = " ".join(original.split())
+    if not blob:
+        return None
+    try:
+        from klink_bridge import parse_industrial_brief
+    except Exception:
+        parse_industrial_brief = None
+    brief = parse_industrial_brief(original) if parse_industrial_brief else None
+    if brief and not brief.get("ok"):
+        return CraftHit("refuse", str(brief.get("spoken") or "整套没有写入。"), "industrial")
+    if _capsule_like(blob) or _capsule_like(original):
         return None
     for pattern, spoken in _REFUSE:
         if pattern.search(blob):

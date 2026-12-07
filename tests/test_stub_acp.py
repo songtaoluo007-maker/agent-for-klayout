@@ -65,6 +65,44 @@ def test_initialize_and_chat():
     assert any(m.get("id") == 3 and (m.get("result") or {}).get("stopReason") == "end_turn" for m in lines)
 
 
+def test_industrial_brief_stub_does_not_invent_a_box():
+    lines, err, code = run_session(
+        [
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {"protocolVersion": 1, "clientCapabilities": {}},
+            },
+            {"jsonrpc": "2.0", "id": 2, "method": "session/new", "params": {"cwd": ".", "mcpServers": []}},
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "session/prompt",
+                "params": {
+                    "sessionId": "sess_stub_1",
+                    "prompt": [
+                        {
+                            "type": "text",
+                            "text": "按规格画\n层 2/0 矩形 0,0,40,8\n层 113/0 矩形 0,0,4,4",
+                        }
+                    ],
+                },
+            },
+        ]
+    )
+    assert code == 0, err
+    assert not any(m.get("method") == "session/request_permission" for m in lines)
+    chunks = [
+        ((m.get("params") or {}).get("update") or {}).get("content", {}).get("text")
+        for m in lines
+        if m.get("method") == "session/update"
+    ]
+    text = "".join(t or "" for t in chunks)
+    assert "没有写入" in text or "不" in text and "写入" in text
+    assert "2/0" in text and "113/0" in text
+
+
 def test_tool_permission_without_klink():
     # Permission request must appear before the process waits forever.
     proc = subprocess.Popen(
