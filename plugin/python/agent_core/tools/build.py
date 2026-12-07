@@ -1,0 +1,809 @@
+"""Hierarchical cell management, batch drawing, PCells, boolean ops, and editing tools."""
+
+from __future__ import annotations
+
+from typing import Any, Optional
+
+from ..events import RISK_DESTRUCTIVE, RISK_MUTATE, RISK_VIEW
+from .registry import (
+    ToolContext,
+    ToolDef,
+    ToolRegistry,
+    ToolResult,
+    parse_layer_spec,
+    snap_bbox,
+    snap_um,
+    union_bboxes,
+)
+
+SAFE_BASIC_PCELLS = frozenset({"CIRCLE", "DONUT", "ARC", "PIE", "TEXT", "ROUND_PATH", "STROKED_BOX", "STROKED_POLYGON"})
+
+
+def _normalize_shape_items(args: dict[str, Any], dbu: float) -> tuple[list[dict[str, Any]], list[str], Optional[list[float]]]:
+    items_out: list[dict[str, Any]] = []
+    layers: set[str] = set()
+    bboxes: list[list[float]] = []
+
+    default_l, default_d = parse_layer_spec(args.get("layer"), args.get("datatype"), default=(1, 0))
+    raw_items = args.get("items")
+
+    # Shorthand support: boxes_um or points_um directly on top-level args
+    if not raw_items:
+        if isinstance(args.get("boxes_um"), list):
+            raw_items = [{"kind": "box", "bbox_um": b} for b in args["boxes_um"]]
+        elif isinstance(args.get("bbox_um"), list):
+            raw_items = [{"kind": "box", "bbox_um": args["bbox_um"]}]
+        elif isinstance(args.get("points_um"), list):
+            if args.get("width_um") is not None:
+                raw_items = [
+                    {
+                        "kind": "path",
+                        "points_um": args["points_um"],
+                        "width_um": args["width_um"],
+                        "round_ends": bool(args.get("round_ends", False)),
+                    }
+                ]
+            else:
+                raw_items = [{"kind": "polygon", "points_um": args["points_um"]}]
+
+    if not isinstance(raw_items, list) or not raw_items:
+        raise ValueError("需要提供非空的 items 列表（或 boxes_um / bbox_um / points_um）")
+
+    for idx, raw in enumerate(raw_items):
+        if not isinstance(raw, dict):
+            raise ValueError("items[%d] 必须是对象" % idx)
+        kind = str(raw.get("kind") or raw.get("type") or "box").strip().lower()
+        if kind in ("rect", "rectangle"):
+            kind = "box"
+        elif kind == "poly":
+            kind = "polygon"
+        l_num, d_num = parse_layer_spec(
+            raw.get("layer", args.get("layer")),
+            raw.get("datatype", args.get("datatype")),
+            default=(default_l, default_d),
+        )
+        layers.add("%d/%d" % (l_num, d_num))
+
+        if kind == "box":
+            bb_raw = raw.get("bbox_um") or raw.get("box_um")
+            if not isinstance(bb_raw, (list, tuple)) or len(bb_raw) != 4:
+                raise ValueError("items[%d] box 需要 bbox_um=[l,b,r,t]" % idx)
+            bb = snap_bbox([float(v) for v in bb_raw], dbu)
+            if bb[2] <= bb[0] or bb[3] <= bb[1]:
+                raise ValueError("items[%d] box 宽或高为 0" % idx)
+            items_out.append({"kind": "box", "layer": l_num, "datatype": d_num, "bbox_um": bb})
+            bboxes.append(bb)
+        elif kind == "polygon":
+            pts_raw = raw.get("points_um")
+            if not isinstance(pts_raw, list) or len(pts_raw) < 3:
+                raise ValueError("items[%d] polygon 需要至少 3 个 points_um" % idx)
+            pts = [[snap_um(float(p[0]), dbu), snap_um(float(p[1]), dbu)] for p in pts_raw]
+            items_out.append({"kind": "polygon", "layer": l_num, "datatype": d_num, "points_um": pts})
+            xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+            bboxes.append([min(xs), min(ys), max(xs), max(ys)])
+        elif kind == "path":
+            pts_raw = raw.get("points_um")
+            if not isinstance(pts_raw, list) or len(pts_raw) < 2:
+                raise ValueError("items[%d] path 需要至少 2 个 points_um" % idx)
+            width = float(raw.get("width_um") or 0)
+            if width <= 0:
+                raise ValueError("items[%d] path 需要 width_um > 0" % idx)
+            pts = [[snap_um(float(p[0]), dbu), snap_um(float(p[1]), dbu)] for p in pts_raw]
+            item_p: dict[str, Any] = {
+                "kind": "path",
+                "layer": l_num,
+                "datatype": d_num,
+                "points_um": pts,
+                "width_um": snap_um(width, dbu),
+                "round_ends": bool(raw.get("round_ends", False)),
+            }
+            if raw.get("begin_ext_um") is not None:
+                item_p["begin_ext_um"] = snap_um(float(raw["begin_ext_um"]), dbu)
+            if raw.get("end_ext_um") is not None:
+                item_p["end_ext_um"] = snap_um(float(raw["end_ext_um"]), dbu)
+            items_out.append(item_p)
+            xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+            hw = width / 2.0
+            bboxes.append([min(xs) - hw, min(ys) - hw, max(xs) + hw, max(ys) + hw])
+        elif kind == "text":
+            text_s = str(raw.get("string") or raw.get("text") or "")
+            pos = raw.get("position_um") or raw.get("origin_um") or raw.get("point_um")
+            if not text_s or not isinstance(pos, (list, tuple)) or len(pos) < 2:
+                raise ValueError("items[%d] text 需要 string 和 position_um=[x,y]" % idx)
+            px, py = snap_um(float(pos[0]), dbu), snap_um(float(pos[1]), dbu)
+            item_t: dict[str, Any] = {
+                "kind": "text",
+                "layer": l_num,
+                "datatype": d_num,
+                "string": text_s,
+                "x_um": px,
+                "y_um": py,
+            }
+            if raw.get("size_um") is not None:
+                item_t["size_um"] = snap_um(float(raw["size_um"]), dbu)
+            items_out.append(item_t)
+            bboxes.append([px, py, px, py])
+        else:
+            raise ValueError("items[%d] 不支持的图形类型 '%s'" % (idx, kind))
+
+    return items_out, sorted(layers), union_bboxes(bboxes)
+
+
+def _preview_draw_shapes(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
+    cell = str(args.get("cell") or ctx.active_cell or "当前单元")
+    try:
+        items, layers, bb = _normalize_shape_items(args, ctx.dbu)
+    except Exception as exc:
+        return {"summary": "绘制图形预检失败：%s" % exc, "affected_cell": cell}
+    return {
+        "summary": "将在 %s 的图层 %s 写入 %d 个图形（一次事务可撤销）" % (cell, ", ".join(layers), len(items)),
+        "affected_cell": cell,
+        "affected_layers": layers,
+        "shape_count": len(items),
+        "preview_bbox_um": bb,
+    }
+
+
+def _handle_draw_shapes(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    ctx.refresh_layout_meta()
+    cell = ctx.resolve_cell(args.get("cell"))
+    if not cell:
+        return ToolResult.failure("无法确定目标单元，请先打开版图或通过 cell_manage 创建单元。")
+    try:
+        items, layers, bb = _normalize_shape_items(args, ctx.dbu)
+    except Exception as exc:
+        return ToolResult.failure("图形参数无效：%s" % exc)
+    if ctx.checkpoint.writes_count + len(items) > ctx.max_writes:
+        return ToolResult.failure("本轮写入图形数超过安全上限（%d）。" % ctx.max_writes)
+
+    res = ctx.call_klink("shape.insert_many", {"cell": cell, "items": items}) or {}
+    if bb:
+        try:
+            ctx.call_klink(
+                "view.highlight",
+                {"boxes_um": [bb], "color": "#2563EB", "line_width": 2, "halo": True, "expire_s": 10},
+            )
+        except Exception:
+            pass
+    data = {
+        "ok": True,
+        "cell": cell,
+        "inserted": len(items),
+        "layers": layers,
+        "bbox_um": bb,
+        "klink_result": res,
+        "saved": False,
+    }
+    return ToolResult.success(
+        data,
+        "已在 %s 的 %s 写入 %d 个图形（1 步可撤）" % (cell, ", ".join(layers), len(items)),
+        writes=len(items),
+        undo_steps=1,
+        touched_layers=layers,
+        written_bboxes=[bb] if bb else [],
+    )
+
+
+def _preview_cell_manage(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
+    action = str(args.get("action") or "create").lower()
+    name = str(args.get("name") or args.get("cell") or "")
+    return {"summary": "单元操作：%s '%s'" % (action, name), "affected_cell": name}
+
+
+def _handle_cell_manage(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    action = str(args.get("action") or "create").strip().lower()
+    if action == "create":
+        name = str(args.get("name") or "").strip()
+        if not name:
+            return ToolResult.failure("create 需要非空单元名 name")
+        res = ctx.call_klink("cell.create", {"name": name}) or {}
+        actual = str(res.get("name") or name)
+        return ToolResult.success(
+            {"ok": True, "action": "create", "name": actual, "cell_index": res.get("cell_index")},
+            "已新建子单元 `%s`" % actual,
+            writes=1,
+            undo_steps=1,
+            created_cells=[actual],
+        )
+    if action == "rename":
+        cell = str(args.get("cell") or args.get("name") or "").strip()
+        new_name = str(args.get("new_name") or "").strip()
+        if not cell or not new_name:
+            return ToolResult.failure("rename 需要 cell 与 new_name")
+        res = ctx.call_klink("cell.rename", {"cell": cell, "new_name": new_name}) or {}
+        return ToolResult.success(
+            {"ok": True, "action": "rename", "old": cell, "new": new_name, "result": res},
+            "已将单元 `%s` 重命名为 `%s`" % (cell, new_name),
+            writes=1,
+            undo_steps=1,
+        )
+    if action == "delete":
+        cell = str(args.get("cell") or args.get("name") or "").strip()
+        if not cell:
+            return ToolResult.failure("delete 需要指定 cell 单元名")
+        res = ctx.call_klink(
+            "cell.delete",
+            {"cell": cell, "recursive": bool(args.get("recursive", False))},
+        ) or {}
+        return ToolResult.success(
+            {"ok": True, "action": "delete", "cell": cell, "result": res},
+            "已删除单元 `%s`" % cell,
+            writes=1,
+            undo_steps=1,
+        )
+    return ToolResult.failure("未知的 cell_manage action：%s" % action)
+
+
+def _preview_place_instance(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
+    parent = str(args.get("parent") or ctx.active_cell or "当前单元")
+    child = str(args.get("child") or "?")
+    pos = args.get("position_um") or [0, 0]
+    arr = args.get("array")
+    arr_s = ""
+    if isinstance(arr, dict):
+        r = arr.get("rows") or arr.get("na") or 1
+        c = arr.get("cols") or arr.get("nb") or 1
+        arr_s = "（阵列 %sx%s）" % (r, c)
+    return {
+        "summary": "在 %s 中放置子单元 `%s` 于 %s%s" % (parent, child, pos, arr_s),
+        "affected_cell": parent,
+        "shape_count": 1,
+    }
+
+
+def _handle_place_instance(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    ctx.refresh_layout_meta()
+    parent = ctx.resolve_cell(args.get("parent"))
+    if not parent:
+        return ToolResult.failure("无法确定父单元 parent")
+
+    # Batch mode via items
+    if isinstance(args.get("items"), list) and args["items"]:
+        batch_items = []
+        for item in args["items"]:
+            if not isinstance(item, dict) or not item.get("child"):
+                continue
+            entry: dict[str, Any] = {"child": str(item["child"]).strip()}
+            if isinstance(item.get("position_um"), (list, tuple)) and len(item["position_um"]) >= 2:
+                entry["position_um"] = [
+                    snap_um(float(item["position_um"][0]), ctx.dbu),
+                    snap_um(float(item["position_um"][1]), ctx.dbu),
+                ]
+            if item.get("rotation") is not None:
+                entry["rotation"] = float(item["rotation"])
+            if item.get("mirror"):
+                entry["mirror"] = True
+            if isinstance(item.get("array"), dict):
+                entry["array"] = item["array"]
+            if item.get("library"):
+                entry["library"] = str(item["library"])
+            batch_items.append(entry)
+        res = ctx.call_klink("instance.insert_many", {"parent": parent, "items": batch_items}) or {}
+        bb = res.get("bbox_um")
+        return ToolResult.success(
+            {"ok": True, "parent": parent, "count": len(batch_items), "result": res, "saved": False},
+            "已在 %s 批量放置 %d 个单元实例" % (parent, len(batch_items)),
+            writes=len(batch_items),
+            undo_steps=1,
+            written_bboxes=[bb] if isinstance(bb, list) and len(bb) == 4 else [],
+        )
+
+    child = str(args.get("child") or "").strip()
+    if not child:
+        return ToolResult.failure("place_instance 需要指定已有子单元名 child")
+    pos = args.get("position_um") or [0.0, 0.0]
+    params: dict[str, Any] = {
+        "parent": parent,
+        "child": child,
+        "position_um": [snap_um(float(pos[0]), ctx.dbu), snap_um(float(pos[1]), ctx.dbu)],
+    }
+    if args.get("rotation") is not None:
+        params["rotation"] = float(args["rotation"])
+    if args.get("mirror"):
+        params["mirror"] = True
+    if args.get("magnification") is not None:
+        params["magnification"] = float(args["magnification"])
+    if args.get("library"):
+        params["library"] = str(args["library"])
+    if isinstance(args.get("array"), dict):
+        params["array"] = args["array"]
+    if args.get("klink_id"):
+        params["klink_id"] = str(args["klink_id"])
+
+    res = ctx.call_klink("instance.insert", params) or {}
+    bb = res.get("bbox_um")
+    if isinstance(bb, list) and len(bb) == 4:
+        try:
+            ctx.call_klink(
+                "view.highlight",
+                {"boxes_um": [bb], "color": "#2563EB", "line_width": 2, "halo": True, "expire_s": 10},
+            )
+        except Exception:
+            pass
+    return ToolResult.success(
+        {"ok": True, "parent": parent, "child": child, "position_um": params["position_um"], "bbox_um": bb, "result": res},
+        "已在 %s 放置单元 `%s`（原点 %s）" % (parent, child, params["position_um"]),
+        writes=1,
+        undo_steps=1,
+        written_bboxes=[bb] if isinstance(bb, list) and len(bb) == 4 else [],
+    )
+
+
+def _preview_place_pcell(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
+    action = str(args.get("action") or "insert").lower()
+    if action in ("list", "info"):
+        return {"summary": "查询可用 PCell 列表与参数定义"}
+    parent = str(args.get("parent") or ctx.active_cell or "当前单元")
+    pcell = str(args.get("pcell") or "CIRCLE")
+    lib = str(args.get("library") or "Basic")
+    return {
+        "summary": "在 %s 放置参数单元 %s.%s（位置 %s）" % (parent, lib, pcell, args.get("position_um") or [0, 0]),
+        "affected_cell": parent,
+        "shape_count": 1,
+    }
+
+
+def _handle_place_pcell(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    action = str(args.get("action") or "insert").strip().lower()
+    library = str(args.get("library") or "Basic").strip()
+    if action == "list":
+        res = ctx.call_klink("pcell.list", {"library": library}) or {}
+        return ToolResult.success(res, "已列出库 %s 的可用 PCell" % library)
+    if action == "info":
+        pcell = str(args.get("pcell") or "").strip()
+        if not pcell:
+            return ToolResult.failure("info 需要指定 pcell 名称（如 CIRCLE / TEXT / ARC / ROUND_PATH）")
+        res = ctx.call_klink("pcell.info", {"library": library, "pcell": pcell}) or {}
+        return ToolResult.success(res, "已查询 %s.%s 参数定义" % (library, pcell))
+
+    ctx.refresh_layout_meta()
+    parent = ctx.resolve_cell(args.get("parent"))
+    if not parent:
+        return ToolResult.failure("无法确定父单元 parent")
+    pcell = str(args.get("pcell") or "").strip()
+    if not pcell:
+        return ToolResult.failure("place_pcell 需要指定 pcell（如 CIRCLE, DONUT, ARC, TEXT, ROUND_PATH）")
+
+    pc_params = dict(args.get("params") or {})
+    # Normalize layer parameter if provided as 'L/D' string or top-level layer
+    if "layer" not in pc_params and args.get("layer") is not None:
+        l_num, d_num = parse_layer_spec(args.get("layer"), args.get("datatype"), default=(1, 0))
+        pc_params["layer"] = "%d/%d" % (l_num, d_num)
+
+    pos = args.get("position_um") or [0.0, 0.0]
+    rpc_params: dict[str, Any] = {
+        "parent": parent,
+        "library": library,
+        "pcell": pcell,
+        "params": pc_params,
+        "position_um": [snap_um(float(pos[0]), ctx.dbu), snap_um(float(pos[1]), ctx.dbu)],
+    }
+    if args.get("rotation") is not None:
+        rpc_params["rotation"] = float(args["rotation"])
+    if args.get("mirror"):
+        rpc_params["mirror"] = True
+    if isinstance(args.get("array"), dict):
+        rpc_params["array"] = args["array"]
+
+    res = ctx.call_klink("instance.insert_pcell", rpc_params) or {}
+    undo_steps = 1
+    converted = False
+    if args.get("convert_to_static"):
+        variant_cell = res.get("variant_cell") or res.get("child") or res.get("cell_index")
+        if variant_cell is not None:
+            try:
+                ctx.call_klink("pcell.convert_to_static", {"cell": variant_cell, "prune_variant": True})
+                undo_steps += 1
+                converted = True
+            except Exception:
+                pass
+    bb = res.get("bbox_um")
+    if isinstance(bb, list) and len(bb) == 4:
+        try:
+            ctx.call_klink(
+                "view.highlight",
+                {"boxes_um": [bb], "color": "#2563EB", "line_width": 2, "halo": True, "expire_s": 10},
+            )
+        except Exception:
+            pass
+    return ToolResult.success(
+        {"ok": True, "library": library, "pcell": pcell, "converted_static": converted, "result": res},
+        "已放置 %s.%s%s" % (library, pcell, "（已固化为静态掩模多边形）" if converted else ""),
+        writes=1,
+        undo_steps=undo_steps,
+        written_bboxes=[bb] if isinstance(bb, list) and len(bb) == 4 else [],
+    )
+
+
+def _preview_boolean(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
+    cell = str(args.get("cell") or ctx.active_cell or "当前单元")
+    return {
+        "summary": "在 %s 执行布尔运算：%s %s %s → %s"
+        % (cell, args.get("layer_a"), str(args.get("op") or "").upper(), args.get("layer_b"), args.get("out_layer")),
+        "affected_cell": cell,
+        "affected_layers": [str(args.get("out_layer") or "")],
+    }
+
+
+def _handle_geometry_boolean(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    ctx.refresh_layout_meta()
+    cell = ctx.resolve_cell(args.get("cell"))
+    if not cell:
+        return ToolResult.failure("无法确定目标单元 cell")
+    op = str(args.get("op") or "").strip().lower()
+    if op not in ("and", "or", "xor", "not"):
+        return ToolResult.failure("op 必须是 and / or / xor / not")
+    la = str(args.get("layer_a") or "").strip()
+    lb = str(args.get("layer_b") or "").strip()
+    out_l = str(args.get("out_layer") or "").strip()
+    if not la or not lb:
+        return ToolResult.failure("geometry_boolean 需要 layer_a 和 layer_b（格式 'L/D'）")
+    rpc_params: dict[str, Any] = {
+        "a": {"cell": cell, "layer": la},
+        "b": {"cell": str(args.get("cell_b") or cell), "layer": lb},
+        "op": op,
+    }
+    if out_l:
+        rpc_params["write_to"] = {"cell": str(args.get("out_cell") or cell), "layer": out_l}
+    res = ctx.call_klink("geometry.boolean", rpc_params) or {}
+    return ToolResult.success(
+        {"ok": True, "op": op, "result": res},
+        "已完成布尔运算 %s %s %s%s" % (la, op.upper(), lb, (" → " + out_l) if out_l else "（只读预览）"),
+        writes=1 if out_l else 0,
+        undo_steps=1 if out_l else 0,
+        touched_layers=[out_l] if out_l else [],
+    )
+
+
+def _preview_edit_modify(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
+    action = str(args.get("action") or "")
+    cell = str(args.get("cell") or ctx.active_cell or "当前单元")
+    bb = args.get("bbox_um")
+    return {
+        "summary": "版图修改：%s（单元 %s）" % (action, cell),
+        "affected_cell": cell,
+        "preview_bbox_um": bb if isinstance(bb, list) and len(bb) == 4 else None,
+    }
+
+
+def _handle_edit_modify(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    ctx.refresh_layout_meta()
+    action = str(args.get("action") or "").strip().lower()
+    cell = ctx.resolve_cell(args.get("cell"))
+    if not cell:
+        return ToolResult.failure("无法确定目标单元 cell")
+
+    if action == "transform_shapes":
+        params: dict[str, Any] = {"cell": cell}
+        if args.get("move_um"):
+            params["move_um"] = [snap_um(float(args["move_um"][0]), ctx.dbu), snap_um(float(args["move_um"][1]), ctx.dbu)]
+        if args.get("rotation") is not None:
+            params["rotation"] = float(args["rotation"])
+        if args.get("mirror"):
+            params["mirror"] = True
+        if args.get("layers"):
+            params["layers"] = [str(x) for x in args["layers"]]
+        if args.get("bbox_um"):
+            params["bbox_um"] = [float(v) for v in args["bbox_um"]]
+        if "layers" not in params and "bbox_um" not in params:
+            return ToolResult.failure("transform_shapes 必须指定 layers 或 bbox_um 以防误动整张单元。")
+        res = ctx.call_klink("shape.transform", params) or {}
+        return ToolResult.success(res, "已变换 %s 中的图形" % cell, writes=1, undo_steps=1)
+
+    if action == "transform_instances":
+        params = {"parent": cell}
+        if args.get("move_um"):
+            params["move_um"] = [snap_um(float(args["move_um"][0]), ctx.dbu), snap_um(float(args["move_um"][1]), ctx.dbu)]
+        if args.get("rotation") is not None:
+            params["rotation"] = float(args["rotation"])
+        if args.get("mirror"):
+            params["mirror"] = True
+        if args.get("child"):
+            params["child"] = str(args["child"])
+        if args.get("bbox_um"):
+            params["bbox_um"] = [float(v) for v in args["bbox_um"]]
+        if "child" not in params and "bbox_um" not in params:
+            return ToolResult.failure("transform_instances 必须指定 child 或 bbox_um。")
+        res = ctx.call_klink("instance.transform", params) or {}
+        return ToolResult.success(res, "已变换 %s 中的子实例" % cell, writes=1, undo_steps=1)
+
+    if action == "change_layer":
+        fl = str(args.get("from_layer") or "").strip()
+        tl = str(args.get("to_layer") or "").strip()
+        if not fl or not tl:
+            return ToolResult.failure("change_layer 需要 from_layer 与 to_layer（格式 'L/D'）")
+        params = {"cell": cell, "from_layer": fl, "to_layer": tl}
+        if args.get("bbox_um"):
+            params["bbox_um"] = [float(v) for v in args["bbox_um"]]
+        res = ctx.call_klink("shape.change_layer", params) or {}
+        return ToolResult.success(res, "已将 %s 从 %s 换层至 %s" % (cell, fl, tl), writes=1, undo_steps=1, touched_layers=[tl])
+
+    if action == "delete_shapes":
+        params = {"cell": cell, "dry_run": bool(args.get("dry_run", False))}
+        if args.get("layers"):
+            params["layers"] = [str(x) for x in args["layers"]]
+        elif args.get("layer") is not None:
+            l_num, d_num = parse_layer_spec(args.get("layer"), args.get("datatype"), default=(1, 0))
+            params["layer"] = l_num
+            params["datatype"] = d_num
+        elif args.get("all_layers"):
+            params["all_layers"] = True
+        else:
+            return ToolResult.failure("delete_shapes 需指定 layer/layers（或显式 all_layers=true）以防误删")
+        if args.get("bbox_um"):
+            params["bbox_um"] = [float(v) for v in args["bbox_um"]]
+        res = ctx.call_klink("shape.delete", params) or {}
+        return ToolResult.success(
+            res,
+            "已删除 %s 中匹配的图形（可撤销）" % cell,
+            writes=0 if params["dry_run"] else 1,
+            undo_steps=0 if params["dry_run"] else 1,
+        )
+
+    if action == "delete_instances":
+        params = {"parent": cell, "dry_run": bool(args.get("dry_run", False))}
+        if args.get("child"):
+            params["child"] = str(args["child"])
+        if args.get("bbox_um"):
+            params["bbox_um"] = [float(v) for v in args["bbox_um"]]
+        if "child" not in params and "bbox_um" not in params:
+            if not args.get("all"):
+                return ToolResult.failure("delete_instances 需指定 child 或 bbox_um（或显式 all=true）")
+            params["all"] = True
+        res = ctx.call_klink("instance.delete", params) or {}
+        return ToolResult.success(
+            res,
+            "已删除 %s 中匹配的子实例（可撤销）" % cell,
+            writes=0 if params["dry_run"] else 1,
+            undo_steps=0 if params["dry_run"] else 1,
+        )
+
+    return ToolResult.failure("未知的 edit_modify action：%s" % action)
+
+
+def _handle_port_anchor_mark(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    action = str(args.get("action") or "add_ruler").strip().lower()
+    if action == "add_ruler":
+        pts = args.get("points_um")
+        if not isinstance(pts, list) or len(pts) < 2:
+            return ToolResult.failure("add_ruler 需要至少 2 个 points_um=[[x1,y1],[x2,y2]]")
+        params: dict[str, Any] = {"points_um": [[float(p[0]), float(p[1])] for p in pts]}
+        if args.get("text"):
+            params["text"] = str(args["text"])
+        if args.get("style"):
+            params["style"] = str(args["style"])
+        res = ctx.call_klink("annotation.insert", params) or {}
+        return ToolResult.success(res, "已添加测量标尺（不写入 GDS）")
+    if action == "list_rulers":
+        res = ctx.call_klink("annotation.list", {}) or {}
+        return ToolResult.success(res, "已读取画布标尺列表")
+    if action == "clear_rulers":
+        res = ctx.call_klink("annotation.clear", {"confirm": True}) or {}
+        return ToolResult.success(res, "已清除画布标尺")
+    if action == "mark_port":
+        cell = ctx.resolve_cell(args.get("cell"))
+        center = args.get("center_um")
+        if not cell or not isinstance(center, list) or len(center) != 2:
+            return ToolResult.failure("mark_port 需要 cell 与 center_um=[x,y]")
+        params = {
+            "cell": cell,
+            "center_um": [snap_um(float(center[0]), ctx.dbu), snap_um(float(center[1]), ctx.dbu)],
+            "name": str(args.get("name") or "P1"),
+            "orientation": float(args.get("orientation") or 0),
+            "width_um": float(args.get("width_um") or 5.0),
+            "port_type": str(args.get("port_type") or "electrical"),
+        }
+        if args.get("target_layer"):
+            params["target_layer"] = str(args["target_layer"])
+        res = ctx.call_klink("port.mark", params) or {}
+        return ToolResult.success(res, "已在 %s 标记端口 `%s`" % (cell, params["name"]), writes=1, undo_steps=1)
+    if action == "list_ports":
+        res = ctx.call_klink("port.list", {}) or {}
+        return ToolResult.success(res, "已列出端口标记")
+    return ToolResult.failure("未知的 port_anchor_mark action：%s" % action)
+
+
+def register_tools(registry: ToolRegistry) -> None:
+    registry.register(
+        ToolDef(
+            name="cell_manage",
+            title="管理单元层次",
+            description="创建新子单元（create）、重命名（rename）或删除单元（delete）。重复结构优先建独立子单元再实例化。",
+            parameters={
+                "type": "object",
+                "required": ["action"],
+                "properties": {
+                    "action": {"type": "string", "enum": ["create", "rename", "delete"]},
+                    "name": {"type": "string", "description": "新单元名（create）"},
+                    "cell": {"type": "string", "description": "目标单元名（rename/delete）"},
+                    "new_name": {"type": "string", "description": "新名称（rename）"},
+                    "recursive": {"type": "boolean", "description": "delete 时是否递归删除"},
+                },
+            },
+            risk=RISK_MUTATE,
+            handler=_handle_cell_manage,
+            preview=_preview_cell_manage,
+        )
+    )
+    registry.register(
+        ToolDef(
+            name="draw_shapes",
+            title="批量绘制几何图形",
+            description=(
+                "在指定单元中以单次原子事务批量写入矩形（box）、多边形（polygon）、走线路径（path）或注释文字（text），"
+                "所有坐标 µm 自动吸附制造网格。可用 items 数组混合多图层多类型，或直接传 boxes_um/bbox_um/points_um + layer。"
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "cell": {"type": "string", "description": "目标单元名（省略则用当前活动单元）"},
+                    "layer": {"description": "默认图层，如 '2/0' 或整数"},
+                    "datatype": {"type": "integer"},
+                    "boxes_um": {
+                        "type": "array",
+                        "items": {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4},
+                    },
+                    "bbox_um": {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4},
+                    "points_um": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}},
+                    "width_um": {"type": "number", "description": "配合 points_um 画 path 时的线宽 µm"},
+                    "round_ends": {"type": "boolean"},
+                    "items": {
+                        "type": "array",
+                        "description": "批量图形列表：每项含 kind(box|polygon|path|text), layer('L/D'), 及 bbox_um/points_um/width_um/string",
+                        "items": {"type": "object"},
+                    },
+                },
+            },
+            risk=RISK_MUTATE,
+            handler=_handle_draw_shapes,
+            preview=_preview_draw_shapes,
+        )
+    )
+    registry.register(
+        ToolDef(
+            name="place_instance",
+            title="放置单元实例或阵列",
+            description=(
+                "在 parent 单元中实例化已有 child 单元（单颗或阵列，支持旋转/镜像）。"
+                "复刻已有焊盘/器件必须用本工具，严禁用大矩形冒充。"
+                "array 支持 {rows,cols,pitch_x_um,pitch_y_um} 或 {na,nb,a_um,b_um}。"
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "parent": {"type": "string"},
+                    "child": {"type": "string"},
+                    "position_um": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+                    "rotation": {"type": "number"},
+                    "mirror": {"type": "boolean"},
+                    "magnification": {"type": "number"},
+                    "library": {"type": "string"},
+                    "array": {"type": "object"},
+                    "klink_id": {"type": "string"},
+                    "items": {"type": "array", "items": {"type": "object"}, "description": "批量放置多个实例"},
+                },
+            },
+            risk=RISK_MUTATE,
+            handler=_handle_place_instance,
+            preview=_preview_place_instance,
+        )
+    )
+    registry.register(
+        ToolDef(
+            name="place_pcell",
+            title="放置参数单元（圆/弧/掩模文字）",
+            description=(
+                "放置 KLayout 标准参数单元（默认 Basic 库：CIRCLE、DONUT、ARC、PIE、TEXT、ROUND_PATH 等），"
+                "支持 convert_to_static=true 一键固化为静态掩模多边形。"
+                "也支持 action='list' 或 action='info' 查询可用 PCell 与精确参数名。"
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["insert", "list", "info"], "default": "insert"},
+                    "parent": {"type": "string"},
+                    "library": {"type": "string", "default": "Basic"},
+                    "pcell": {"type": "string", "description": "如 CIRCLE, DONUT, ARC, TEXT, ROUND_PATH"},
+                    "layer": {"description": "快捷图层 'L/D'（会自动写入 params.layer）"},
+                    "params": {"type": "object", "description": "PCell 参数字典（可先用 action='info' 查参数名）"},
+                    "position_um": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+                    "rotation": {"type": "number"},
+                    "mirror": {"type": "boolean"},
+                    "array": {"type": "object"},
+                    "convert_to_static": {"type": "boolean", "description": "放完后是否固化为静态多边形（掩模推荐）"},
+                },
+            },
+            risk=RISK_MUTATE,
+            handler=_handle_place_pcell,
+            preview=_preview_place_pcell,
+        )
+    )
+    registry.register(
+        ToolDef(
+            name="geometry_boolean",
+            title="执行图层布尔运算",
+            description="在指定单元中对两个图层执行布尔运算（and/or/xor/not），并将结果写入 out_layer（不传 out_layer 时仅预览统计）。",
+            parameters={
+                "type": "object",
+                "required": ["layer_a", "layer_b", "op"],
+                "properties": {
+                    "cell": {"type": "string"},
+                    "layer_a": {"type": "string", "description": "如 '1/0'"},
+                    "layer_b": {"type": "string", "description": "如 '2/0'"},
+                    "op": {"type": "string", "enum": ["and", "or", "xor", "not"]},
+                    "out_layer": {"type": "string", "description": "输出图层 'L/D'"},
+                    "cell_b": {"type": "string"},
+                    "out_cell": {"type": "string"},
+                },
+            },
+            risk=RISK_MUTATE,
+            handler=_handle_geometry_boolean,
+            preview=_preview_boolean,
+        )
+    )
+    registry.register(
+        ToolDef(
+            name="edit_modify",
+            title="平移/换层/删除图形或实例",
+            description="修改已有版图对象：transform_shapes、transform_instances、change_layer、delete_shapes、delete_instances。所有操作可撤销。",
+            parameters={
+                "type": "object",
+                "required": ["action"],
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": [
+                            "transform_shapes",
+                            "transform_instances",
+                            "change_layer",
+                            "delete_shapes",
+                            "delete_instances",
+                        ],
+                    },
+                    "cell": {"type": "string"},
+                    "child": {"type": "string"},
+                    "layers": {"type": "array", "items": {"type": "string"}},
+                    "layer": {"description": "单层 'L/D'"},
+                    "datatype": {"type": "integer"},
+                    "all_layers": {"type": "boolean"},
+                    "all": {"type": "boolean"},
+                    "from_layer": {"type": "string"},
+                    "to_layer": {"type": "string"},
+                    "bbox_um": {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4},
+                    "move_um": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+                    "rotation": {"type": "number"},
+                    "mirror": {"type": "boolean"},
+                    "dry_run": {"type": "boolean"},
+                },
+            },
+            risk=RISK_DESTRUCTIVE,
+            handler=_handle_edit_modify,
+            preview=_preview_edit_modify,
+        )
+    )
+    registry.register(
+        ToolDef(
+            name="port_anchor_mark",
+            title="端口与标尺标注",
+            description="添加/查看/清除测量标尺（add_ruler/list_rulers/clear_rulers，不写 GDS），或标记/列出电学/光学端口（mark_port/list_ports）。",
+            parameters={
+                "type": "object",
+                "required": ["action"],
+                "properties": {
+                    "action": {"type": "string", "enum": ["add_ruler", "list_rulers", "clear_rulers", "mark_port", "list_ports"]},
+                    "points_um": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}},
+                    "text": {"type": "string"},
+                    "style": {"type": "string"},
+                    "cell": {"type": "string"},
+                    "center_um": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+                    "name": {"type": "string"},
+                    "orientation": {"type": "number"},
+                    "width_um": {"type": "number"},
+                    "port_type": {"type": "string"},
+                    "target_layer": {"type": "string"},
+                },
+            },
+            risk=RISK_VIEW,
+            handler=_handle_port_anchor_mark,
+        )
+    )

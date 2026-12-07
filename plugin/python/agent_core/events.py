@@ -1,0 +1,169 @@
+"""Structured ACP-aligned streaming events and data contracts for Agent Runtime v3."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Optional
+
+
+# Tool risk tiers (OpenHands SecurityAnalyzer / Claude Code style).
+RISK_READ = "read"              # Read-only layout / project inspection
+RISK_VIEW = "view"              # Non-mutating viewport / highlight / ruler / layer display
+RISK_MUTATE = "mutate"          # Reversible layout geometry / cell / instance writes
+RISK_DESTRUCTIVE = "destructive"  # Shape/instance/cell deletions
+RISK_PERSIST = "persist"        # Writing GDS/OASIS to disk
+RISK_EXTERNAL = "external"      # Sending pixels/queries outside local machine (screenshot/web)
+
+
+@dataclass
+class PlanStep:
+    id: str
+    title: str
+    status: str = "pending"  # pending | in_progress | done | failed | skipped
+    detail: str = ""
+
+    def to_dict(self) -> dict:
+        out = {"id": self.id, "title": self.title, "status": self.status}
+        if self.detail:
+            out["detail"] = self.detail
+        return out
+
+
+@dataclass
+class TurnCheckpoint:
+    writes_count: int = 0
+    undo_steps: int = 0
+    created_cells: list[str] = field(default_factory=list)
+    touched_layers: list[str] = field(default_factory=list)
+    target_bbox_um: Optional[list[float]] = None
+    verify_status: str = "none"  # none | passed | warning | failed
+    verify_summary: str = ""
+    saved: bool = False
+
+    def to_dict(self) -> dict:
+        return {
+            "writes_count": int(self.writes_count),
+            "undo_steps": int(self.undo_steps),
+            "created_cells": list(self.created_cells),
+            "touched_layers": list(self.touched_layers),
+            "target_bbox_um": list(self.target_bbox_um) if self.target_bbox_um else None,
+            "verify_status": self.verify_status,
+            "verify_summary": self.verify_summary,
+            "saved": bool(self.saved),
+        }
+
+
+def make_text_delta(text: str) -> dict:
+    return {
+        "sessionUpdate": "agent_message_chunk",
+        "content": {"type": "text", "text": text},
+    }
+
+
+def make_thought_delta(text: str) -> dict:
+    return {
+        "sessionUpdate": "agent_thought_chunk",
+        "content": {"type": "text", "text": text},
+    }
+
+
+def make_thought_done(elapsed_ms: int, chars: int = 0) -> dict:
+    return {
+        "sessionUpdate": "thought_done",
+        "elapsedMs": int(max(0, elapsed_ms)),
+        "chars": int(max(0, chars)),
+    }
+
+
+def make_plan_update(steps: list[dict], summary: str = "") -> dict:
+    return {
+        "sessionUpdate": "plan_update",
+        "summary": summary,
+        "steps": steps,
+    }
+
+
+def make_tool_call(
+    call_id: str,
+    name: str,
+    title: str,
+    risk: str,
+    *,
+    group_id: str = "",
+    args_preview: str = "",
+    raw_input: Optional[dict] = None,
+) -> dict:
+    return {
+        "sessionUpdate": "tool_call",
+        "toolCallId": call_id,
+        "name": name,
+        "title": title,
+        "kind": "edit" if risk in (RISK_MUTATE, RISK_DESTRUCTIVE, RISK_PERSIST) else "read",
+        "risk": risk,
+        "groupId": group_id,
+        "argsPreview": args_preview,
+        "status": "pending",
+        "rawInput": raw_input or {},
+    }
+
+
+def make_tool_update(
+    call_id: str,
+    status: str,
+    *,
+    summary: str = "",
+    detail: str = "",
+    elapsed_ms: int = 0,
+    group_id: str = "",
+    title: str = "",
+) -> dict:
+    payload: dict[str, Any] = {
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": call_id,
+        "status": status,
+        "elapsedMs": int(max(0, elapsed_ms)),
+    }
+    if group_id:
+        payload["groupId"] = group_id
+    if title:
+        payload["title"] = title
+    if summary:
+        payload["summary"] = summary
+        payload["content"] = [{"type": "content", "content": {"type": "text", "text": summary}}]
+    if detail:
+        payload["detail"] = detail
+    return payload
+
+
+def make_turn_checkpoint(cp: TurnCheckpoint) -> dict:
+    return {
+        "sessionUpdate": "turn_checkpoint",
+        **cp.to_dict(),
+    }
+
+
+def make_usage_update(
+    prompt_tokens: int,
+    completion_tokens: int,
+    total_tokens: int,
+    tool_rounds: int,
+    screenshots: int = 0,
+    cached_tokens: int = 0,
+) -> dict:
+    return {
+        "sessionUpdate": "usage_update",
+        "usedTokens": int(total_tokens),
+        "promptTokens": int(prompt_tokens),
+        "completionTokens": int(completion_tokens),
+        "cachedTokens": int(cached_tokens),
+        "toolRounds": int(tool_rounds),
+        "screenshots": int(screenshots),
+    }
+
+
+def make_status_notice(phase: str, text: str) -> dict:
+    return {
+        "sessionUpdate": "status_notice",
+        "phase": phase,
+        "text": text,
+    }

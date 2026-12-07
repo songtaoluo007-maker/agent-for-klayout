@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <klayout-macro>
- <description>Agent Channel dock (ACP client)</description>
- <version>0.1.0</version>
+ <description>KLayout Vertical Agent Dock (v3)</description>
+ <version>0.3.0</version>
  <category>pymacros</category>
  <prolog/>
  <epilog/>
@@ -23,7 +23,15 @@ _here = Path(__file__).parent.parent / "python"
 if str(_here) not in sys.path:
     sys.path.insert(0, str(_here))
 
-for _mod_name in [m for m in list(sys.modules) if m == "agent_channel" or m.startswith("agent_channel.") or m in ("memory_store", "stub_acp", "qwen_acp", "deepseek_acp", "klink_bridge", "web_lookup", "project_files", "access_policy", "host_compat")]:
+for _mod_name in [
+    m
+    for m in list(sys.modules)
+    if m == "agent_channel"
+    or m.startswith("agent_channel.")
+    or m == "agent_core"
+    or m.startswith("agent_core.")
+    or m in ("klink_bridge", "web_lookup", "project_files", "access_policy", "host_compat")
+]:
     try:
         del sys.modules[_mod_name]
     except KeyError:

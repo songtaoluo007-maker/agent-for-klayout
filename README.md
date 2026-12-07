@@ -1,117 +1,86 @@
-# Agent Channel for KLayout
+# Agent Channel for KLayout (v3 · grain 0.3.0)
 
-KLayout 内置对话栏（ACP 客户端）。版图师留在画布上，用中文让 AI 辅助查询或指示版图；工具调用必须在侧栏点允许后，才交给已安装的 **klink** 执行。
+嵌入 **KLayout** 侧栏的**垂直领域版图设计 Agent**。设计师留在画布上，用自然中文描述版图需求；Agent 遵循资深 IC / 光子 / MEMS 版图设计师工作流，自主完成**摸底 → 规划/澄清 → 层次化参数绘版 → 几何/视觉/DRC 闭环自检 → 一键定位与撤回**。
 
-这不是一个模型，也不是 MCP 的替代品。MCP 仍可给外面的 Agent 用。本插件换的是宿主：对话和授权发生在 KLayout 里。
+---
 
-## 本机要求
+## v3 核心升级亮点
 
-独立安装前提（必须）：
+1. **自主垂直 Agent 内核（取代旧版 v2 刚性状态机与正则拦截）**
+   - 静态 L0 System Prompt 编码**资深 KLayout 版图设计师 8 条铁律**（最大化 DeepSeek / OpenAI 前缀 KV-Cache 命中率），动态上下文尾置注入，内置 L1 工具结果折叠与 L2 长会话压缩。
+   - **单一高自治主循环** + `update_plan` 实时施工计划 + `ask_user` 结构化参数澄清卡（欠约束时结合当前版图给出推荐选项，绝不编造客户 PDK）。
+2. **充分释放 `klink 0.7.0` 全量版图能力 + 确定性参数化引擎**
+   - 开放 Cell-First 层次建模（`cell_manage`）、批量混合绘制（`draw_shapes`：box/polygon/path/text 原子事务）、实例与阵列（`place_instance`）、标准 PCell 与一键静态固化（`place_pcell`：`BASIC.CIRCLE/DONUT/ARC/TEXT/ROUND_PATH`）、图层布尔（`geometry_boolean`）、平移/换层/删除（`edit_modify`）、空闲区碰撞分析（`region_occupancy`）、标尺与端口（`port_anchor_mark`）、几何防撞/密度/XOR 验证（`layout_verify`）、原生 KLayout DRC（`drc_run`）与视觉巡检（`view_screenshot`）。
+   - 内置**确定性参数化版图原语引擎**（`draw_parametric`：焊盘阵列、带过孔/开口护环、居中过孔阵、对准标/角标、蛇形线、锥形 Taper、叉指 IDT、并行总线、正多边形），所有坐标按当前 `dbu` 自动吸附制造网格。
+   - 内置**零 I/O AST 白名单纯数学坐标计算器**（`geometry_compute`），在绝不开放 `exec.python` 的前提下精确计算异形几何。
+3. **端到端真流式输出与全新侧栏对话交互**
+   - 真正逐 Token SSE 流式解析 `reasoning_content` + `content` + 增量 `tool_calls`，严格遵守 DeepSeek Interleaved Thinking 规范（轮内保留思考链，跨轮自动清理）。
+   - 多线程 ACP 服务支持**优雅中断**（点停止按钮即时终止流与循环，不再粗暴杀子进程）。
+   - 侧栏全面模块化重构：支持 **Markdown 表格与代码块**、思考完成自动折叠计时条、连续只读工具自动聚合抽屉、**写前画布琥珀色高亮预览审批卡**（支持「允许本次 / 本轮同类均允许 / 拒绝」）、实时画布选中对象徽章、以及每轮改图附带的**「定位查看」+「撤回本轮 (N步)」**交付卡。
+4. **统一工具注册表同步导出 MCP**
+   - `klink_mcp.py` 直接从 `agent_core.tools.registry` 动态生成 MCP 工具表，供外部 Agent（`agy` / Claude Code 等）无缝复用。
 
-- KLayout **0.28 及以上**编辑模式（本机验证 0.30.13；Windows 一般是 `klayout_app.exe`，也认 PATH 上的 `klayout`）。低于 0.28 只警告不拒绝
-- klink 0.7.0 salt 插件（`127.0.0.1:8765`）
-- 系统 Python 3.12 + `klink` 客户端包（stub / MCP 子进程用，不是 KLayout 自带 3.11）
-- 整仓拷贝或克隆后跑 `install.ps1`（不要只拷 `plugin/`）
+---
 
-模型至少备一种：
+## 本机前提与安装
 
-- 默认：DeepSeek 中国开放 API（`https://api.deepseek.com`，模型 `deepseek-flash`）。密钥只放用户环境 `DEEPSEEK_API_KEY`、`%USERPROFILE%\KLayout\agent_channel\config.json` 的 `api_key`，或 Windows 凭据「DeepSeek API Key」，不要写进仓库或 `grain.xml`
-- 可选：本机 `agy`（Antigravity ACP）
-- 可选：本机 Ollama `qwen2.5vl:3b`（`127.0.0.1:11434`，此卡必须 `num_gpu=0` 走 CPU）
-- 无密钥：侧栏选本地 stub
+- **KLayout 0.28+** 编辑模式（本机验证 `0.30.13`：`klayout_app.exe -e`）
+- **klink 0.7.0** salt 插件（自动按 KLayout 窗口绑定各自端口 `8765+`）
+- **系统 Python 3.12** + `klink` 客户端包
+- API 密钥（至少一项）：`DEEPSEEK_API_KEY`、本机 `%USERPROFILE%\KLayout\agent_channel\config.json`、Windows 凭据，或通过侧栏模型菜单 **「+ 添加 OpenAI 兼容接口」** 配置；亦支持本机 Ollama（`qwen2.5vl:3b`）或 `agy acp`。
 
-对话里换 Agent（模型药丸，不是配方模式）见 [`docs/switch-agent.md`](docs/switch-agent.md)。独立安装步骤见 [`docs/user-guide.md`](docs/user-guide.md) §1。
-
-## 安装
-
-在仓库根目录：
+在仓库根目录执行安装联接：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\install.ps1
-```
-
-会把 `plugin\` 结到 `%USERPROFILE%\KLayout\salt\agent_for_klayout`。然后用**编辑模式**打开 KLayout：
-
-```powershell
 & "$env:APPDATA\KLayout\klayout_app.exe" -e
 ```
 
-**Layers** / **Layer Toolbox** 会放到左边（和 Cells 一列，图层与工具箱是两个标签）。右侧整列是 **Agent**。工具栏有 **Agent** 按钮。可以随时把面板拖回去。
+---
 
-## 初版怎么试
+## 仓库目录结构（v3）
 
-1. 打开 KLayout 后侧栏会自动接通默认「DeepSeek」。空状态只有三句：查询版图 / 看全图 / 读工程。写入配方请直接打中文全名（例如「按现有阵列再往西放一排」「按现有阵列再往北放一排」），不在空状态摊一排胶囊。选中、高亮、缩放到选中、撤销打「当前选中了什么 / 高亮当前视口 / 缩放到选中 / 撤销」，同样不进空状态芯片。开聊或恢复对话后收起。对话气泡是圆角软底（用户右侧浅灰卡、AI 左侧白卡），不是直角色块。输入框左下角是 **+ 导入文件**、模型（点开是和输入框一样的白底圆角：左边选模型，有思考能力的右边再选强度）、权限。DeepSeek 思考强度按官方 `reasoning_effort` 的 none/low/high/max 发给接口。输入框支持 **Ctrl+V** 粘贴图片或文件（也可拖入），和 **+** 导入一样；图片会随本轮发给模型。GDS/可执行文件仍不导入。点 **+ 添加接口** 可接入其它 OpenAI 兼容 API，密钥只写本机 `config.json`。**完全本地访问**选定后，查图、截图、上网、画矩形、画多边形、放置、平移、复刻、存盘都直接执行，中途不再弹允许卡；没说「保存版图」仍然不存盘。**审批访问**下这些仍要点 **允许**。写入当前打开的版图（klink `shape.insert_box` / `insert_polygon` / `instance.insert` / `shape.transform`），可撤销，默认不存盘。DeepSeek 全程自己选工具（查单元、查实例、视口、写入），不再靠关键词拦截。复刻优先拷已有单元，不要用几个大矩形冒充焊盘。不发明客户 PDK，不开放 `exec.python`。对话区输出完跟到最新气泡，不回到顶部。导入的是说明/源码文本，会随下一句发给模型；不跑终端、不读多边形坐标、不导入 GDS。视口截图只作辅助。「新对话」清掉本图聊天记录，姓名等事实仍留在 `memory.json`。
-2. 无网或无密钥时可改选「本地 stub」。本机已装 Ollama 时，选「千问 本地」→ 连接。普通闲聊走 `qwen2.5vl:3b`（CPU，可能要几十秒）。「读一下当前工程源码 / 查询当前版图 / 当前选中了什么 / 看全图 / 缩放到选中 / 高亮当前视口 / 撤销 / 搜索 …」按当前权限分级执行。搜索走本机代理 `127.0.0.1:7897` 访问 Bing，只回标题和链接。完整在线模型可改选「Antigravity」（agy）。
-3. 打开一张版图，输入「查询当前版图」→ 点 **允许这次** → 看到单元名和图层数，没有多边形坐标。
-4. 输入「高亮当前视口」→ 允许后画布出现临时框，不写进 GDS。
-
-「agy acp」需要本机已登录 Antigravity。插件会在 `session/new` 里把 `klink_mcp.py` 交给 agy。
-
-千问路径不把模型嵌进 KLayout：侧栏仍是 ACP 客户端，子进程 `qwen_acp.py` 调 `http://127.0.0.1:11434/api/chat`。Ollama 没开时，侧栏会写明连不上，不会卡死 GUI。
-
-## 仓库布局
-
-```
-plugin/          salt 插件（autorun .lym + QDockWidget ACP 客户端）
-plugin/python/deepseek_acp.py  默认 DeepSeek ACP（开放 API + 本机记忆）
-plugin/python/memory_store.py  按 GDS 隔离的 session.jsonl / memory.json
-plugin/python/stub_acp.py      离线 ACP Agent
-plugin/python/qwen_acp.py      本机千问 ACP（Ollama qwen2.5vl:3b / CPU）
-plugin/python/project_files.py 当前 GDS 工程文本只读沙箱（不是终端）
-plugin/python/access_policy.py 完全本地 / 审批 / 安全 三级授权
-plugin/python/klink_mcp.py     给 agy 用的 klink MCP（只暴露 hello/info/zoom/highlight）
-plugin/python/craft.py     版图师心得 skill（检索注入 + 0 轮问答 + 提交护栏）
-plugin/python/aci.py       按阶段裁工具（SWE-agent 式 ACI）
-docs/architecture.md
-docs/user-guide.md          使用文档（含独立安装前提）
-docs/klayout-usage-notes.md KLayout 人工使用心得
-docs/switch-agent.md        对话里切换 Agent
-docs/capability-boundary.md 能力边界
-docs/agent-parameters.md    Agent 参数
-docs/test-report-20261202.md 2026-12-02 测试报告
-docs/agent-channel-concept.html
+```text
+plugin/
+├── grain.xml                       # Salt 插件清单 (0.3.0)
+├── pymacros/agent_channel.lym      # KLayout autorun 入口与热重载
+└── python/
+    ├── agent_core/                 # 垂直 Agent 运行时内核 (系统 Python 3.12)
+    │   ├── acp_server.py           # 多线程 ACP stdio 服务 + 优雅取消 + 一键撤回/定位
+    │   ├── harness.py              # 单一自主 ReAct 主循环 + 写前画布预览 + Checkpoint
+    │   ├── context_engine.py       # 静态 L0 前缀缓存 + 动态现场快照 + L1/L2 压缩
+    │   ├── events.py               # 强类型流式事件与风险分级
+    │   ├── session_store.py        # 按 GDS 哈希隔离的会话日志与记忆
+    │   ├── providers/              # 真 SSE 流式 Provider (DeepSeek/OpenAI-Compat, Ollama)
+    │   ├── knowledge/              # 资深版图师 8 条铁律 + 按需检索 KLayout 经验库
+    │   └── tools/                  # 声明式工具注册表 (observe / build / parametric / compute / verify / meta)
+    ├── agent_channel/              # KLayout GUI 侧栏客户端 (KLayout Python 3.11)
+    │   ├── acp_client.py           # 支持优雅取消、ask_user、checkpoint RPC
+    │   ├── backends.py             # 模型后端管理
+    │   ├── dock.py                 # 精简主面板装配
+    │   └── ui/                     # 模块化 UI (theme / markdown / timeline / composer)
+    ├── klink_bridge.py             # klink TCP 客户端与多窗口端口绑定
+    ├── klink_mcp.py                # 动态导出的统一 KLayout MCP 服务
+    ├── access_policy.py            # 完全本地 / 审批访问 / 安全访问三级策略
+    └── project_files.py            # 当前工程只读文本沙箱
 ```
 
-## 参考资料
+---
 
-老师要求：把 **KLayout 人工使用经验心得**、**GitHub 开源 Agent 相关架构** 的链接写进本 README。下面两份清单是传统版图师做法和公认最好的开源 Agent 架构，不是 klayout.de 手册目录，也不是本插件碰巧用的协议名。
+## 运行测试
 
-**KLayout 传统人工心得**
+```powershell
+python -m compileall -q plugin/python
+python -m pytest tests -v
+```
 
-实验室 / 洁净间 / 论坛里的人怎么用，不是官方 User Manual。本仓摘录：[docs/klayout-usage-notes.md](docs/klayout-usage-notes.md)。v2 把这些心得编进 `plugin/python/craft.py`，和 LangGraph 式状态机、SWE-agent 式 ACI 裁工具一起跑，不是只放链接。
+---
 
-- UCSB Nanofab 洁净间笔记（编辑模式、原点、dbu、圆/文字上掩模、cell 与 instance、OASIS、斜阵列先 Resolve）：<https://wiki.nanofab.ucsb.edu/wiki/KLayout_Design_Tips>
-- Eric Le Brasseur 教程（先做 cell 再 Array Instance；层次 Level 1 改阵列，更深层次改的是子 cell）：<https://github.com/ericlebrasseur/klayout-tutorial>
-- 知乎基本操作（Shift 多选、Array Instance 周期、层次调浅阵列「消失」）：<https://zhuanlan.zhihu.com/p/29967206972>
-- 论坛：阵列的是单元不是层，Edit-In-Place 会改所有实例：<https://www.klayout.de/forum/discussion/2573/how-to-use-instance-array-command-for-different-layers>
-- 论坛：默认 Edit in place，改实例要用 Select top level objects：<https://www.klayout.de/forum/discussion/1501/fundamental-cell-instance-edit>
-- 论坛：改阵列里的一颗 → Resolve Arrays / Cell Variants：<https://www.klayout.de/forum/discussion/647/coding-to-manipulate-individual-objects-of-an-array>
-- 论坛总入口：<https://www.klayout.de/forum/>
-- 老师作业给出的源码仓（不是心得）：<https://github.com/klayout/klayout>
+## 安全与工程边界
 
-**公认最好的开源 Agent 架构**
+- 不改 KLayout C++，不在 KLayout GUI 线程运行模型推理。
+- 绝不开放 `exec.python` 或系统终端；密钥绝不写入仓库或 `grain.xml`。
+- 默认可撤销、**默认不存盘**；仅在用户明确要求保存/导出时才执行 `save_layout`。
+- 绝不凭空编造客户 PDK 工艺规则；删除与存盘在审批模式下强制人工确认。
 
-2026 年社区对照生产编排、研究金标准和开源编码脚手架时，反复出现的是这几套，不是 ACP / DSH / MCP 本身：
-
-- LangGraph（有状态图、检查点、人在环上；生产编排的默认选择）：<https://github.com/langchain-ai/langgraph>
-- SWE-agent（Princeton / Stanford，NeurIPS 2024，Agent-Computer Interface）：<https://github.com/SWE-agent/SWE-agent>
-- mini-SWE-agent（同一套 ACI 的约 100 行实现，维护者现在推荐从这个读架构）：<https://github.com/SWE-agent/mini-SWE-agent>
-- OpenHands（开源编码 Agent 生产脚手架：事件环 + Docker 沙箱 + 工具冷凝）：<https://github.com/OpenHands/OpenHands>
-- Claude Agent SDK（Agent 拿到一台计算机：Bash/Read/Edit、hooks、subagents；Claude Code 同源）：<https://github.com/anthropics/claude-agent-sdk-python>
-- OpenAI Agents SDK（Agents / Handoffs / Guardrails / Sessions）：<https://github.com/openai/openai-agents-python>
-
-**本插件实际走的协议（老师点名，不是上面那份架构清单）**
-
-侧栏是 ACP 客户端，模型在子进程，版图走已装 klink。这是作业要求的拆法，用来对照本仓，不是「公认最好的 Agent 架构」。分层见 [docs/architecture.md](docs/architecture.md)。
-
-- Agent Client Protocol：<https://github.com/agentclientprotocol/agent-client-protocol>
-- DeepSeek Harness（老师：「类似的代理可以参考 DSH」）：<https://github.com/deepseek-ai/deepseek-harness>
-- Model Context Protocol（klink 给外面 Agent 的互补路径）：<https://github.com/modelcontextprotocol/modelcontextprotocol>
-
-## 边界
-
-- 不改 KLayout C++。
-- 不把 `pya.Plugin` 当成聊天窗。
-- 不重写 klink。
-- 初版不删除图形、不跑任意 `exec`、不发明客户 PDK。
-- 老师的 GitLab `http://10.120.105.214:3699/hk-llm/t4-research-projects/agent-for-klayout` 可通后再推。
+更多架构设计细节见 [docs/architecture.md](docs/architecture.md)。

@@ -10,8 +10,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "plugin" / "python"))
 
+from agent_core.context_engine import ContextEngine  # noqa: E402
+from agent_core.session_store import SessionStore  # noqa: E402
 from klink_bridge import call_klink, klink_port, reset_klink_port_cache  # noqa: E402
-from memory_store import MemoryStore  # noqa: E402
 
 
 def _session(path: Path, port: int, layout: str, last_seen: float) -> None:
@@ -105,46 +106,18 @@ def test_foreign_info_does_not_replace_this_file(tmp_path):
     panel = tmp_path / "Test_Panel_20250603_AI.gds"
     panel.write_bytes(b"")
     other = tmp_path / "00_new.gds"
-    store = MemoryStore(str(panel), root=tmp_path / "mem")
-    store.set_digest(
-        {
-            "has_view": True,
-            "cell": "00_Panel",
-            "file": panel.name,
-            "n_layers": 1,
-            "n_top": 1,
-            "layers": ["1/0"],
-        }
-    )
-    nxt = store.apply_info(
-        {
+    store = SessionStore(str(panel), root=tmp_path / "mem")
+    ctx = ContextEngine(store)
+    msgs = ctx.assemble(
+        "现在打开的是哪张图",
+        live_info={
             "has_view": True,
             "file": str(other),
             "cell": "00_new",
             "layers": [{"layer": 2, "datatype": 0}],
             "top_cells": ["00_new"],
-        }
+        },
     )
-    assert nxt is store
-    assert nxt.load_digest()["cell"] == "00_Panel"
-    blob = "\n".join(item["content"] for item in nxt.assemble_messages("SYS", "现在打开的是哪张图"))
+    blob = "\n".join(str(item["content"]) for item in msgs)
     assert panel.name in blob
-    assert "00_new.gds" not in blob
-
-
-def test_poisoned_digest_is_not_injected(tmp_path):
-    panel = tmp_path / "Test_Panel_20250603_AI.gds"
-    store = MemoryStore(str(panel), root=tmp_path / "mem")
-    store.set_digest(
-        {
-            "has_view": True,
-            "cell": "00_new",
-            "file": "00_new.gds",
-            "n_layers": 8,
-            "n_top": 1,
-            "layers": ["2/0"],
-        }
-    )
-    blob = "\n".join(item["content"] for item in store.assemble_messages("SYS", "当前文件"))
-    assert "【当前版图摘要】" not in blob
     assert "00_new.gds" not in blob
