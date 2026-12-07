@@ -8,10 +8,25 @@ import subprocess
 import sys
 from pathlib import Path
 
+import atexit
+import shutil
+import tempfile
+
 ROOT = Path(__file__).resolve().parents[1]
 PY_DIR = ROOT / "plugin" / "python"
-GDS = Path(r"C:\Users\Administrator\Documents\klayout-panel\samples\00_new.gds")
-PANEL = Path(r"C:\Users\Administrator\Documents\klayout-panel")
+
+_TMP_FIXTURE_ROOT = Path(tempfile.mkdtemp(prefix="klayout-panel-test-"))
+atexit.register(lambda: shutil.rmtree(_TMP_FIXTURE_ROOT, ignore_errors=True))
+PANEL = _TMP_FIXTURE_ROOT / "klayout-panel"
+(PANEL / ".git").mkdir(parents=True, exist_ok=True)
+(PANEL / "samples").mkdir(parents=True, exist_ok=True)
+GDS = PANEL / "samples" / "00_new.gds"
+GDS.write_bytes(b"HEADER\x00\x06\x00\x02\x02X")
+(PANEL / "说明-同层重叠修复.md").write_text(
+    "# 同层重叠修复说明\n\n本说明仅针对同一层重叠排查，不是客户给的设计规则。\n",
+    encoding="utf-8",
+)
+(PANEL / "agent_repair_via_klink.py").write_text("# sample helper\n", encoding="utf-8")
 
 sys.path.insert(0, str(PY_DIR))
 

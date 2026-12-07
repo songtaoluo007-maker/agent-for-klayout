@@ -60,11 +60,11 @@ klink plugin install
 
 ## 第 4 步  下载并打开整个 Agent 文件夹
 
-用公司 GitLab 账号打开下面地址：
+在浏览器中打开本项目 GitHub 仓库地址：
 
-`http://210.75.20.123:3699/hk-llm/t4-research-projects/agent-for-klayout`
+`https://github.com/songtaoluo007-maker/agent-for-klayout`
 
-在页面上点 **Code（代码） → Download source code（下载源代码）** 下载 zip 压缩包并解压（或直接 `git clone`）。  
+在页面右上角点绿色的 **Code（代码） → Download ZIP** 下载压缩包并解压（或直接执行 `git clone https://github.com/songtaoluo007-maker/agent-for-klayout.git`）。  
 在资源管理器里打开解压后的根目录（通常叫 `agent-for-klayout-main` 或 `agent-for-klayout`），确保这一层**同时能看到 `plugin` 和 `install.ps1`**，不要点进 `plugin` 里面：
 
 ![打开包含 plugin 与 install.ps1 的仓库根目录](install-guide/step04_repo_folder.png)

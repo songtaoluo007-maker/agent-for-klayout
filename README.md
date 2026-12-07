@@ -1,5 +1,11 @@
 # Agent Channel for KLayout (v3 · grain 0.3.0)
 
+[![CI](https://github.com/songtaoluo007-maker/agent-for-klayout/actions/workflows/ci.yml/badge.svg)](https://github.com/songtaoluo007-maker/agent-for-klayout/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB.svg)](https://www.python.org/)
+[![KLayout 0.28+](https://img.shields.io/badge/KLayout-0.28%2B-F59E0B.svg)](https://www.klayout.de/)
+[![Grain 0.3.0](https://img.shields.io/badge/Salt%20Grain-0.3.0-16A34A.svg)](plugin/grain.xml)
+
 嵌入 **KLayout** 侧栏的**垂直领域版图设计 Agent**。设计师留在画布上，用自然中文描述版图需求；Agent 遵循资深 IC / 光子 / MEMS 版图设计师工作流，自主完成**摸底 → 规划/澄清 → 层次化参数绘版 → 几何/视觉/DRC 闭环自检 → 一键定位与撤回**。
 
 ---
@@ -89,7 +95,7 @@ python -m pytest tests -v
 - 绝不凭空编造客户 PDK 工艺规则；删除与存盘在审批模式下强制人工确认。
 - 非独立工程目录（如 `Downloads` / `Desktop` / 杂项目录）自动启用严格过滤，仅读取版图伴生文件，拒绝读取无关个人文件或敏感凭据。
 
-更多架构设计细节见 [docs/architecture.md](docs/architecture.md) 与 [docs/capability-boundary.md](docs/capability-boundary.md)。
+更多文档：[架构设计](docs/architecture.md) · [能力与安全边界](docs/capability-boundary.md) · [变更日志](CHANGELOG.md) · [贡献指南](CONTRIBUTING.md) · [安全策略](SECURITY.md) · [MIT 许可证](LICENSE)。
 
 ---
 
