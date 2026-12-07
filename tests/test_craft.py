@@ -1279,6 +1279,59 @@ def test_dispatch_howto_ruler_snap_and_copy_mode():
     assert dispatch("撤销") is None
 
 
+def test_dispatch_howto_text_path_and_instance_options():
+    size = dispatch("文字默认多大")
+    assert size is not None
+    assert size.kind == "howto"
+    assert "Text size" in size.spoken
+    aligned = dispatch("标注怎么对齐")
+    assert aligned is not None
+    assert "Left" in aligned.spoken
+    assert "Top" in aligned.spoken
+    hidden = dispatch("字看不见")
+    assert hidden is not None
+    assert "Show Texts" in hidden.spoken
+    assert "Text size" not in hidden.spoken
+    mask = dispatch("字为什么不上掩模")
+    assert mask is not None
+    assert "insert_text" in mask.spoken
+    assert "Text size" not in mask.spoken
+    wide = dispatch("路径默认多宽")
+    assert wide is not None
+    assert "Width" in wide.spoken
+    end = dispatch("路径端头")
+    assert end is not None
+    assert "Flush" in end.spoken
+    assert "Round" in end.spoken
+    draw = dispatch("怎么画路径")
+    assert draw is not None
+    assert "鼠标模式" in draw.spoken
+    assert "Width" not in draw.spoken
+    pitch = dispatch("阵列的行距在哪填")
+    assert pitch is not None
+    assert "Row vector" in pitch.spoken
+    assert "Array Instance" in pitch.spoken
+    mirrored = dispatch("实例先勾镜像")
+    assert mirrored is not None
+    assert "Mirror" in mirrored.spoken
+    fresh = dispatch("怎么阵列")
+    assert fresh is not None
+    assert "Instance" in fresh.spoken
+    assert "Row vector" not in fresh.spoken
+    made = dispatch("把选中排成阵列")
+    assert made is not None
+    assert "Make Array" in made.spoken
+    assert "Row vector" not in made.spoken
+    assert dispatch("怎么对齐") is None
+    assert dispatch("怎么镜像") is None
+    assert dispatch("水平翻转") is None
+    assert dispatch("怎么放大") is None
+    assert dispatch("怎么平移") is None
+    assert dispatch("保存版图") is None
+    assert dispatch("上边") is None
+    assert dispatch("撤销") is None
+
+
 def test_dispatch_howto_oasis_and_levels():
     oasis = dispatch("OASIS 和 GDS 有什么区别")
     assert isinstance(oasis, CraftHit)

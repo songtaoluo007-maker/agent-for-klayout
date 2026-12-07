@@ -771,6 +771,22 @@ _ANSWER_MOVE_SHAPES = (
     "拖动时还看得到图形：Edit → Editor Options（F3）→ Basic Editing → Instance Display 里的 Show shapes while moving。"
     "后面的数字是最多画多少个。这只影响拖动时的显示，不改版图。本助手不能替你改。"
 )
+_ANSWER_TEXT_OPT = (
+    "文字工具打开后看 Edit → Editor Options（F3）的 Text 页。"
+    "字号是 Text size。对齐在 Alignment：横是 Left、Center、Right，竖是 Top、Center、Bottom。"
+    "字号和对齐写不进 OASIS。这是标注，不上掩模。本助手不开放 insert_text。"
+)
+_ANSWER_PATH_OPT = (
+    "路径工具打开后看 Edit → Editor Options（F3）的 Path 页。"
+    "线宽是 Width，单位 µm。端头 Type 有 Flush、Square、Variable、Round。"
+    "两端伸出在 Extensions 的 start 和 end。本助手不能替你画路径。"
+)
+_ANSWER_INST_OPT = (
+    "放实例时看 Edit → Editor Options（F3）的 Instance 页。"
+    "阵列勾 Array Instance，填 Rows、Columns、Row vector、Column vector。斜的向量有些系统不认。"
+    "先镜像勾 Mirror，角度是 Rotation angle，倍数是 Scaling factor。按单元原点放下勾 Place origin of cell。"
+    "这不是把已经选中的东西用 Make Array 排成阵列。本助手不能替你放。"
+)
 
 _HOWTO = (
     (re.compile(r"层次.{0,16}(没了|看不见|看不到|不见了|消失)|阵列.{0,8}(没了|看不见|看不到|不见了)|hierarchy\s*levels?|层次在哪|显示层次|层次加一级|层次减一级|层次只看顶层|(?<![A-Za-z])levels(?![A-Za-z])|(?<![A-Za-z])full\s*hierarchy(?![A-Za-z])|(?<![A-Za-z])box\s*only(?![A-Za-z])|(?<![A-Za-z])top\s*level\s*only(?![A-Za-z])|increment\s*hierarchy|decrement\s*hierarchy", re.I), _ANSWER_LEVELS),
@@ -1278,6 +1294,18 @@ _HOWTO = (
         r"挪的时候还看见图|拖动时还显示图形",
         re.I,
     ), _ANSWER_MOVE_SHAPES),
+    (re.compile(
+        r"文字默认多大|文字字号|标注怎么对齐",
+        re.I,
+    ), _ANSWER_TEXT_OPT),
+    (re.compile(
+        r"路径默认多宽|路径端头|路径线宽",
+        re.I,
+    ), _ANSWER_PATH_OPT),
+    (re.compile(
+        r"阵列的行距|阵列的列距|实例先勾镜像",
+        re.I,
+    ), _ANSWER_INST_OPT),
 )
 
 _REFUSE = (

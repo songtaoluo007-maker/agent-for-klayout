@@ -86,6 +86,8 @@ DRC 在 Tools → DRC，要自己写脚本。Agent 不跑 DRC，也没有客户�
 
 尺子按钮的下拉里有几种模板，也可以在 Edit → Ruler And Annotation Setup 的 Templates 页里改：折线 Multi-ruler、十字 Cross、沿着边 Measure edge、角度 Angle、半径 Radius，椭圆和方框只是标注。画的时候吸到别的图形，或挪的时候吸到格点，在 Edit → Editor Options（F3）→ Basic Editing → Snapping：Snap to other objects，以及 Snap to grid while moving。复制实例带不带里面的图形，在同一页 Hierarchical Features → Copy mode（Shallow / Deep / Ask），不是单元树右键的 Shallow copy。拖动时还看得到图形：Instance Display → Show shapes while moving。
 
+文字工具打开后，Edit → Editor Options（F3）的 Text 页：字号是 Text size，对齐是 Alignment（横 Left / Center / Right，竖 Top / Center / Bottom）。字号和对齐写不进 OASIS，文字仍不上掩模。路径工具的 Path 页：线宽 Width，端头 Type 为 Flush、Square、Variable、Round，两端伸出是 Extensions 的 start 和 end。放实例的 Instance 页：Array Instance 里填 Rows、Columns、Row vector、Column vector；Mirror、Rotation angle、Scaling factor 是放下时的变换。这不是把已经选中的图形用 Make Array 排成阵列。
+
 给单元改名、删掉或换成另一个，用 Edit → Cell 里的 Rename Cell、Delete Cell、Replace Cell。改单元自己的原点用 Adjust Origin，不是画面坐标轴。转成普通单元用 Convert Cell To Static，整张图用 Edit → Convert All Cells To Static。当前单元在树的哪一条：Cells 右键 Where am I?。只另存选中的单元：同一处右键 Save Selected Cells As，不是保存整张版图。单元用户属性在 User Properties，不是图形的面积框。层列表排序用右键 Sort By。只删列表里的一行用 Delete Layer Entry，图形还在；清掉多余行用 Clean Up Layer Entries，把缺的层补进来用 Add Other Layer Entries。标记整片不显示时勾 View → Show Markers。缺引用的单元用 View → Show Unresolved References。鼠标指着就亮、坐标跟随和十字线在 View 菜单里。画面卡住用 Display → Redraw，只刷新窗口。面板拖乱了用 View → Restore Window，不是恢复会话。
 
 ## 本机 Agent 改图时另外容易踩的
