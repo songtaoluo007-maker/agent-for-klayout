@@ -422,7 +422,8 @@ def _handle_project_read(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         root = find_project_root(ctx.layout_path)
         if root is None:
             return ToolResult.failure("未找到当前版图对应的工程根目录。")
-        files = list_project_files(root)
+        gds_stem = Path(ctx.layout_path).stem if ctx.layout_path else ""
+        files = list_project_files(root, gds_stem=gds_stem)
         return ToolResult.success({"root": root.name, "files": files}, "工程 `%s` 共列出 %d 项文本文件" % (root.name, len(files)))
     payload, spoken = inspect_project(ctx.layout_path, str(args.get("focus") or ""))
     if not payload.get("ok"):

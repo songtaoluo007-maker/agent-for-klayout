@@ -61,17 +61,92 @@ def _host_klink_port() -> str:
     return ""
 
 
-def _pya_layout_path() -> str:
+def _pya_canvas_state() -> dict[str, Any]:
+    """Read authoritative live canvas state directly from this owning KLayout MainWindow."""
+    out: dict[str, Any] = {"has_view": False, "file": "", "cell": "", "views": 0}
     try:
-        mw = pya.Application.instance().main_window()
-        view = mw.current_view() if mw is not None else None
+        app = pya.Application.instance()
+        mw = app.main_window() if app is not None else None
+        if mw is None:
+            return out
+        try:
+            out["views"] = int(qt_get(mw, "views", 0) or 0)
+        except Exception:
+            out["views"] = 0
+        view = mw.current_view()
         if view is None:
-            return ""
+            return out
+        out["has_view"] = True
         cv = view.active_cellview()
-        fn = qt_get(cv, "filename", "") if cv is not None else ""
-        return str(fn or "").strip()
+        if cv is not None:
+            valid = True
+            try:
+                if hasattr(cv, "is_valid"):
+                    valid = bool(qt_get(cv, "is_valid", True))
+            except Exception:
+                valid = True
+            if valid:
+                fn = qt_get(cv, "filename", "")
+                out["file"] = str(fn or "").strip()
+                try:
+                    cell_obj = qt_get(cv, "cell", None)
+                    if cell_obj is not None:
+                        out["cell"] = str(qt_get(cell_obj, "name", "") or "").strip()
+                except Exception:
+                    pass
+                if not out["cell"]:
+                    try:
+                        out["cell"] = str(qt_get(cv, "cell_name", "") or "").strip()
+                    except Exception:
+                        pass
     except Exception:
-        return ""
+        pass
+    return out
+
+
+def _pya_layout_path() -> str:
+    return str(_pya_canvas_state().get("file") or "")
+
+
+class _PopupContainer(pya.QWidget):
+    """Native Qt.Popup wrapper that auto-dismisses when clicking anywhere outside or pressing Esc."""
+
+    def __init__(self, parent=None, on_hidden: Optional[Any] = None) -> None:
+        super().__init__(parent)
+        self._on_hidden = on_hidden
+        self.closed_at: float = 0.0
+        popup_flag = qt_enum(pya.Qt, "WindowType", "Popup", 0x00000009)
+        frameless_flag = qt_enum(pya.Qt, "WindowType", "FramelessWindowHint", 0x00000800)
+        try:
+            self.setWindowFlags(popup_flag | frameless_flag)
+        except Exception:
+            try:
+                self.setWindowFlags(popup_flag)
+            except Exception:
+                pass
+        trans_bg = qt_enum(pya.Qt, "WidgetAttribute", "WA_TranslucentBackground")
+        if trans_bg is not None:
+            try:
+                self.setAttribute(trans_bg, True)
+            except Exception:
+                pass
+        outer = pya.QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        self.card = pya.QFrame(self)
+        self.card.setObjectName("pickerPopup")
+        enable_radius(self.card)
+        outer.addWidget(self.card)
+        self.setStyleSheet(ROOT_QSS)
+
+    def hideEvent(self, event):
+        self.closed_at = time.monotonic()
+        if callable(self._on_hidden):
+            try:
+                self._on_hidden()
+            except Exception:
+                pass
+        super().hideEvent(event)
 
 
 class AgentChannelWidget(pya.QWidget):
@@ -106,10 +181,14 @@ class AgentChannelWidget(pya.QWidget):
         self._render_timer: Optional[Any] = None
         self._scroll_timer: Optional[Any] = None
         self._sel_timer: Optional[Any] = None
+        self._poll_tick = 0
+        self._connect_retries = 0
+        self._last_canvas_sig: tuple[bool, str, str, str] = (False, "", "", "")
         self._seq = 0
 
         self._build_ui()
         self._setup_timers()
+        self._poll_canvas_context(force_sync=True)
 
     def _next_id(self, prefix: str) -> str:
         self._seq += 1
@@ -142,7 +221,15 @@ class AgentChannelWidget(pya.QWidget):
 
         self._sel_timer = pya.QTimer()
         self._sel_timer.timeout += self._poll_canvas_context
-        self._sel_timer.start(2500)
+        self._sel_timer.start(800)
+
+        # Also hook MainWindow view-change signal when available so tab switches sync instantaneously.
+        try:
+            mw = pya.Application.instance().main_window()
+            if mw is not None and hasattr(mw, "on_current_view_changed"):
+                mw.on_current_view_changed += lambda *_a: self._poll_canvas_context(force_sync=True)
+        except Exception:
+            pass
 
     def _build_ui(self) -> None:
         self.setStyleSheet(ROOT_QSS)
@@ -317,10 +404,9 @@ class AgentChannelWidget(pya.QWidget):
         self._refresh_pills()
 
     def _build_pickers(self) -> None:
-        # Dual-column Model + Thinking Effort floating popup
-        p = pya.QFrame(self)
-        p.setObjectName("pickerPopup")
-        enable_radius(p)
+        # Dual-column Model + Thinking Effort native Qt.Popup (auto-closes on outside click or Esc)
+        p_wrap = _PopupContainer(self)
+        p = p_wrap.card
         outer = pya.QHBoxLayout(p)
         outer.setContentsMargins(8, 8, 8, 8)
         outer.setSpacing(6)
@@ -362,15 +448,14 @@ class AgentChannelWidget(pya.QWidget):
         outer.addWidget(left, 1)
         outer.addWidget(split)
         outer.addWidget(right)
-        self._model_picker = p
+        self._model_picker = p_wrap
         self._model_picker_split = split
         self._model_picker_right = right
-        p.hide()
+        p_wrap.hide()
 
-        # Access picker popup
-        ap = pya.QFrame(self)
-        ap.setObjectName("pickerPopup")
-        enable_radius(ap)
+        # Access picker native Qt.Popup (auto-closes on outside click or Esc)
+        ap_wrap = _PopupContainer(self)
+        ap = ap_wrap.card
         al = pya.QVBoxLayout(ap)
         al.setContentsMargins(8, 8, 8, 8)
         al.setSpacing(2)
@@ -382,8 +467,8 @@ class AgentChannelWidget(pya.QWidget):
         self._access_list_l.setContentsMargins(0, 0, 0, 0)
         self._access_list_l.setSpacing(2)
         al.addWidget(self._access_list_w)
-        self._access_picker = ap
-        ap.hide()
+        self._access_picker = ap_wrap
+        ap_wrap.hide()
 
     def _clear_layout(self, lay) -> None:
         while lay is not None and int(lay.count()) > 0:
@@ -400,25 +485,32 @@ class AgentChannelWidget(pya.QWidget):
 
     def _place_popup(self, popup, anchor) -> None:
         try:
+            popup.card.adjustSize()
             popup.adjustSize()
         except Exception:
             pass
-        x, y = 8, 8
+        hint = qt_get(popup, "sizeHint", None)
+        pw = max(int(qt_get(hint, "width", 260) if hint is not None else 260), 230)
+        ph = max(int(qt_get(hint, "height", 150) if hint is not None else 150), 120)
+        gx, gy = 100, 100
         try:
-            pt = anchor.mapTo(self, pya.QPoint(0, 0))
-            x = int(qt_get(pt, "x", 8) or 8)
-            y = int(qt_get(pt, "y", 8) or 8)
+            pt = anchor.mapToGlobal(pya.QPoint(0, 0))
+            gx = int(qt_get(pt, "x", 100) or 100)
+            gy = int(qt_get(pt, "y", 100) or 100)
         except Exception:
             pass
-        pw = max(int(qt_get(popup, "width", 260) or 260), 220)
-        ph = max(int(qt_get(popup, "height", 160) or 160), 140)
-        parent_w = int(qt_get(self, "width", 380) or 380)
-        left = max(8, min(x, max(8, parent_w - pw - 8)))
-        top = max(8, y - ph - 8)
+        # Keep popup inside dock horizontal bounds & screen vertical bounds
         try:
-            popup.setParent(self)
-            popup.move(left, top)
+            dock_tl = self.mapToGlobal(pya.QPoint(0, 0))
+            dock_x = int(qt_get(dock_tl, "x", gx) or gx)
+            dock_w = int(qt_get(self, "width", 380) or 380)
+            left = max(dock_x + 8, min(gx, max(dock_x + 8, dock_x + dock_w - pw - 8)))
+        except Exception:
+            left = max(8, gx)
+        top = max(8, gy - ph - 8)
+        try:
             popup.resize(pw, ph)
+            popup.move(left, top)
             popup.show()
             popup.raise_()
         except Exception:
@@ -447,6 +539,8 @@ class AgentChannelWidget(pya.QWidget):
         self._access_picker.hide()
         if qt_get(self._model_picker, "isVisible", False):
             self._model_picker.hide()
+            return
+        if time.monotonic() - getattr(self._model_picker, "closed_at", 0.0) < 0.22:
             return
         self._backends = list_backends()
         self._clear_layout(self._model_list_l)
@@ -479,6 +573,8 @@ class AgentChannelWidget(pya.QWidget):
         self._model_picker.hide()
         if qt_get(self._access_picker, "isVisible", False):
             self._access_picker.hide()
+            return
+        if time.monotonic() - getattr(self._access_picker, "closed_at", 0.0) < 0.22:
             return
         self._clear_layout(self._access_list_l)
         items = (
@@ -571,7 +667,22 @@ class AgentChannelWidget(pya.QWidget):
         spec = dict(self._selected_backend())
         if not spec:
             return
-        self.client.layout_path = _pya_layout_path() or self.client.layout_path
+        port = _host_klink_port()
+        if not port and self._connect_retries < 5:
+            # Wait briefly for klink_server to finish binding its window-specific port
+            # so a second KLayout window never accidentally connects to port 8765.
+            self._connect_retries += 1
+            self._set_status("等待 klink 就绪…", "#D97706")
+            t = pya.QTimer()
+            t.setSingleShot(True)
+            t.timeout += lambda *_a: self._connect()
+            _HOLD["timers"].append(t)
+            t.start(400)
+            return
+        self._connect_retries = 0
+        state = _pya_canvas_state()
+        self.client.layout_path = str(state.get("file") or "")
+        self.client.klink_port = port
         self.client.access_mode = self._access_mode
         eff = self._effort_id if backend_supports_thinking(spec) else "none"
         self.client.thinking_effort = eff
@@ -580,7 +691,6 @@ class AgentChannelWidget(pya.QWidget):
         extra["AGENT_CHANNEL_ACCESS"] = self._access_mode
         extra["AGENT_CHANNEL_THINKING"] = "1" if self.client.thinking else "0"
         extra["AGENT_CHANNEL_EFFORT"] = eff
-        port = _host_klink_port()
         if port:
             extra["AGENT_CHANNEL_KLINK_PORT"] = port
         spec["env"] = extra
@@ -594,17 +704,58 @@ class AgentChannelWidget(pya.QWidget):
         self.ask_card.setVisible(False)
         self._set_status("未连接", "#9CA3AF")
 
-    def _poll_canvas_context(self, *_args) -> None:
-        path = _pya_layout_path()
-        if path:
-            self.client.layout_path = path
-            name = Path(path).name
-            self.layout_badge.setText(name if len(name) <= 22 else (name[:12] + "…" + name[-8:]))
-            self.layout_badge.setVisible(True)
-        else:
-            self.layout_badge.setVisible(False)
+    def _poll_canvas_context(self, *_args, force_sync: bool = False) -> None:
+        self._poll_tick += 1
+        state = _pya_canvas_state()
+        has_view = bool(state.get("has_view"))
+        path = str(state.get("file") or "")
+        cell = str(state.get("cell") or "")
+        port = _host_klink_port()
 
-        if self.client.session_id and not self._working:
+        sig = (has_view, path, cell, port)
+        prev_has_view, prev_path, _prev_cell, _prev_port = self._last_canvas_sig
+        changed = force_sync or (sig != self._last_canvas_sig)
+
+        if changed:
+            self._last_canvas_sig = sig
+            self.client.layout_path = path
+            if port:
+                self.client.klink_port = port
+            if path:
+                name = Path(path).name
+                short = name if len(name) <= 22 else (name[:12] + "…" + name[-8:])
+                label = ("%s · %s" % (short, cell)) if cell else short
+                self.layout_badge.setObjectName("layoutBadge")
+                self.layout_badge.setText(label)
+                self.layout_badge.setToolTip("当前版图：%s%s" % (path, ("\n活动单元：" + cell) if cell else ""))
+                self.layout_badge.setVisible(True)
+            elif has_view:
+                label = ("未保存版图 · %s" % cell) if cell else "未保存版图"
+                self.layout_badge.setObjectName("layoutBadge")
+                self.layout_badge.setText(label)
+                self.layout_badge.setToolTip("当前为新建未保存版图" + (("\n活动单元：" + cell) if cell else ""))
+                self.layout_badge.setVisible(True)
+            else:
+                self.layout_badge.setObjectName("layoutBadgeEmpty")
+                self.layout_badge.setText("未打开版图")
+                self.layout_badge.setToolTip("在 KLayout 中打开或新建 GDS 后将自动同步")
+                self.layout_badge.setVisible(True)
+            try:
+                self.layout_badge.style().unpolish(self.layout_badge)
+                self.layout_badge.style().polish(self.layout_badge)
+            except Exception:
+                pass
+            self.client.sync_context(layout_path=path, active_cell=cell, klink_port=port)
+            # If user opened/switched to a different GDS mid-session while idle, show a subtle notice
+            if self._has_messages and not self._working and path and path != prev_path and (prev_path or prev_has_view):
+                self._append_block(
+                    {
+                        "kind": "sys",
+                        "text": "已同步当前版图：%s%s" % (Path(path).name, (" [%s]" % cell) if cell else ""),
+                    }
+                )
+
+        if (self._poll_tick % 3 == 0) and self.client.session_id and not self._working:
             self.client.peek_selection(self._on_selection_peek)
 
     def _on_selection_peek(self, msg: dict) -> None:
@@ -747,7 +898,11 @@ class AgentChannelWidget(pya.QWidget):
         self._append_block({"kind": "user", "text": display})
         self._set_working(True)
 
-        self.client.layout_path = _pya_layout_path() or self.client.layout_path
+        state = _pya_canvas_state()
+        self.client.layout_path = str(state.get("file") or "")
+        port = _host_klink_port()
+        if port:
+            self.client.klink_port = port
         if not self.client.session_id or self.client.backend_id != self._backend_id:
             self._pending_prompt = payload
             self._pending_attachments = atts
@@ -963,8 +1118,19 @@ class AgentChannelWidget(pya.QWidget):
                     update_timeline_row(self._row_widgets[idx], blk, self._feed_width())
                 break
 
-    def _upsert_tool_event(self, payload: dict[str, Any]) -> None:
+    def _close_open_agent_bubbles(self) -> None:
         self._agent_open = False
+        for idx in range(len(self._blocks) - 1, -1, -1):
+            blk = self._blocks[idx]
+            if blk.get("kind") == "user":
+                break
+            if blk.get("kind") == "agent" and blk.get("streaming"):
+                blk["streaming"] = False
+                if idx < len(self._row_widgets):
+                    update_timeline_row(self._row_widgets[idx], blk, self._feed_width())
+
+    def _upsert_tool_event(self, payload: dict[str, Any]) -> None:
+        self._close_open_agent_bubbles()
         call_id = str(payload.get("toolCallId") or "")
         gid = str(payload.get("groupId") or "")
         title = str(payload.get("title") or payload.get("name") or "工具")
@@ -1089,6 +1255,7 @@ class AgentChannelWidget(pya.QWidget):
             return
 
         if kind == "ready":
+            self._poll_canvas_context(force_sync=True)
             self._restore_transcript()
             if self._pending_prompt:
                 p, a = self._pending_prompt, self._pending_attachments
@@ -1101,7 +1268,7 @@ class AgentChannelWidget(pya.QWidget):
             return
 
         if kind == "agent_thought":
-            self._agent_open = False
+            self._close_open_agent_bubbles()
             piece = str(payload or "")
             if self._blocks and self._blocks[-1].get("kind") == "thought" and self._blocks[-1].get("streaming"):
                 self._blocks[-1]["text"] += piece
@@ -1175,6 +1342,7 @@ class AgentChannelWidget(pya.QWidget):
 
         if kind == "stop":
             self._close_open_thought()
+            self._close_open_agent_bubbles()
             self.perm_card.setVisible(False)
             self.ask_card.setVisible(False)
             self._agent_open = False
@@ -1203,6 +1371,7 @@ class AgentChannelWidget(pya.QWidget):
 
         if kind == "error":
             self._close_open_thought()
+            self._close_open_agent_bubbles()
             self.perm_card.setVisible(False)
             self.ask_card.setVisible(False)
             self._set_working(False)

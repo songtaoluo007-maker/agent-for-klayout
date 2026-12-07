@@ -18,11 +18,22 @@ from typing import Any, Optional
 # through 8799. Cache only a registry match so a later file in the same
 # window does not retarget the port, and a miss can still resolve next call.
 _RESOLVED_PORT = 0
+_EXPLICIT_PORT = 0
 
 
 def reset_klink_port_cache() -> None:
-    global _RESOLVED_PORT
+    global _RESOLVED_PORT, _EXPLICIT_PORT
     _RESOLVED_PORT = 0
+    _EXPLICIT_PORT = 0
+
+
+def set_klink_port(port: Any) -> int:
+    """Dynamically bind this agent process to its owning KLayout window's klink port."""
+    global _EXPLICIT_PORT
+    parsed = _parse_port(port)
+    if parsed:
+        _EXPLICIT_PORT = parsed
+    return _EXPLICIT_PORT
 
 
 def _parse_port(raw: Any) -> int:
@@ -82,6 +93,8 @@ def _port_for_layout(layout: str) -> int:
 def klink_port() -> int:
     """TCP port of the KLayout that owns this sidebar, not always 8765."""
     global _RESOLVED_PORT
+    if _EXPLICIT_PORT:
+        return _EXPLICIT_PORT
     explicit = _parse_port(os.environ.get("AGENT_CHANNEL_KLINK_PORT") or "")
     if explicit:
         return explicit

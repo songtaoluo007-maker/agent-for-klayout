@@ -107,6 +107,47 @@ def _score_root(folder: Path) -> int:
     return score
 
 
+_GENERIC_DIR_NAMES = {"downloads", "desktop", "documents", "tmp", "temp"}
+_LAYOUT_SIDE_EXTS = {".drc", ".lydrc", ".lyp", ".lyt", ".lym", ".lef", ".def", ".lvs", ".lylvs"}
+_LAYOUT_DOC_KEYWORDS = (
+    "drc", "lvs", "pdk", "layer", "layermap", "tech", "klayout", "gds", "oas",
+    "mask", "panel", "pad", "via", "rule", "design", "spec", "工艺", "版图", "规则", "层", "说明",
+)
+
+
+def _is_generic_user_dir(folder: Path) -> bool:
+    try:
+        resolved = _norm(folder)
+        home = _norm(Path.home())
+        if resolved == home:
+            return True
+        if resolved.parent == home and resolved.name.lower() in _GENERIC_DIR_NAMES:
+            return True
+        if resolved.name.lower() == "downloads":
+            return True
+    except Exception:
+        return False
+    return False
+
+
+def _matches_layout_sidecar(rel: str, gds_stem: str = "") -> bool:
+    p = Path(rel)
+    ext = p.suffix.lower()
+    low = p.name.lower()
+    if ext in _LAYOUT_SIDE_EXTS:
+        return True
+    if low in ("klayout_tech.json", "tech_profile.json", "klayout_agent.md", "layermap.txt", "layers.json"):
+        return True
+    if gds_stem and len(gds_stem) >= 4 and gds_stem.lower() in low:
+        return True
+    if ext in (".md", ".txt", ".json", ".yml", ".yaml", ".csv", ".py") and any(k in low for k in _LAYOUT_DOC_KEYWORDS):
+        # Exclude obvious credential/recovery files even in generic dirs
+        if any(bad in low for bad in ("recovery", "secret", "password", "token", "proxy", "cookie")):
+            return False
+        return True
+    return False
+
+
 def find_project_root(layout_path: str) -> Optional[Path]:
     raw = (layout_path or "").strip()
     if not raw or raw.lower() in ("unsaved",):
@@ -119,9 +160,13 @@ def find_project_root(layout_path: str) -> Optional[Path]:
         start = start.parent
     if not start.exists():
         return None
+    if _is_generic_user_dir(start):
+        return start
     cur = start
     best = (start, _score_root(start))
     for _ in range(4):
+        if _is_generic_user_dir(cur):
+            break
         score = _score_root(cur)
         if score >= 3:
             return cur
@@ -149,11 +194,12 @@ def _rel(root: Path, path: Path) -> str:
         return path.name
 
 
-def list_project_files(root: Path, limit: int = MAX_LIST) -> list[str]:
+def list_project_files(root: Path, limit: int = MAX_LIST, *, gds_stem: str = "") -> list[str]:
     root = _norm(root)
     out: list[str] = []
     if not root.is_dir():
         return out
+    generic = _is_generic_user_dir(root)
 
     def walk(folder: Path, depth: int) -> None:
         if len(out) >= limit:
@@ -170,6 +216,8 @@ def list_project_files(root: Path, limit: int = MAX_LIST) -> list[str]:
                 if name not in (".gitignore",):
                     continue
             if item.is_dir():
+                if generic:
+                    continue
                 rel = _rel(root, item) + "/"
                 if rel not in out:
                     out.append(rel)
@@ -193,7 +241,10 @@ def list_project_files(root: Path, limit: int = MAX_LIST) -> list[str]:
             if ext in SKIP_EXTS:
                 continue
             if ext in TEXT_EXTS or item.name.lower() in ("makefile", "license"):
-                out.append(_rel(root, item))
+                rel = _rel(root, item)
+                if generic and not _matches_layout_sidecar(rel, gds_stem=gds_stem):
+                    continue
+                out.append(rel)
 
     walk(root, 0)
     return out[:limit]
@@ -312,7 +363,9 @@ def inspect_project(layout_path: str, user_text: str = "") -> tuple[dict, str]:
             "不会跑终端，也不会读 GDS 坐标。"
         )
         return payload, spoken
-    listed = list_project_files(root)
+    gds_stem = Path(layout_path).stem if layout_path else ""
+    generic = _is_generic_user_dir(root)
+    listed = list_project_files(root, gds_stem=gds_stem)
     picks = _pick_key_files(listed, user_text)
     reads = []
     used = 0
@@ -340,12 +393,14 @@ def inspect_project(layout_path: str, user_text: str = "") -> tuple[dict, str]:
     gds_name = Path(layout_path).name if layout_path else ""
     lines = [
         "**工程文本（主依据）**",
-        "- 工程根：`%s`" % root.name,
+        "- 工程根：`%s`%s" % (root.name, "（通用目录，已自动过滤无关个人文件，仅检索版图/DRC相关文档）" if generic else ""),
         "- 当前 GDS：`%s`" % (gds_name or "（未保存）"),
         "- 只读文本，没有多边形坐标，没有跑终端。",
         "",
         "**目录（节选）**",
     ]
+    if not listed:
+        lines.append("- （该目录下未发现与本 GDS 配套的 .drc / 图层表 / 版图说明文档）")
     for rel in listed[:40]:
         lines.append("- `%s`" % rel)
     if len(listed) > 40:

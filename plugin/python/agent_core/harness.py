@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import threading
 import time
 from typing import Any, Callable, Optional
@@ -93,8 +94,12 @@ class AgentHarness:
         self.context = ContextEngine(store)
 
     def _probe_live_context(self, access_mode: str) -> tuple[Optional[dict[str, Any]], str]:
-        """In full-local mode, eagerly snapshot layout metadata so turn 0 has full awareness."""
-        if access_mode != "local":
+        """Snapshot local KLayout metadata & selection on turn 0 in all access modes.
+
+        This only reads local in-window metadata (file, active cell, dbu, layer list,
+        selection count) — no disk writes, no polygon vertex dumps, no network egress.
+        """
+        if os.environ.get("AGENT_CHANNEL_SKIP_KLINK"):
             return None, ""
         live_info: Optional[dict[str, Any]] = None
         sel_summary = ""
@@ -137,6 +142,11 @@ class AgentHarness:
 
         live_info, sel_summary = self._probe_live_context(access_mode)
         if isinstance(live_info, dict):
+            live_file = str(live_info.get("file") or "").strip()
+            if live_info.get("has_view") and live_file and (not ctx.layout_path or ctx.layout_path == "unsaved"):
+                ctx.layout_path = live_file
+                self.store = self.store.rebind(live_file)
+                self.context = ContextEngine(self.store)
             if live_info.get("cell"):
                 ctx.active_cell = str(live_info["cell"])
             try:

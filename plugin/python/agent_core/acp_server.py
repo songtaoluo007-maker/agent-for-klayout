@@ -23,7 +23,7 @@ if _PLUGIN_PYTHON not in sys.path:
     sys.path.insert(0, _PLUGIN_PYTHON)
 
 from access_policy import mode_from_params, normalize_effort
-from klink_bridge import call_klink, file_to_data_url
+from klink_bridge import call_klink, file_to_data_url, set_klink_port
 
 from agent_core import __version__
 from agent_core.harness import AgentHarness
@@ -132,8 +132,13 @@ class AcpAgentServer:
         return resp.get("result") if isinstance(resp.get("result"), dict) else {}
 
     def _bind_layout(self, params: dict[str, Any]) -> None:
-        raw = str(params.get("layoutPath") or params.get("layout_path") or "").strip()
-        if raw:
+        if "klinkPort" in params or "klink_port" in params:
+            raw_port = params.get("klinkPort") if "klinkPort" in params else params.get("klink_port")
+            if raw_port:
+                set_klink_port(raw_port)
+        has_layout_key = ("layoutPath" in params) or ("layout_path" in params)
+        if has_layout_key:
+            raw = str(params.get("layoutPath") if "layoutPath" in params else params.get("layout_path") or "").strip()
             self.store = self.store.rebind(raw)
         if params.get("accessMode") or params.get("access_mode"):
             self.access_mode = mode_from_params(params)
@@ -208,6 +213,15 @@ class AcpAgentServer:
 
         if method == "session/focus_bbox":
             self._handle_focus_bbox(req_id, params)
+            return
+
+        if method == "session/sync_context":
+            self._bind_layout(params)
+            if req_id is not None:
+                self._send_result(
+                    req_id,
+                    {"ok": True, "projectId": self.store.project_id, "layoutPath": self.store.layout_path},
+                )
             return
 
         if method == "session/selection_peek":

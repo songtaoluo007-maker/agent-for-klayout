@@ -32,6 +32,7 @@ class AcpClient:
         self.busy = False
         self.backend_id = ""
         self.layout_path = ""
+        self.klink_port = ""
         self.access_mode = "approve"
         self.thinking = False
         self.thinking_effort = "none"
@@ -171,9 +172,10 @@ class AcpClient:
         params: dict[str, Any] = {
             "sessionId": self.session_id,
             "prompt": [{"type": "text", "text": text}],
+            "layoutPath": self.layout_path or "",
         }
-        if self.layout_path:
-            params["layoutPath"] = self.layout_path
+        if self.klink_port:
+            params["klinkPort"] = self.klink_port
         if self.access_mode:
             params["accessMode"] = self.access_mode
         params["thinking"] = "1" if self.thinking else "0"
@@ -276,6 +278,25 @@ class AcpClient:
             return
         self._request("session/focus_bbox", {"bbox_um": list(bbox_um)}, callback or (lambda _m: None))
 
+    def sync_context(self, *, layout_path: str = "", active_cell: str = "", klink_port: str = "") -> None:
+        """Push live KLayout canvas file/cell/port changes immediately to the backend."""
+        self.layout_path = str(layout_path or "").strip()
+        if klink_port:
+            self.klink_port = str(klink_port).strip()
+        if not self.running() or not self.session_id or self.backend_id == "agy":
+            return
+        params: dict[str, Any] = {
+            "sessionId": self.session_id,
+            "layoutPath": self.layout_path,
+            "activeCell": str(active_cell or "").strip(),
+        }
+        if self.klink_port:
+            params["klinkPort"] = self.klink_port
+        try:
+            self._notify("session/sync_context", params)
+        except Exception:
+            pass
+
     def peek_selection(self, callback: Callable[[dict], None]) -> None:
         if not self.running() or self.backend_id == "agy":
             return
@@ -300,9 +321,10 @@ class AcpClient:
         params: dict[str, Any] = {
             "cwd": self.proc.workingDirectory() if self.proc else ".",
             "mcpServers": [klink_mcp_server()] if spec_mcp else [],
+            "layoutPath": self.layout_path or "",
         }
-        if self.layout_path:
-            params["layoutPath"] = self.layout_path
+        if self.klink_port:
+            params["klinkPort"] = self.klink_port
         if self.access_mode:
             params["accessMode"] = self.access_mode
         if spec_mcp:

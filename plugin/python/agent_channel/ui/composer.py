@@ -12,19 +12,28 @@ from .theme import chat_qfont, enable_radius, qt_enum, qt_get
 
 
 class ComposerInput(pya.QPlainTextEdit):
-    """Multi-line input: Enter sends, Shift+Enter adds newline, Ctrl+V pastes images/files."""
+    """Multi-line input: Enter sends, Shift+Enter adds newline, Ctrl+V pastes images/files.
+
+    Uses a dedicated muted QLabel overlay for placeholder text so:
+    1) Color stays soft gray (#9CA3AF) on both Qt5 and Qt6 (never turns black via QSS).
+    2) Clicking / focusing the input immediately hides the placeholder; blurring restores it if empty.
+    """
+
+    PLACEHOLDER_TEXT = "描述你要画的结构、修改或版图问题（Enter 发送，Shift+Enter 换行）"
 
     def __init__(self, on_send: Callable, parent=None, on_paste: Optional[Callable] = None) -> None:
         super().__init__(parent)
         self._on_send = on_send
         self._on_paste = on_paste
+        self._focused = False
         self.setObjectName("composerInput")
         try:
             self.setFont(chat_qfont(14))
         except Exception:
             pass
         try:
-            self.setPlaceholderText("描述你要画的结构、修改或版图问题（Enter 发送，Shift+Enter 换行）")
+            # Keep Qt's native placeholder empty so it never conflicts with our focus-aware overlay.
+            self.setPlaceholderText("")
         except Exception:
             pass
         try:
@@ -33,6 +42,63 @@ class ComposerInput(pya.QPlainTextEdit):
             self.setAcceptDrops(True)
         except Exception:
             pass
+
+        self._placeholder = pya.QLabel(self.PLACEHOLDER_TEXT, self)
+        self._placeholder.setObjectName("composerPlaceholder")
+        try:
+            self._placeholder.setFont(chat_qfont(14))
+            self._placeholder.setWordWrap(True)
+            self._placeholder.setStyleSheet(
+                "QLabel#composerPlaceholder { color:#9CA3AF; background:transparent; border:none; padding:0; }"
+            )
+            trans = qt_enum(pya.Qt, "WidgetAttribute", "WA_TransparentForMouseEvents")
+            if trans is not None:
+                self._placeholder.setAttribute(trans, True)
+            align = qt_enum(pya.Qt, "AlignmentFlag", "AlignLeft", 0x0001) | qt_enum(
+                pya.Qt, "AlignmentFlag", "AlignTop", 0x0020
+            )
+            self._placeholder.setAlignment(align)
+        except Exception:
+            pass
+        try:
+            self.textChanged += self._refresh_placeholder
+        except Exception:
+            pass
+        self._layout_placeholder()
+        self._refresh_placeholder()
+
+    def _layout_placeholder(self) -> None:
+        try:
+            w = max(80, int(qt_get(self, "width", 260) or 260) - 22)
+            h = max(28, int(qt_get(self, "height", 56) or 56) - 16)
+            self._placeholder.setGeometry(12, 10, w, h)
+        except Exception:
+            pass
+
+    def _refresh_placeholder(self, *_args) -> None:
+        try:
+            text = str(qt_get(self, "toPlainText", "") or "")
+            self._placeholder.setVisible((not self._focused) and (len(text) == 0))
+        except Exception:
+            pass
+
+    def setPlainText(self, text: str) -> None:
+        super().setPlainText(text)
+        self._refresh_placeholder()
+
+    def focusInEvent(self, event):
+        self._focused = True
+        self._refresh_placeholder()
+        super().focusInEvent(event)
+
+    def focusOutEvent(self, event):
+        self._focused = False
+        self._refresh_placeholder()
+        super().focusOutEvent(event)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._layout_placeholder()
 
     def keyPressEvent(self, event):
         try:

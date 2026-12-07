@@ -101,6 +101,10 @@ class ToolContext:
     def refresh_layout_meta(self) -> dict[str, Any]:
         info = self.call_klink("layout.info", {"verbosity": "normal"}, 15.0) or {}
         if isinstance(info, dict):
+            if info.get("has_view"):
+                live_file = str(info.get("file") or "").strip()
+                if live_file:
+                    self.layout_path = live_file
             if info.get("cell"):
                 self.active_cell = str(info["cell"])
             try:

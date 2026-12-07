@@ -33,7 +33,7 @@ def _now() -> str:
 
 def normalize_layout_path(path: Optional[str]) -> str:
     raw = (path or "").strip()
-    if not raw:
+    if not raw or raw.lower() == "unsaved":
         return "unsaved"
     try:
         resolved = os.path.abspath(raw)

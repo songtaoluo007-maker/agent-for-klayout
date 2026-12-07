@@ -36,11 +36,20 @@ QPushButton#statusPill {
 }
 QPushButton#statusPill:hover { background: #EAE7DF; }
 QLabel#layoutBadge {
-  color: #71717A;
+  color: #52525B;
   font-size: 12px;
   background: #ECEAE3;
+  border: 1px solid #DFDCD2;
   border-radius: 6px;
-  padding: 2px 7px;
+  padding: 2px 8px;
+}
+QLabel#layoutBadgeEmpty {
+  color: #8A8578;
+  font-size: 12px;
+  background: #F1EFE8;
+  border: 1px dashed #D8D4C8;
+  border-radius: 6px;
+  padding: 2px 8px;
 }
 QPushButton#ghostBtn {
   background: transparent;
@@ -163,13 +172,18 @@ QPushButton#fileChip {
 }
 QFrame#pickerPopup {
   background: #FFFFFF;
-  border: 1px solid #DDD9CE;
+  border: 1px solid #D8D4C8;
   border-radius: 14px;
+}
+QFrame#pickerPopup QLabel {
+  border: none;
+  background: transparent;
 }
 QLabel#pickerHeading {
   color: #8A8578;
   font-size: 11px;
-  padding: 2px 4px 4px 4px;
+  font-weight: 600;
+  padding: 3px 6px 5px 6px;
 }
 QFrame#pickerSplit {
   background: #E6E3DA;
@@ -210,24 +224,90 @@ QPushButton#pickerAdd:hover { background: #F5F4F0; }
 QFrame#permCard {
   background: #FFFBEB;
   border: 1px solid #FCD34D;
-  border-radius: 12px;
+  border-radius: 14px;
 }
 QFrame#permCardDanger {
   background: #FEF2F2;
   border: 1px solid #FCA5A5;
-  border-radius: 12px;
+  border-radius: 14px;
 }
 QFrame#askCard {
-  background: #EFF6FF;
+  background: #FFFFFF;
+  border: 1px solid #DCD8CE;
+  border-radius: 14px;
+}
+QFrame#askCard QLabel, QFrame#permCard QLabel, QFrame#permCardDanger QLabel {
+  border: none;
+}
+QLabel#askBadgePill {
+  background: #EEF2FF;
+  color: #3730A3;
+  border: none;
+  border-radius: 9px;
+  padding: 2px 9px;
+  font-size: 11px;
+  font-weight: 600;
+}
+QFrame#askCtxBox {
+  background: #F7F6F2;
+  border: none;
+  border-radius: 8px;
+}
+QFrame#askOptionCard {
+  background: #FAF9F6;
+  border: 1px solid #E5E2D9;
+  border-radius: 10px;
+}
+QFrame#askOptionCard:hover {
+  background: #F0F5FF;
   border: 1px solid #93C5FD;
-  border-radius: 12px;
+}
+QLabel#askOptionIndex {
+  background: #ECEAE3;
+  color: #3F3F46;
+  border: none;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  min-width: 20px;
+  max-width: 20px;
+  min-height: 20px;
+  max-height: 20px;
+}
+QPushButton#askSkipBtn {
+  background: transparent;
+  border: none;
+  border-radius: 6px;
+  padding: 2px 7px;
+  color: #71717A;
+  font-size: 12px;
+}
+QPushButton#askSkipBtn:hover {
+  background: #F1EFE8;
+  color: #18181B;
+}
+QLineEdit#askCustomInput {
+  background: #FAF9F6;
+  border: 1px solid #DFDCD2;
+  border-radius: 9px;
+  padding: 6px 10px;
+  color: #18181B;
+  font-size: 13px;
+}
+QLineEdit#askCustomInput:focus {
+  background: #FFFFFF;
+  border: 1px solid #60A5FA;
+}
+QScrollArea#askOptionsScroll {
+  background: transparent;
+  border: none;
 }
 QPushButton#allowBtn {
   background: #2563EB;
   color: #FFFFFF;
   border: none;
-  border-radius: 7px;
-  padding: 5px 12px;
+  border-radius: 8px;
+  padding: 6px 14px;
   font-weight: 600;
   font-size: 12px;
 }
@@ -236,7 +316,7 @@ QPushButton#allowTurnBtn {
   background: #EFF6FF;
   color: #1D4ED8;
   border: 1px solid #BFDBFE;
-  border-radius: 7px;
+  border-radius: 8px;
   padding: 5px 10px;
   font-weight: 600;
   font-size: 12px;
@@ -245,22 +325,12 @@ QPushButton#allowTurnBtn:hover { background: #DBEAFE; }
 QPushButton#denyBtn {
   background: #FFFFFF;
   border: 1px solid #D4D4D8;
-  border-radius: 7px;
+  border-radius: 8px;
   padding: 5px 10px;
   color: #3F3F46;
   font-size: 12px;
 }
 QPushButton#denyBtn:hover { background: #F4F4F5; }
-QPushButton#askOptionBtn {
-  background: #FFFFFF;
-  border: 1px solid #BFDBFE;
-  border-radius: 9px;
-  padding: 7px 10px;
-  text-align: left;
-  color: #18181B;
-  font-size: 13px;
-}
-QPushButton#askOptionBtn:hover { background: #DBEAFE; border-color: #60A5FA; }
 """
 
 
@@ -341,11 +411,12 @@ def plain_label(label, css: str = "", px: int = 14) -> None:
         label.setFont(chat_qfont(px))
     except Exception:
         pass
-    if css:
-        try:
-            label.setStyleSheet(css)
-        except Exception:
-            pass
+    base = "QLabel { border: none; }"
+    full_css = (base + " " + css) if css else base
+    try:
+        label.setStyleSheet(full_css)
+    except Exception:
+        pass
 
 
 def set_rich_label(label, html: str, *, wrap: bool = True, selectable: bool = True, px: int = 14) -> None:

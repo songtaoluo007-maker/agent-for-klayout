@@ -77,7 +77,7 @@ def build_timeline_row(parent, block: dict[str, Any], callbacks: dict[str, Calla
         h.setContentsMargins(42, 0, 0, 0)
         h.setSpacing(0)
         h.addStretch(1)
-        bubble = _make_frame(wrap, "QFrame { background:#E8E5DC; border:none; border-radius:14px; }", "userBubble")
+        bubble = _make_frame(wrap, "QFrame#userBubble { background:#E8E5DC; border:none; border-radius:14px; }", "userBubble")
         inner = pya.QVBoxLayout(bubble)
         inner.setContentsMargins(13, 8, 13, 8)
         inner.setSpacing(0)
@@ -93,7 +93,7 @@ def build_timeline_row(parent, block: dict[str, Any], callbacks: dict[str, Calla
         v.setContentsMargins(0, 0, 0, 0)
         bubble = _make_frame(
             wrap,
-            "QFrame { background:#EFECE4; border-left:3px solid #C8C3B6; border-radius:8px; }",
+            "QFrame#thoughtBubble { background:#EFECE4; border:none; border-left:3px solid #C8C3B6; border-radius:8px; }",
             "thoughtBubble",
         )
         inner = pya.QVBoxLayout(bubble)
@@ -122,7 +122,7 @@ def build_timeline_row(parent, block: dict[str, Any], callbacks: dict[str, Calla
         v.setContentsMargins(0, 0, 0, 0)
         bubble = _make_frame(
             wrap,
-            "QFrame { background:#FFFFFF; border:1px solid #DFDCD2; border-radius:12px; }",
+            "QFrame#planCard { background:#FFFFFF; border:1px solid #DFDCD2; border-radius:12px; }",
             "planCard",
         )
         inner = pya.QVBoxLayout(bubble)
@@ -151,7 +151,7 @@ def build_timeline_row(parent, block: dict[str, Any], callbacks: dict[str, Calla
         v.setContentsMargins(0, 0, 0, 0)
         bubble = _make_frame(
             wrap,
-            "QFrame { background:#F0EDE5; border:1px solid #E4E1D8; border-radius:10px; }",
+            "QFrame#toolGroupBubble { background:#F0EDE5; border:1px solid #E4E1D8; border-radius:10px; }",
             "toolGroupBubble",
         )
         inner = pya.QVBoxLayout(bubble)
@@ -188,7 +188,7 @@ def build_timeline_row(parent, block: dict[str, Any], callbacks: dict[str, Calla
         v.setContentsMargins(0, 0, 0, 0)
         bubble = _make_frame(
             wrap,
-            "QFrame { background:#FFFFFF; border:1px solid #E7E4DC; border-radius:14px; }",
+            "QFrame#agentBubble { background:#FFFFFF; border:1px solid #E7E4DC; border-radius:14px; }",
             "agentBubble",
         )
         inner = pya.QVBoxLayout(bubble)
@@ -214,7 +214,7 @@ def build_timeline_row(parent, block: dict[str, Any], callbacks: dict[str, Calla
         v.setContentsMargins(0, 0, 0, 0)
         bubble = _make_frame(
             wrap,
-            "QFrame { background:#F0FDF4; border:1px solid #BBF7D0; border-radius:12px; }",
+            "QFrame#checkpointCard { background:#F0FDF4; border:1px solid #BBF7D0; border-radius:12px; }",
             "checkpointCard",
         )
         inner = pya.QVBoxLayout(bubble)
@@ -256,7 +256,7 @@ def build_timeline_row(parent, block: dict[str, Any], callbacks: dict[str, Calla
         v.setContentsMargins(0, 0, 0, 0)
         bubble = _make_frame(
             wrap,
-            "QFrame { background:#FEF2F2; border:1px solid #FECACA; border-radius:12px; }",
+            "QFrame#errorBubble { background:#FEF2F2; border:1px solid #FECACA; border-radius:12px; }",
             "errorBubble",
         )
         inner = pya.QVBoxLayout(bubble)
@@ -446,23 +446,23 @@ def update_timeline_row(row: dict[str, Any], block: dict[str, Any], max_width: i
 
         if reverted:
             head_txt = "↺  本轮版图改动已撤回"
-            css = "QFrame { background:#F4F4F5; border:1px solid #D4D4D8; border-radius:12px; }"
+            css = "QFrame#checkpointCard { background:#F4F4F5; border:1px solid #D4D4D8; border-radius:12px; }"
             h_color = "#52525B"
         elif v_status == "failed":
             head_txt = "✕  已写入 %d 处，但自检发现问题" % writes
-            css = "QFrame { background:#FEF2F2; border:1px solid #FECACA; border-radius:12px; }"
+            css = "QFrame#checkpointCard { background:#FEF2F2; border:1px solid #FECACA; border-radius:12px; }"
             h_color = "#991B1B"
         elif v_status == "warning":
             head_txt = "⚠  已写入 %d 处（含提示，未存盘）" % writes
-            css = "QFrame { background:#FFFBEB; border:1px solid #FDE68A; border-radius:12px; }"
+            css = "QFrame#checkpointCard { background:#FFFBEB; border:1px solid #FDE68A; border-radius:12px; }"
             h_color = "#92400E"
         elif v_status == "passed":
             head_txt = "✓  已写入 %d 处 · 几何自检通过（未存盘）" % writes
-            css = "QFrame { background:#F0FDF4; border:1px solid #BBF7D0; border-radius:12px; }"
+            css = "QFrame#checkpointCard { background:#F0FDF4; border:1px solid #BBF7D0; border-radius:12px; }"
             h_color = "#166534"
         else:
             head_txt = "✓  已写入 %d 处（可一键撤回，未存盘）" % writes
-            css = "QFrame { background:#F0FDF4; border:1px solid #BBF7D0; border-radius:12px; }"
+            css = "QFrame#checkpointCard { background:#F0FDF4; border:1px solid #BBF7D0; border-radius:12px; }"
             h_color = "#166534"
 
         enable_radius(row["bubble"], css)
@@ -555,11 +555,12 @@ class PreviewPermissionCard(pya.QFrame):
         has_turn = any(str(o.get("optionId")) == "allow-turn" for o in options if isinstance(o, dict))
 
         is_danger = risk in ("destructive", "persist")
-        self.setObjectName("permCardDanger" if is_danger else "permCard")
+        card_id = "permCardDanger" if is_danger else "permCard"
+        self.setObjectName(card_id)
         enable_radius(
             self,
-            "QFrame { background:%s; border:1px solid %s; border-radius:12px; }"
-            % (("#FEF2F2", "#FCA5A5") if is_danger else ("#FFFBEB", "#FCD34D")),
+            "QFrame#%s { background:%s; border:1px solid %s; border-radius:14px; }"
+            % (card_id, "#FEF2F2" if is_danger else "#FFFBEB", "#FCA5A5" if is_danger else "#FCD34D"),
         )
         if is_danger:
             self.badge.setText("高风险确认 · 请核对目标范围")
@@ -586,53 +587,229 @@ class PreviewPermissionCard(pya.QFrame):
         self.setVisible(True)
 
 
+class _FocusLineEdit(pya.QLineEdit):
+    """Single-line input whose muted placeholder clears immediately on focus."""
+
+    def __init__(self, placeholder: str, parent=None) -> None:
+        super().__init__(parent)
+        self._ph_text = placeholder
+        self._focused = False
+        try:
+            self.setPlaceholderText("")
+        except Exception:
+            pass
+        self._ph = pya.QLabel(placeholder, self)
+        try:
+            self._ph.setFont(chat_qfont(13))
+            self._ph.setStyleSheet("QLabel { color:#9CA3AF; background:transparent; border:none; }")
+            trans = qt_enum(pya.Qt, "WidgetAttribute", "WA_TransparentForMouseEvents")
+            if trans is not None:
+                self._ph.setAttribute(trans, True)
+            align = qt_enum(pya.Qt, "AlignmentFlag", "AlignLeft", 0x0001) | qt_enum(
+                pya.Qt, "AlignmentFlag", "AlignVCenter", 0x0080
+            )
+            self._ph.setAlignment(align)
+        except Exception:
+            pass
+        try:
+            self.textChanged += self._refresh_ph
+        except Exception:
+            pass
+        self._layout_ph()
+        self._refresh_ph()
+
+    def _layout_ph(self) -> None:
+        try:
+            w = max(60, int(qt_get(self, "width", 180) or 180) - 20)
+            h = max(20, int(qt_get(self, "height", 30) or 30))
+            self._ph.setGeometry(10, 0, w, h)
+        except Exception:
+            pass
+
+    def _refresh_ph(self, *_args) -> None:
+        try:
+            txt = str(qt_get(self, "text", "") or "")
+            self._ph.setVisible((not self._focused) and (len(txt) == 0))
+        except Exception:
+            pass
+
+    def setText(self, text: str) -> None:
+        super().setText(text)
+        self._refresh_ph()
+
+    def focusInEvent(self, event):
+        self._focused = True
+        self._refresh_ph()
+        super().focusInEvent(event)
+
+    def focusOutEvent(self, event):
+        self._focused = False
+        self._refresh_ph()
+        super().focusOutEvent(event)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._layout_ph()
+
+
+class _AskOptionRow(pya.QFrame):
+    """Multi-line clickable option card (index pill + wrapped title + wrapped description)."""
+
+    def __init__(self, index: int, label: str, description: str, on_pick: Callable[[str], None], parent=None) -> None:
+        super().__init__(parent)
+        self._label = label
+        self._on_pick = on_pick
+        self.setObjectName("askOptionCard")
+        enable_radius(self)
+        _set_cursor(self)
+        no_frame = qt_enum(pya.QFrame, "Shape", "NoFrame", 0)
+        try:
+            self.setFrameShape(no_frame)
+        except Exception:
+            pass
+
+        row = pya.QHBoxLayout(self)
+        row.setContentsMargins(10, 8, 10, 8)
+        row.setSpacing(10)
+
+        trans = qt_enum(pya.Qt, "WidgetAttribute", "WA_TransparentForMouseEvents")
+        align_c = qt_enum(pya.Qt, "AlignmentFlag", "AlignCenter", 0x84)
+        align_top = qt_enum(pya.Qt, "AlignmentFlag", "AlignTop", 0x0020)
+
+        badge = pya.QLabel(str(index), self)
+        badge.setObjectName("askOptionIndex")
+        try:
+            badge.setAlignment(align_c)
+            if trans is not None:
+                badge.setAttribute(trans, True)
+        except Exception:
+            pass
+        row.addWidget(badge, 0, align_top)
+
+        text_col = pya.QVBoxLayout()
+        text_col.setContentsMargins(0, 0, 0, 0)
+        text_col.setSpacing(2)
+
+        title_lbl = pya.QLabel(label, self)
+        plain_label(title_lbl, "QLabel { color:#18181B; font-weight:600; background:transparent; }", px=13)
+        title_lbl.setWordWrap(True)
+        if trans is not None:
+            try:
+                title_lbl.setAttribute(trans, True)
+            except Exception:
+                pass
+        text_col.addWidget(title_lbl)
+
+        if description:
+            desc_lbl = pya.QLabel(description, self)
+            plain_label(desc_lbl, "QLabel { color:#64748B; background:transparent; }", px=12)
+            desc_lbl.setWordWrap(True)
+            if trans is not None:
+                try:
+                    desc_lbl.setAttribute(trans, True)
+                except Exception:
+                    pass
+            text_col.addWidget(desc_lbl)
+
+        row.addLayout(text_col, 1)
+
+    def mouseReleaseEvent(self, event):
+        try:
+            left_btn = qt_enum(pya.Qt, "MouseButton", "LeftButton", 1)
+            btn = event.button() if callable(getattr(event, "button", None)) else None
+            if btn is None or btn == left_btn:
+                event.accept()
+                self._on_pick(self._label)
+                return
+        except Exception:
+            pass
+        super().mouseReleaseEvent(event)
+
+
 class AskUserCard(pya.QFrame):
-    """Structured interactive clarification card (clickable recommendations + custom input)."""
+    """Modern interactive decision card: clean header, wrapped multi-line option cards, custom input."""
 
     def __init__(self, parent, on_answer: Callable[[list[str], str, bool], None]) -> None:
         super().__init__(parent)
         self.setObjectName("askCard")
-        enable_radius(self, "QFrame { background:#EFF6FF; border:1px solid #93C5FD; border-radius:12px; }")
+        enable_radius(self, "QFrame#askCard { background:#FFFFFF; border:1px solid #DCD8CE; border-radius:14px; }")
         self._on_answer = on_answer
         lay = pya.QVBoxLayout(self)
-        lay.setContentsMargins(12, 10, 12, 10)
-        lay.setSpacing(6)
+        lay.setContentsMargins(14, 12, 14, 12)
+        lay.setSpacing(8)
 
-        self.badge = pya.QLabel("需要你确认设计参数", self)
-        plain_label(self.badge, "QLabel { color:#1D4ED8; font-weight:600; background:transparent; }", px=12)
+        # Header row: subtle pill badge + right-aligned skip button
+        head_row = pya.QHBoxLayout()
+        head_row.setContentsMargins(0, 0, 0, 0)
+        head_row.setSpacing(6)
+        self.badge = pya.QLabel("需要你确认", self)
+        self.badge.setObjectName("askBadgePill")
+        try:
+            self.badge.setFont(chat_qfont(11))
+        except Exception:
+            pass
+        self.btn_cancel = pya.QPushButton("跳过", self)
+        self.btn_cancel.setObjectName("askSkipBtn")
+        _set_cursor(self.btn_cancel)
+        head_row.addWidget(self.badge, 0)
+        head_row.addStretch(1)
+        head_row.addWidget(self.btn_cancel, 0)
+        lay.addLayout(head_row)
+
+        # Question heading
         self.question_lbl = pya.QLabel("", self)
         plain_label(self.question_lbl, "QLabel { color:#18181B; font-weight:600; background:transparent; }", px=14)
         self.question_lbl.setWordWrap(True)
-        self.ctx_lbl = pya.QLabel("", self)
+        lay.addWidget(self.question_lbl)
+
+        # Optional soft-tinted context note box (never gets ugly borders)
+        self.ctx_frame = _make_frame(
+            self,
+            "QFrame#askCtxBox { background:#F7F6F2; border:none; border-radius:8px; }",
+            "askCtxBox",
+        )
+        ctx_lay = pya.QVBoxLayout(self.ctx_frame)
+        ctx_lay.setContentsMargins(10, 7, 10, 7)
+        ctx_lay.setSpacing(0)
+        self.ctx_lbl = pya.QLabel("", self.ctx_frame)
         plain_label(self.ctx_lbl, "QLabel { color:#52525B; background:transparent; }", px=12)
         self.ctx_lbl.setWordWrap(True)
+        ctx_lay.addWidget(self.ctx_lbl)
+        self.ctx_frame.setVisible(False)
+        lay.addWidget(self.ctx_frame)
 
-        self.options_box = pya.QWidget(self)
+        # Scrollable container for rich multi-line option cards
+        self.options_scroll = pya.QScrollArea(self)
+        self.options_scroll.setObjectName("askOptionsScroll")
+        self.options_scroll.setWidgetResizable(True)
+        no_frame = qt_enum(pya.QFrame, "Shape", "NoFrame", 0)
+        try:
+            self.options_scroll.setFrameShape(no_frame)
+            sb_off = qt_enum(pya.Qt, "ScrollBarPolicy", "ScrollBarAlwaysOff")
+            if sb_off is not None:
+                self.options_scroll.setHorizontalScrollBarPolicy(sb_off)
+            self.options_scroll.setMaximumHeight(220)
+        except Exception:
+            pass
+        self.options_box = pya.QWidget(self.options_scroll)
+        self.options_box.setStyleSheet("QWidget { background:transparent; }")
         self.options_lay = pya.QVBoxLayout(self.options_box)
-        self.options_lay.setContentsMargins(0, 2, 0, 2)
-        self.options_lay.setSpacing(5)
+        self.options_lay.setContentsMargins(0, 0, 2, 0)
+        self.options_lay.setSpacing(6)
+        self.options_scroll.setWidget(self.options_box)
+        lay.addWidget(self.options_scroll)
 
+        # Compact custom reply bar
         custom_row = pya.QHBoxLayout()
+        custom_row.setContentsMargins(0, 2, 0, 0)
         custom_row.setSpacing(6)
-        self.custom_input = pya.QLineEdit(self)
-        self.custom_input.setPlaceholderText("或直接输入自定义参数…")
-        self.custom_input.setStyleSheet(
-            "QLineEdit { background:#FFFFFF; border:1px solid #BFDBFE; border-radius:8px; padding:5px 8px; font-size:13px; }"
-        )
+        self.custom_input = _FocusLineEdit("或直接输入自定义参数 / 指令…", self)
+        self.custom_input.setObjectName("askCustomInput")
         self.btn_submit = pya.QPushButton("确认", self)
         self.btn_submit.setObjectName("allowBtn")
         _set_cursor(self.btn_submit)
-        self.btn_cancel = pya.QPushButton("跳过", self)
-        self.btn_cancel.setObjectName("denyBtn")
-        _set_cursor(self.btn_cancel)
         custom_row.addWidget(self.custom_input, 1)
         custom_row.addWidget(self.btn_submit)
-        custom_row.addWidget(self.btn_cancel)
-
-        lay.addWidget(self.badge)
-        lay.addWidget(self.question_lbl)
-        lay.addWidget(self.ctx_lbl)
-        lay.addWidget(self.options_box)
         lay.addLayout(custom_row)
 
         self.btn_submit.clicked += self._submit_custom
@@ -654,8 +831,9 @@ class AskUserCard(pya.QFrame):
         self.question_lbl.setText(str(payload.get("question") or "请确认参数"))
         ctx = str(payload.get("context") or "").strip()
         self.ctx_lbl.setText(ctx)
-        self.ctx_lbl.setVisible(bool(ctx))
+        self.ctx_frame.setVisible(bool(ctx))
         _clear_layout(self.options_lay)
+        count = 0
         for opt in payload.get("options") or []:
             if not isinstance(opt, dict):
                 continue
@@ -663,12 +841,23 @@ class AskUserCard(pya.QFrame):
             desc = str(opt.get("description") or "").strip()
             if not label:
                 continue
-            shown = ("%s  —  %s" % (label, desc)) if desc else label
-            btn = pya.QPushButton(shown, self.options_box)
-            btn.setObjectName("askOptionBtn")
-            _set_cursor(btn)
-            btn.clicked += lambda *_a, l=label: self._on_answer([l], l, False)
-            self.options_lay.addWidget(btn)
+            count += 1
+            card = _AskOptionRow(
+                count,
+                label,
+                desc,
+                lambda chosen: self._on_answer([chosen], chosen, False),
+                self.options_box,
+            )
+            self.options_lay.addWidget(card)
+        self.options_scroll.setVisible(count > 0)
+        try:
+            # Size scroll viewport nicely to content up to 220px so short lists stay compact
+            est_h = min(220, max(54, count * 64))
+            self.options_scroll.setMinimumHeight(min(est_h, 140) if count else 0)
+            self.options_scroll.setMaximumHeight(220)
+        except Exception:
+            pass
         allow_custom = bool(payload.get("allowCustom", True))
         self.custom_input.setVisible(allow_custom)
         self.btn_submit.setVisible(allow_custom)
