@@ -144,21 +144,31 @@ def test_acp_server_sync_context_rebinds_layout_and_port(tmp_path):
         proc.wait(timeout=3)
 
 
-def test_generic_downloads_dir_filters_unrelated_personal_files(tmp_path):
-    dl = tmp_path / "Downloads"
-    dl.mkdir()
-    (dl / "github-recovery-codes.txt").write_text("secret", encoding="utf-8")
-    (dl / "random_notes.md").write_text("personal", encoding="utf-8")
-    (dl / "panel_rules.drc").write_text("report('x')", encoding="utf-8")
-    (dl / "Test_Panel_notes.md").write_text("panel doc", encoding="utf-8")
-    (dl / "layermap.txt").write_text("1/0 M1", encoding="utf-8")
+def test_generic_and_unorganized_dirs_filter_unrelated_and_sensitive_files(tmp_path):
+    from project_files import read_project_file
 
-    listed = list_project_files(dl, gds_stem="Test_Panel")
-    assert "panel_rules.drc" in listed
-    assert "Test_Panel_notes.md" in listed
-    assert "layermap.txt" in listed
-    assert "github-recovery-codes.txt" not in listed
-    assert "random_notes.md" not in listed
+    for name in ("Downloads", "MiscClutter"):
+        folder = tmp_path / name
+        folder.mkdir()
+        (folder / "github-recovery-codes.txt").write_text("secret", encoding="utf-8")
+        (folder / "desktop.ini").write_text("[.ShellClassInfo]", encoding="utf-8")
+        (folder / "游戏设计交接文档.md").write_text("game design", encoding="utf-8")
+        (folder / "report_2026.csv").write_text("a,b\n1,2", encoding="utf-8")
+        (folder / "Test_Panel_notes.md").write_text("panel doc", encoding="utf-8")
+        (folder / "layermap.txt").write_text("1/0 M1", encoding="utf-8")
+
+        listed = list_project_files(folder, gds_stem="Test_Panel")
+        assert "Test_Panel_notes.md" in listed
+        assert "layermap.txt" in listed
+        assert "github-recovery-codes.txt" not in listed
+        assert "desktop.ini" not in listed
+        assert "游戏设计交接文档.md" not in listed
+        assert "report_2026.csv" not in listed
+
+        _n, body = read_project_file(folder, "github-recovery-codes.txt")
+        assert "拒绝" in body
+        _n2, body2 = read_project_file(folder, "desktop.ini")
+        assert "拒绝" in body2
 
 
 def test_timeline_qss_never_uses_unscoped_qframe_selector():
