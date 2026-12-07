@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
-from ..events import RISK_DESTRUCTIVE, RISK_MUTATE, RISK_VIEW
+from ..events import RISK_DESTRUCTIVE, RISK_MUTATE, RISK_READ, RISK_VIEW
 from .registry import (
     ToolContext,
     ToolDef,
@@ -621,6 +621,7 @@ def register_tools(registry: ToolRegistry) -> None:
                 },
             },
             risk=RISK_MUTATE,
+            risk_resolver=lambda a: RISK_DESTRUCTIVE if str(a.get("action") or "").lower() == "delete" else RISK_MUTATE,
             handler=_handle_cell_manage,
             preview=_preview_cell_manage,
         )
@@ -714,6 +715,7 @@ def register_tools(registry: ToolRegistry) -> None:
                 },
             },
             risk=RISK_MUTATE,
+            risk_resolver=lambda a: RISK_READ if str(a.get("action") or "insert").lower() in ("list", "info") else RISK_MUTATE,
             handler=_handle_place_pcell,
             preview=_preview_place_pcell,
         )
@@ -737,6 +739,7 @@ def register_tools(registry: ToolRegistry) -> None:
                 },
             },
             risk=RISK_MUTATE,
+            risk_resolver=lambda a: RISK_MUTATE if str(a.get("out_layer") or "").strip() else RISK_READ,
             handler=_handle_geometry_boolean,
             preview=_preview_boolean,
         )
@@ -776,7 +779,10 @@ def register_tools(registry: ToolRegistry) -> None:
                     "dry_run": {"type": "boolean"},
                 },
             },
-            risk=RISK_DESTRUCTIVE,
+            risk=RISK_MUTATE,
+            risk_resolver=lambda a: RISK_DESTRUCTIVE
+            if str(a.get("action") or "").lower() in ("delete_shapes", "delete_instances") and not a.get("dry_run")
+            else RISK_MUTATE,
             handler=_handle_edit_modify,
             preview=_preview_edit_modify,
         )
@@ -804,6 +810,9 @@ def register_tools(registry: ToolRegistry) -> None:
                 },
             },
             risk=RISK_VIEW,
+            risk_resolver=lambda a: RISK_READ
+            if str(a.get("action") or "").lower() in ("list_rulers", "list_ports")
+            else (RISK_MUTATE if str(a.get("action") or "").lower() == "mark_port" else RISK_VIEW),
             handler=_handle_port_anchor_mark,
         )
     )

@@ -65,6 +65,18 @@ def build_workspace_context_block(
         if fact_texts:
             lines.append("user_facts: " + " | ".join(fact_texts[:10]))
 
+    try:
+        from .knowledge.skills import list_available_skills
+
+        custom_skills = [s for s in list_available_skills(layout_path) if s.get("scope") != "builtin"]
+        if custom_skills:
+            lines.append(
+                "custom_domain_skills: "
+                + ", ".join("%s(%s)" % (s["id"], s["title"]) for s in custom_skills[:8])
+            )
+    except Exception:
+        pass
+
     if compaction_summary:
         lines.append("earlier_session_summary:\n" + compaction_summary)
 

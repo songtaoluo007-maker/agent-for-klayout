@@ -123,6 +123,7 @@ class ToolContext:
 
 ToolHandler = Callable[[dict[str, Any], ToolContext], ToolResult]
 PreviewBuilder = Callable[[dict[str, Any], ToolContext], dict[str, Any]]
+RiskResolver = Callable[[dict[str, Any]], str]
 
 
 @dataclass
@@ -134,7 +135,18 @@ class ToolDef:
     risk: str
     handler: ToolHandler
     preview: Optional[PreviewBuilder] = None
+    risk_resolver: Optional[RiskResolver] = None
     mcp_exposed: bool = True
+
+    def effective_risk(self, args: Optional[dict[str, Any]] = None) -> str:
+        if self.risk_resolver is not None:
+            try:
+                resolved = str(self.risk_resolver(args or {}) or "").strip()
+                if resolved:
+                    return resolved
+            except Exception:
+                pass
+        return self.risk
 
     def to_openai_schema(self) -> dict[str, Any]:
         return {

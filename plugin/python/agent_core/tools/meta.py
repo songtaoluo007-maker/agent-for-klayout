@@ -6,6 +6,7 @@ from typing import Any
 
 from ..events import make_plan_update
 from ..knowledge.klayout_tips import search_tips
+from ..knowledge.skills import list_available_skills, load_skill
 from .registry import RISK_META, ToolContext, ToolDef, ToolRegistry, ToolResult
 
 
@@ -87,6 +88,24 @@ def _handle_lookup_tip(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     return ToolResult.success(
         {"query": query, "tips": tips},
         "检索到 %d 条 KLayout 实践经验" % len(tips),
+    )
+
+
+def _handle_load_domain_skill(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    skill_id = str(args.get("skill_id") or "").strip()
+    if not skill_id or skill_id == "list":
+        avail = list_available_skills(ctx.layout_path)
+        return ToolResult.success(
+            {"skills": avail},
+            "已列出 %d 个可用垂直领域 Skill / 工程工艺配置" % len(avail),
+        )
+    loaded = load_skill(skill_id, ctx.layout_path)
+    if loaded is None:
+        avail = [s["id"] for s in list_available_skills(ctx.layout_path)]
+        return ToolResult.failure("未找到领域 Skill '%s'。可用：%s" % (skill_id, ", ".join(avail)))
+    return ToolResult.success(
+        loaded,
+        "已加载领域规范「%s」" % loaded["title"],
     )
 
 
@@ -175,6 +194,29 @@ def register_tools(registry: ToolRegistry) -> None:
             },
             risk=RISK_META,
             handler=_handle_lookup_tip,
+            mcp_exposed=False,
+        )
+    )
+    registry.register(
+        ToolDef(
+            name="load_domain_skill",
+            title="加载垂直领域 Skill / 工艺配置",
+            description=(
+                "按需加载专业子领域设计规范或当前工程自定义工艺配置文件（不编造 PDK）。"
+                "内置可选：ic_analog_teg（IC/模拟/TEG）、silicon_photonics（硅光 PIC）、mems_nanodevice（MEMS/微纳光刻），"
+                "传 skill_id='list' 可查看当前工程与本机扩展的全部可用 Skill/工艺配置。"
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "skill_id": {
+                        "type": "string",
+                        "description": "Skill ID（如 ic_analog_teg / silicon_photonics / mems_nanodevice / project:klayout_tech），或 'list'",
+                    }
+                },
+            },
+            risk=RISK_META,
+            handler=_handle_load_domain_skill,
             mcp_exposed=False,
         )
     )

@@ -257,9 +257,11 @@ class AgentHarness:
             batch_group_id = ""
             read_count = 0
             for tc in turn.tool_calls:
-                tname = str((tc.get("function") or {}).get("name") or "")
+                fn_i = tc.get("function") or {}
+                tname = str(fn_i.get("name") or "")
                 tdef = self.registry.get(tname)
-                if tdef and tdef.risk in _READ_GROUP_RISKS:
+                parsed_i, _ = _parse_args(fn_i.get("arguments"))
+                if tdef and tdef.effective_risk(parsed_i or {}) in _READ_GROUP_RISKS:
                     read_count += 1
             if read_count >= 2:
                 group_counter += 1
@@ -282,7 +284,8 @@ class AgentHarness:
                     messages.append({"role": "tool", "tool_call_id": call_id, "content": err_msg})
                     continue
 
-                gid = batch_group_id if tool_def.risk in _READ_GROUP_RISKS else ""
+                eff_risk = tool_def.effective_risk(args or {})
+                gid = batch_group_id if eff_risk in _READ_GROUP_RISKS else ""
                 preview_args = _args_preview(args or {})
                 is_meta_silent = tool_def.name in ("update_plan", "ask_user")
 
@@ -292,7 +295,7 @@ class AgentHarness:
                             call_id,
                             tool_def.name,
                             tool_def.title,
-                            tool_def.risk,
+                            eff_risk,
                             group_id=gid,
                             args_preview=preview_args,
                             raw_input={"method": tool_def.name, "params": args or {}},
@@ -459,10 +462,11 @@ class AgentHarness:
         allow_turn_mutate: bool,
         allow_turn_read: bool,
     ) -> dict[str, Any]:
-        if tool_def.risk == RISK_META:
+        eff_risk = tool_def.effective_risk(args)
+        if eff_risk == RISK_META:
             return {"decision": "allow"}
 
-        policy = decide(access_mode, tool_def.risk)
+        policy = decide(access_mode, eff_risk)
         if policy == DECISION_DENY:
             kind_for_msg = "web" if tool_def.name == "web_search" else "see"
             return {"decision": "deny", "message": deny_message(kind_for_msg)}
@@ -471,9 +475,9 @@ class AgentHarness:
             return {"decision": "allow"}
 
         # Check turn-level blanket grants (destructive & persist ALWAYS confirm in approve mode)
-        if tool_def.risk in (RISK_READ, RISK_VIEW) and allow_turn_read:
+        if eff_risk in (RISK_READ, RISK_VIEW) and allow_turn_read:
             return {"decision": "allow"}
-        if tool_def.risk == RISK_MUTATE and allow_turn_mutate:
+        if eff_risk == RISK_MUTATE and allow_turn_mutate:
             return {"decision": "allow"}
 
         preview: dict[str, Any] = {}
@@ -505,7 +509,7 @@ class AgentHarness:
         options = [
             {"optionId": "allow-once", "name": "允许本次", "kind": "allow_once"},
         ]
-        if tool_def.risk in (RISK_READ, RISK_VIEW, RISK_MUTATE):
+        if eff_risk in (RISK_READ, RISK_VIEW, RISK_MUTATE):
             options.append(
                 {
                     "optionId": "allow-turn",
@@ -520,8 +524,8 @@ class AgentHarness:
                 "toolCallId": call_id,
                 "title": tool_def.title,
                 "name": tool_def.name,
-                "kind": "edit" if tool_def.risk in (RISK_MUTATE, RISK_DESTRUCTIVE, RISK_PERSIST) else "read",
-                "risk": tool_def.risk,
+                "kind": "edit" if eff_risk in (RISK_MUTATE, RISK_DESTRUCTIVE, RISK_PERSIST) else "read",
+                "risk": eff_risk,
                 "preview": preview,
                 "argsPreview": _args_preview(args),
             },
@@ -537,8 +541,8 @@ class AgentHarness:
                     pass
             return {"decision": "reject", "message": "用户已拒绝执行「%s」，版图未改。" % tool_def.title}
 
-        grant_mutate = chosen in ("allow-turn", "allow-always") and tool_def.risk == RISK_MUTATE
-        grant_read = chosen in ("allow-turn", "allow-always") and tool_def.risk in (RISK_READ, RISK_VIEW)
+        grant_mutate = chosen in ("allow-turn", "allow-always") and eff_risk == RISK_MUTATE
+        grant_read = chosen in ("allow-turn", "allow-always") and eff_risk in (RISK_READ, RISK_VIEW)
         return {
             "decision": "allow",
             "allow_turn_mutate": grant_mutate,

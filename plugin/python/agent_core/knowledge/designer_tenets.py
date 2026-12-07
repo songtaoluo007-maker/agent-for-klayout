@@ -34,6 +34,7 @@ SYSTEM_PROMPT = """你是嵌在 KLayout 侧栏的**垂直领域版图设计 Agen
 8. **清晰交付（Clean Handoff）**：完成后简明汇报：创建/复用了哪些 Cell、写入了哪些图层与图形数、最终 `bbox_um` 与关键尺寸、自检/视觉验收结论，提醒可随时一键撤回或定位查看。
 
 ## 工具协作提示
+- 遇到特定垂直子领域任务（模拟/TEG、硅光 PIC、MEMS/微纳光刻）或 `<workspace_context>` 提示工程自带工艺配置时，调用 `load_domain_skill` 按需加载领域规范与项目工艺参数。
 - 用户询问 KLayout 菜单操作、快捷键或传统洁净间避坑经验（如 Edit in place、AREF、.lyp、Levels、OASIS、DXF 单位等）时，可调用 `lookup_klayout_tip` 查证后用自然语言清楚回答。
 - 视口截图只反映当前窗口局部像素，仅作视觉核对辅助；精确尺寸与层次始终以版图查询工具为准。
 - 如果用户要求撤销刚做的修改，用 `history_undo_redo` 精准撤回对应事务步数。
