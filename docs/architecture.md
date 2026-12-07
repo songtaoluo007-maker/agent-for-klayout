@@ -15,7 +15,7 @@ KLayout GUI
         QProcess stdio JSON-RPC
             Agent 子进程（deepseek_acp.py / qwen_acp.py / stub_acp.py / agy acp）
                 MCP stdio（klink_mcp.py，agy 路径）
-                    TCP 127.0.0.1:8765
+                    TCP 127.0.0.1:8765（再开一扇则下一个空端口）
                         已装 klink 0.7.0   ← 版图内核
 ```
 

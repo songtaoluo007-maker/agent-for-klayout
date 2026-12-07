@@ -17,7 +17,6 @@ from typing import Any, Optional
 from memory_store import (
     MEMORY_POLICY,
     MemoryStore,
-    digest_from_info,
     layout_from_params,
     load_deepseek_settings,
     recall_name_reply,
@@ -1142,10 +1141,7 @@ class DeepSeekAgent(StubAgent):
 
     def _speak_tool_result(self, kind: str, spoken: str, result: Any, user_text: str) -> None:
         if kind == "info" and isinstance(result, dict):
-            self._store.set_digest(digest_from_info(result))
-            raw_file = result.get("file") or ""
-            if raw_file:
-                self._store = self._store.rebind(raw_file)
+            self._store = self._store.apply_info(result)
         question = (user_text or self._last_user or "").strip() or "请根据工具结果说明当前版图。"
         if kind in (
             "web",

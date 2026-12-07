@@ -548,6 +548,22 @@ def _agent_body_html(text: str) -> str:
     return html or "&nbsp;"
 
 
+def _host_klink_port() -> str:
+    """This window's klink port. A second KLayout does not stay on 8765."""
+    try:
+        import klink_server
+
+        srv = klink_server.instance()
+        port = getattr(srv, "port", None) if srv is not None else None
+        if port:
+            number = int(port)
+            if 1 <= number <= 65535:
+                return str(number)
+    except Exception:
+        return ""
+    return ""
+
+
 def _pya_layout_path() -> str:
     try:
         mw = pya.Application.instance().main_window()
@@ -3072,6 +3088,9 @@ class AgentChannelWidget(pya.QWidget):
         extra["AGENT_CHANNEL_ACCESS"] = mode
         extra["AGENT_CHANNEL_THINKING"] = "1" if self.client.thinking else "0"
         extra["AGENT_CHANNEL_EFFORT"] = effort
+        port = _host_klink_port()
+        if port:
+            extra["AGENT_CHANNEL_KLINK_PORT"] = port
         spec["env"] = extra
         self._set_status("正在接通 · %s…" % self._backend_label(spec), "#F59E0B")
         self.client.start(spec)

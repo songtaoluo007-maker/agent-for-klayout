@@ -97,6 +97,37 @@ def layout_from_params(params: dict) -> str:
     return os.environ.get("AGENT_CHANNEL_LAYOUT") or ""
 
 
+def _layout_file_name(path: str) -> str:
+    raw = (path or "").strip()
+    if not raw or raw == "unsaved":
+        return ""
+    return os.path.normcase(Path(raw).name)
+
+
+def info_belongs_to_layout(bound_path: str, info_file: str) -> bool:
+    """False when layout.info came from a different open GDS."""
+    raw = (info_file or "").strip()
+    if not raw:
+        return True
+    bound = normalize_layout_path(bound_path)
+    if bound in ("", "unsaved"):
+        return True
+    return normalize_layout_path(raw) == bound
+
+
+def usable_digest(layout_path: str, digest: Optional[dict]) -> dict:
+    """Drop a summary whose file name is not this window's GDS."""
+    if not digest or not digest.get("has_view"):
+        return {}
+    file_name = _layout_file_name(str(digest.get("file") or ""))
+    if not file_name:
+        return digest
+    bound_name = _layout_file_name(layout_path)
+    if not bound_name or file_name == bound_name:
+        return digest
+    return {}
+
+
 _WHO_MARKERS = ("我是谁", "我叫什么", "我的名字", "刚才说我是谁", "我刚才说")
 _JUNK_ASSISTANT = (
     "这是 DeepSeek 测试回复",
@@ -344,6 +375,18 @@ class MemoryStore:
         if nxt == self.layout_path:
             return self
         return MemoryStore(nxt, root=self.root)
+
+    def apply_info(self, info: dict) -> "MemoryStore":
+        """Keep digest on this window. Ignore layout.info from another KLayout."""
+        if not isinstance(info, dict):
+            return self
+        raw_file = info.get("file") or ""
+        if not info_belongs_to_layout(self.layout_path, raw_file):
+            return self
+        self.set_digest(digest_from_info(info))
+        if raw_file:
+            return self.rebind(raw_file)
+        return self
 
     def _write_meta(self) -> None:
         payload = {
@@ -699,7 +742,7 @@ class MemoryStore:
         facts = format_facts(self.load_facts())
         if facts:
             messages.append({"role": "system", "content": facts})
-        digest = format_digest(self.load_digest())
+        digest = format_digest(usable_digest(self.layout_path, self.load_digest()))
         if digest:
             messages.append({"role": "system", "content": digest})
         if str(loop_mode or "").strip().lower() == "v2":

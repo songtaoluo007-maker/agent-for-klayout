@@ -14,7 +14,7 @@
 |---|---|
 | 操作系统 | 能跑 KLayout 编辑模式。本机是 Windows；`install.ps1` 用 `mklink /J`，需要能在 `%USERPROFILE%\KLayout\salt\` 建目录联接 |
 | KLayout | **0.28 及以上**，编辑模式 `-e`。本机验证 0.30.13。Windows 一般是 `klayout_app.exe`，Linux/macOS 或旧安装可能是 `klayout`。低于 0.28 仍会开侧栏，只在控制台警告 |
-| klink | salt 插件 **0.7.0**，TCP `127.0.0.1:8765` 已起来 |
+| klink | salt 插件 **0.7.0**。第一扇窗口是 TCP `127.0.0.1:8765`；再开一扇用下一个空端口。侧栏只连自己这扇，不会把另一扇的文件认成当前版图 |
 | Python | 系统 **Python 3.12** + `klink` 客户端包（ACP 子进程用，不是 KLayout 自带的 3.11） |
 | 安装源 | 整仓。GitLab 可通后从 `hk-llm/t4-research-projects/agent-for-klayout` 克隆；不通就整仓拷贝。不是 salt 商店 |
 

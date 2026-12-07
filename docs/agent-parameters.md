@@ -11,7 +11,7 @@
 | 宿主 | KLayout 0.28+ 编辑模式（本机验证 0.30.13；低于 0.28 只警告不拒绝） |
 | 侧栏 | `QDockWidget` ACP client |
 | 协议 | ACP v1：`initialize` → `session/new` → `session/prompt` |
-| 版图通道 | klink 0.7.0，`127.0.0.1:8765` |
+| 版图通道 | klink 0.7.0。第一扇 `127.0.0.1:8765`，再开一扇用下一个空端口；侧栏只连自己这扇 |
 | 聊天气泡字体 | Microsoft YaHei UI，16 px（PreferAntialias + PreferNoHinting） |
 | 等宽 | Cascadia Code |
 | 输入框 | 约 60 px；Enter 发送 |

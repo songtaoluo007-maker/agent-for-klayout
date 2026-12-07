@@ -9,15 +9,95 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import re
 from pathlib import Path
 from typing import Any, Optional
+
+# First KLayout listens on 8765. Another window takes the next free port
+# through 8799. Cache only a registry match so a later file in the same
+# window does not retarget the port, and a miss can still resolve next call.
+_RESOLVED_PORT = 0
+
+
+def reset_klink_port_cache() -> None:
+    global _RESOLVED_PORT
+    _RESOLVED_PORT = 0
+
+
+def _parse_port(raw: Any) -> int:
+    try:
+        port = int(str(raw).strip())
+    except (TypeError, ValueError):
+        return 0
+    if 1 <= port <= 65535:
+        return port
+    return 0
+
+
+def _norm_path(path: str) -> str:
+    raw = (path or "").strip()
+    if not raw:
+        return ""
+    try:
+        return os.path.normcase(os.path.abspath(raw))
+    except Exception:
+        return os.path.normcase(raw)
+
+
+def _port_for_layout(layout: str) -> int:
+    try:
+        from klink.mcp.session_registry import SessionRegistry
+    except Exception:
+        return 0
+    try:
+        sessions = SessionRegistry().list_sessions(include_stale=False)
+    except Exception:
+        return 0
+    wanted = _norm_path(layout)
+    ranked = []
+    for rec in sessions:
+        if not isinstance(rec, dict):
+            continue
+        port = _parse_port(rec.get("rpc_port") or rec.get("port") or "")
+        if not port:
+            continue
+        path = _norm_path(str(rec.get("layout_path") or ""))
+        try:
+            seen = float(rec.get("last_seen") or 0)
+        except (TypeError, ValueError):
+            seen = 0.0
+        ranked.append((port, path, seen))
+    if wanted:
+        hits = [item for item in ranked if item[1] == wanted]
+        if not hits:
+            return 0
+        hits.sort(key=lambda item: item[2], reverse=True)
+        return hits[0][0]
+    if len(ranked) == 1:
+        return ranked[0][0]
+    return 0
+
+
+def klink_port() -> int:
+    """TCP port of the KLayout that owns this sidebar, not always 8765."""
+    global _RESOLVED_PORT
+    explicit = _parse_port(os.environ.get("AGENT_CHANNEL_KLINK_PORT") or "")
+    if explicit:
+        return explicit
+    if _RESOLVED_PORT:
+        return _RESOLVED_PORT
+    found = _port_for_layout(os.environ.get("AGENT_CHANNEL_LAYOUT") or "")
+    if found:
+        _RESOLVED_PORT = found
+        return found
+    return 8765
 
 
 def call_klink(method: str, params: Optional[dict] = None, timeout: float = 20.0) -> Any:
     from klink import KLinkClient
 
-    with KLinkClient() as client:
+    with KLinkClient(port=klink_port()) as client:
         return client.call(method, params or {}, timeout=timeout)
 
 

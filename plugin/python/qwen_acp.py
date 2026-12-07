@@ -20,7 +20,7 @@ from klink_bridge import (
     parse_replicate_shapes,
     with_ollama_image,
 )
-from memory_store import MEMORY_POLICY, MemoryStore, digest_from_info, layout_from_params, recall_name_reply
+from memory_store import MEMORY_POLICY, MemoryStore, layout_from_params, recall_name_reply
 from stub_acp import LIMIT_REPLY, StubAgent, _error, _result
 
 PROTOCOL_VERSION = 1
@@ -175,10 +175,7 @@ class QwenAgent(StubAgent):
 
     def _speak_tool_result(self, kind: str, spoken: str, result: Any, user_text: str) -> None:
         if kind == "info" and isinstance(result, dict):
-            self._store.set_digest(digest_from_info(result))
-            raw_file = result.get("file") or ""
-            if raw_file:
-                self._store = self._store.rebind(raw_file)
+            self._store = self._store.apply_info(result)
         question = (user_text or self._last_user or "").strip() or "请根据工具结果说明当前版图。"
         if kind in (
             "web",
