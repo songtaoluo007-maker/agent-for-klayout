@@ -47,12 +47,17 @@ def test_decisions():
     assert decide("local", "highlight") == DECISION_AUTO
     assert decide("local", "selection") == DECISION_AUTO
     assert decide("local", "undo") == DECISION_AUTO
-    assert decide("local", "see") == DECISION_ASK
-    assert decide("local", "replicate") == DECISION_ASK
-    assert decide("local", "web") == DECISION_ASK
-    assert decide("local", "draw_box") == DECISION_ASK
-    assert decide("local", "instance_write") == DECISION_ASK
-    assert decide("local", "transform") == DECISION_ASK
+    assert decide("local", "see") == DECISION_AUTO
+    assert decide("local", "replicate") == DECISION_AUTO
+    assert decide("local", "web") == DECISION_AUTO
+    assert decide("local", "draw_box") == DECISION_AUTO
+    assert decide("local", "draw_polygon") == DECISION_AUTO
+    assert decide("local", "save_gds") == DECISION_AUTO
+    assert decide("local", "instance_write") == DECISION_AUTO
+    assert decide("local", "transform") == DECISION_AUTO
+    assert decide("approve", "see") == DECISION_ASK
+    assert decide("approve", "draw_box") == DECISION_ASK
+    assert decide("approve", "save_gds") == DECISION_ASK
     assert decide("approve", "instance_write") == DECISION_ASK
     assert decide("approve", "project") == DECISION_ASK
     assert decide("approve", "web") == DECISION_ASK

@@ -2,7 +2,7 @@
 
 ## 命题
 
-给每天开 KLayout 的版图师一个**内置对话栏**。人还在画布上，AI 是侧栏助手；工具调用画在图旁边，人点允许才执行。不是把人请到 Grok / Codex / Claude 的对话框里，由外面的 Agent 接管工作流。
+给每天开 KLayout 的版图师一个**内置对话栏**。人还在画布上，AI 是侧栏助手；工具调用画在图旁边。完全本地访问选定后直接执行；审批访问才点允许。不是把人请到 Grok / Codex / Claude 的对话框里，由外面的 Agent 接管工作流。
 
 插件本身不是模型。做好以后仍然要接一个 Agent 后端（本机 `agy acp`、本机 Ollama 千问、Codex、Grok，或离线 stub）。
 
@@ -27,7 +27,7 @@ KLayout GUI
 | ④ 版图 | klink 0.7.0 | hello / layout.info / view.screenshot（视口 PNG，只作辅助判断）/ selection.get / view.zoom_fit / view.zoom_box（选中并集）/ view.highlight / edit.undo | 不重写 klink；不默认把多边形坐标送进 prompt；截图不进 JSONL；不发明客户 PDK；不改 `00_new.gds` 原文件；不开放 `exec.python`；不跑任意终端 |
 | ⑤ 工程文本 | 本机只读沙箱 `project_files` | 从当前 GDS 上溯工程根，ls/read 文本（说明、README、脚本、`.drc`） | 不读 GDS/OAS/截图字节；路径不能出工程根；不是 cmd/powershell |
 
-垂直专家环（grain 0.2.1，不改 L0 `SYSTEM`）：传统版图师心得编进 `plugin/python/craft.py`，控制环按公认开源 Agent 架构拆开——LangGraph 式状态机（card → inspect → place → draw → check）、SWE-agent 式 ACI 按阶段裁工具、Claude 式 skill 检索注入、写入仍人在环上 ASK。心得问答 0 轮模型；圆 / 文字 / 拆阵列 / 把层拿去阵列 在提交前拦住并说明。不是官网手册，不是客户 PDK。链接见 README「参考资料」。
+垂直专家环（grain 0.2.1，不改 L0 `SYSTEM`）：传统版图师心得编进 `plugin/python/craft.py`，控制环按公认开源 Agent 架构拆开——LangGraph 式状态机（card → inspect → place → draw → check）、SWE-agent 式 ACI 按阶段裁工具、Claude 式 skill 检索注入。完全本地访问不再弹允许卡；审批访问的写入仍是人在环上 ASK。心得问答 0 轮模型；圆 / 文字 / 拆阵列 / 把层拿去阵列 在提交前拦住并说明。不是官网手册，不是客户 PDK。链接见 README「参考资料」。
 
 ## 为什么不是只做 MCP
 
@@ -37,8 +37,8 @@ MCP 已经能让外面的对话框驱动 klink。本仓库补的是**宿主**：
 
 1. 打开 KLayout 编辑模式后，右侧整列出现 Agent Channel。KLayout 自带的 Layers / Layer Toolbox 挪到左边（图层与工具箱标签页），不改图层功能、不改 GDS。
 2. 打开后自动接通默认「DeepSeek」（或无密钥时改「本地 stub」）。空状态只显示查询版图 / 看全图 / 读工程；写入配方请打完整胶囊名，不在空状态摊一排按钮。开聊后收起。对话为圆角软卡（用户浅底、AI 白卡），不是直角色块。权限三级：完全本地访问 / 审批访问 / 安全访问。权限旁「配方模式」写同一 `loop_mode`。模型按钮点开为双栏：左选模型，有思考能力的右栏选关/低/高/最强（DeepSeek 官方 `reasoning_effort`）。「添加接口」写入本机 `custom_apis`，走 OpenAI 兼容 Chat Completions。打开后侧栏「思考过程」可展开/收起，不进模型下一轮上下文。杀子进程再接通，同一张 GDS 下「我是谁」仍应记得。「新对话」清空 `session.jsonl`，保留 `memory.json` 事实。
-3. 点快捷句或输入「读一下当前工程源码」/「查询当前版图」/「当前画布里是什么」/「高亮当前视口」。审批模式下出现允许/拒绝；完全本地访问时查图 / 看全图 / 高亮 / 选中 / 读工程 / 撤销直接执行，截图和搜索仍要确认。精确「当前画布里是什么」先截图许可再 1 轮描述；带尾巴的画布问句（例如「你能告诉我当前画布里的是什么东西吗」）仍进模型，不当截图。认项目以工程文本为主，视口截图只作辅助，不把 data_url 送进侧栏或磁盘日志。安全访问拒绝出网和把画面送出本机。
-4. 「高亮」只画视口覆盖层，约 12 秒消失。画矩形/多边形经允许后走 klink `shape.insert_*`，写入当前打开的版图，可撤销，默认不调用 `layout.save_file`。不开放 `exec.python`。
+3. 点快捷句或输入「读一下当前工程源码」/「查询当前版图」/「当前画布里是什么」/「高亮当前视口」。审批模式下出现允许/拒绝；完全本地访问选定后查图、截图、搜索、复刻、画图、放置、存盘都直接执行，中途不再弹卡片。精确「当前画布里是什么」在完全本地下直接截图再描述，审批访问仍先出许可卡；带尾巴的画布问句（例如「你能告诉我当前画布里的是什么东西吗」）仍进模型，不当截图。认项目以工程文本为主，视口截图只作辅助，不把 data_url 送进侧栏或磁盘日志。安全访问拒绝出网和把画面送出本机。
+4. 「高亮」只画视口覆盖层，约 12 秒消失。画矩形/多边形走 klink `shape.insert_*`，写入当前打开的版图，可撤销，默认不调用 `layout.save_file`。完全本地直接写；审批访问先点允许。不开放 `exec.python`。
 5. 点拒绝则版图不变。
 
 ## 本机后端

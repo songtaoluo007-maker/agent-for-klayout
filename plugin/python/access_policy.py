@@ -1,7 +1,10 @@
 """Three access modes for Agent Channel tools.
 
 Modes (user-facing): 完全本地访问 / 审批访问 / 安全访问.
-Not a shell, not exec.python, not GDS writes.
+Not a shell and not exec.python. 完全本地访问 runs the whole task,
+including screenshot, web, replicate, GDS writes, and save, with no
+mid-run permission card. 审批访问 still asks. 安全访问 still blocks
+anything that leaves the machine.
 """
 
 from __future__ import annotations
@@ -34,9 +37,9 @@ _ALIASES = {
     "安全": MODE_SECURE,
 }
 
-# local = stay on this machine: auto-run read + view overlay (no GDS write)
+# local = user already chose full access: no mid-run permission card
 # approve = same tools, but ask first
-# secure = leaves the machine (web, cloud vision) still ask or deny
+# secure = leaves the machine (web, cloud vision) is denied
 BAND_LOCAL = "local"
 BAND_APPROVE = "approve"
 BAND_SECURE = "secure"
@@ -94,14 +97,16 @@ def band_for(kind: str) -> str:
 
 
 def decide(mode: str, kind: str) -> str:
-    """How this tool call is gated in the current mode."""
+    """How this tool call is gated in the current mode.
+
+    完全本地访问 means the user already opted in. Screenshot, search,
+    replicate, draw, place, transform, and save then run without another
+    allow card. 审批访问 still asks for every tool. 安全访问 still denies
+    screenshot, replicate, and web.
+    """
     access = normalize_mode(mode)
     band = band_for(kind)
-    if kind in ("draw_box", "draw_polygon", "save_gds", "instance_write", "transform"):
-        return DECISION_ASK
     if access == MODE_LOCAL:
-        if band == BAND_SECURE or kind == "see":
-            return DECISION_ASK
         return DECISION_AUTO
     if access == MODE_SECURE:
         if band == BAND_SECURE or kind == "see":

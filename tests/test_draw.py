@@ -146,10 +146,14 @@ def test_parse_industrial_brief_refuses_to_invent():
 
 
 def test_draw_always_asks():
-    assert decide("local", "draw_box") == DECISION_ASK
+    assert decide("local", "draw_box") == DECISION_AUTO
+    assert decide("local", "see") == DECISION_AUTO
+    assert decide("local", "save_gds") == DECISION_AUTO
     assert decide("approve", "draw_polygon") == DECISION_ASK
-    assert decide("local", "instance_write") == DECISION_ASK
-    assert decide("local", "transform") == DECISION_ASK
+    assert decide("approve", "see") == DECISION_ASK
+    assert decide("local", "instance_write") == DECISION_AUTO
+    assert decide("local", "transform") == DECISION_AUTO
+    assert decide("approve", "transform") == DECISION_ASK
     assert decide("local", "zoom") == DECISION_AUTO
 
 
@@ -200,7 +204,7 @@ def test_parse_replicate_shapes_um_and_px():
 
 
 def test_replicate_asks_and_secure_denies():
-    assert decide("local", "replicate") == DECISION_ASK
+    assert decide("local", "replicate") == DECISION_AUTO
     assert decide("approve", "replicate") == DECISION_ASK
     assert decide("secure", "replicate") == DECISION_DENY
 

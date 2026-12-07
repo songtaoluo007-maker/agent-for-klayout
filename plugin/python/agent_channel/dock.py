@@ -1192,7 +1192,7 @@ class AgentChannelWidget(pya.QWidget):
             composer,
             100,
             140,
-            "访问权限",
+            "完全本地：选定后整段任务直接做完，不再弹允许。审批：每一步都问。安全：不出网、不送画面。",
             self._toggle_access_picker,
         )
         try:
