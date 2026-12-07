@@ -77,3 +77,79 @@ def test_markdown_inserts_soft_breaks_for_long_tokens_and_narrow_tables():
     assert "\u200b" in html
     assert "font-size:12px" in html
     assert "width='33%'" in html
+
+
+def test_composer_enter_key_handles_pya_property_modifiers():
+    # Regression test: in KLayout pya, QKeyEvent.modifiers is a non-callable property with .to_i().
+    pya_mod = sys.modules["pya"]
+
+    class _FakePlainTextEdit:
+        def __init__(self, parent=None):
+            self.super_keys = []
+
+        def setObjectName(self, _n): pass
+        def setFont(self, _f): pass
+        def setPlaceholderText(self, _t): pass
+        def setMinimumHeight(self, _h): pass
+        def setMaximumHeight(self, _h): pass
+        def setAcceptDrops(self, _b): pass
+        def toPlainText(self): return "hello"
+        def keyPressEvent(self, ev): self.super_keys.append(ev)
+
+    class _FakeLabel:
+        def __init__(self, *_a): pass
+        def setObjectName(self, _n): pass
+        def setFont(self, _f): pass
+        def setWordWrap(self, _b): pass
+        def setStyleSheet(self, _s): pass
+        def setAttribute(self, *_a): pass
+        def setAlignment(self, _a): pass
+        def setGeometry(self, *_a): pass
+        def setVisible(self, _v): pass
+
+    class _FakeFlag:
+        def __init__(self, value: int):
+            self._v = value
+
+        def to_i(self) -> int:
+            return self._v
+
+    class _FakeQt:
+        ShiftModifier = _FakeFlag(0x02000000)
+        ControlModifier = _FakeFlag(0x04000000)
+        Key_Return = _FakeFlag(0x01000004)
+        Key_Enter = _FakeFlag(0x01000005)
+        Key_V = _FakeFlag(0x56)
+
+    pya_mod.QPlainTextEdit = _FakePlainTextEdit
+    pya_mod.QLabel = _FakeLabel
+    pya_mod.QFont = type("_FakeFont", (), {})
+    pya_mod.Qt = _FakeQt
+
+    from agent_channel.ui.composer import ComposerInput
+
+    sent = []
+    inp = ComposerInput(lambda: sent.append("sent"))
+
+    class _FakeEvent:
+        def __init__(self, key_val: int, mod_val: int):
+            self._key = key_val
+            self.modifiers = _FakeFlag(mod_val)  # Non-callable property, just like KLayout pya!
+            self.accepted = False
+
+        def key(self):
+            return self._key
+
+        def accept(self):
+            self.accepted = True
+
+    ev_enter = _FakeEvent(0x01000004, 0)
+    inp.keyPressEvent(ev_enter)
+    assert sent == ["sent"]
+    assert ev_enter.accepted is True
+    assert len(inp.super_keys) == 0
+
+    ev_shift_enter = _FakeEvent(0x01000004, 0x02000000)
+    inp.keyPressEvent(ev_shift_enter)
+    assert sent == ["sent"]  # Shift+Enter does NOT send, passes through to newline
+    assert len(inp.super_keys) == 1

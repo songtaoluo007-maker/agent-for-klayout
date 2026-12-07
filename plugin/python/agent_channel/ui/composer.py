@@ -11,6 +11,21 @@ import pya
 from .theme import chat_qfont, enable_radius, qt_enum, qt_get
 
 
+def _to_int_flag(val, fallback: int = 0) -> int:
+    if val is None:
+        return fallback
+    to_i = getattr(val, "to_i", None)
+    if callable(to_i):
+        try:
+            return int(to_i())
+        except Exception:
+            pass
+    try:
+        return int(val)
+    except Exception:
+        return fallback
+
+
 class ComposerInput(pya.QPlainTextEdit):
     """Multi-line input: Enter sends, Shift+Enter adds newline, Ctrl+V pastes images/files.
 
@@ -102,18 +117,19 @@ class ComposerInput(pya.QPlainTextEdit):
 
     def keyPressEvent(self, event):
         try:
-            key = event.key()
-            mods = int(event.modifiers())
-            shift = int(qt_enum(pya.Qt, "KeyboardModifier", "ShiftModifier", 0x02000000))
-            ctrl = int(qt_enum(pya.Qt, "KeyboardModifier", "ControlModifier", 0x04000000))
-            ret = qt_enum(pya.Qt, "Key", "Key_Return", 0x01000004)
-            ent = qt_enum(pya.Qt, "Key", "Key_Enter", 0x01000005)
-            key_v = qt_enum(pya.Qt, "Key", "Key_V", 0x56)
+            key = _to_int_flag(qt_get(event, "key", 0), 0)
+            # In KLayout pya, event.modifiers is a property (Qt_QFlags_KeyboardModifier), not a method!
+            mods = _to_int_flag(qt_get(event, "modifiers", 0), 0)
+            shift = _to_int_flag(qt_enum(pya.Qt, "KeyboardModifier", "ShiftModifier", 0x02000000), 0x02000000)
+            ctrl = _to_int_flag(qt_enum(pya.Qt, "KeyboardModifier", "ControlModifier", 0x04000000), 0x04000000)
+            ret = _to_int_flag(qt_enum(pya.Qt, "Key", "Key_Return", 0x01000004), 0x01000004)
+            ent = _to_int_flag(qt_enum(pya.Qt, "Key", "Key_Enter", 0x01000005), 0x01000005)
+            key_v = _to_int_flag(qt_enum(pya.Qt, "Key", "Key_V", 0x56), 0x56)
             if (mods & ctrl) and key == key_v and self._on_paste is not None:
                 if self._on_paste():
                     event.accept()
                     return
-            if key in (ret, ent) and not (mods & shift):
+            if key in (ret, ent, 0x01000004, 0x01000005) and not (mods & shift):
                 event.accept()
                 self._on_send()
                 return
@@ -133,7 +149,8 @@ class ComposerInput(pya.QPlainTextEdit):
     def dropEvent(self, event):
         if self._on_paste is not None:
             try:
-                if self._on_paste(event.mimeData()):
+                md = qt_get(event, "mimeData", None)
+                if md is not None and self._on_paste(md):
                     event.acceptProposedAction()
                     return
             except Exception:

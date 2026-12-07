@@ -778,7 +778,7 @@ class _AskOptionRow(pya.QFrame):
     def mouseReleaseEvent(self, event):
         try:
             left_btn = qt_enum(pya.Qt, "MouseButton", "LeftButton", 1)
-            btn = event.button() if callable(getattr(event, "button", None)) else None
+            btn = qt_get(event, "button", None)
             if btn is None or btn == left_btn:
                 event.accept()
                 self._on_pick(self._label)

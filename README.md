@@ -82,5 +82,49 @@ python -m pytest tests -v
 - 绝不开放 `exec.python` 或系统终端；密钥绝不写入仓库或 `grain.xml`。
 - 默认可撤销、**默认不存盘**；仅在用户明确要求保存/导出时才执行 `save_layout`。
 - 绝不凭空编造客户 PDK 工艺规则；删除与存盘在审批模式下强制人工确认。
+- 非独立工程目录（如 `Downloads` / `Desktop` / 杂项目录）自动启用严格过滤，仅读取版图伴生文件，拒绝读取无关个人文件或敏感凭据。
 
-更多架构设计细节见 [docs/architecture.md](docs/architecture.md)。
+更多架构设计细节见 [docs/architecture.md](docs/architecture.md) 与 [docs/capability-boundary.md](docs/capability-boundary.md)。
+
+---
+
+## 参考资料与架构致谢
+
+v3 架构综合吸收了业界顶尖开源 AI Agent 工程实践、KLayout/EDA 垂直自动化项目，以及传统人类资深版图设计师的核心工作流心法：
+
+### 1. 开源 Agent 架构、流式协议与推理规范
+
+| 参考项目 / 文档 | 链接 | 本项目实际借鉴与落地 |
+|---|---|---|
+| **Anthropic — Building Effective Agents** | https://www.anthropic.com/engineering/building-effective-agents | 砍掉脆弱的硬编码状态机（`v2` JobCard / 正则拦截），回归「强模型 + 单一高杠杆自主主环 + 清晰工具契约」架构。 |
+| **Claude Agent SDK (Python / TypeScript)** | https://github.com/anthropics/claude-agent-sdk-python | 固定静态 L0 System Prompt 以稳定前缀 KV-Cache、动态工作区上下文尾置注入、L1 工具结果折叠与 L2 上下文压缩、`update_plan` 进度外化与渐进式领域 Skill 加载。 |
+| **OpenCode** | https://github.com/anomalyco/opencode | 模型无关（Model-Agnostic）的统一 Provider 抽象、原生 SSE 逐 Token 流式输出与可中断会话模型。 |
+| **OpenHands (Software Agent SDK)** | https://github.com/All-Hands-AI/OpenHands | 强类型 Event Stream 与 Action/Observation 契约、按风险等级标注工具元数据（`read`/`view`/`mutate`/`destructive`/`persist`/`external`）并统一收口权限与审计。 |
+| **ACP — Agent Client Protocol** | https://github.com/agentclientprotocol/agent-client-protocol | 宿主 UI（KLayout Qt 侧栏）与 Agent 运行时子进程解耦的标准 JSON-RPC stdio 协议，支持 `session/update`、`session/request_permission`、`session/cancel` 优雅中断与交互式问答卡。 |
+| **AG-UI — Agent-User Interaction Protocol** | https://github.com/ag-ui-protocol/ag-ui | 面向人类协作的流式对话 UI 交互范式：可折叠思考耗时条、只读工具聚合抽屉、内联画布高亮预览审批卡与本轮 Checkpoint 一键回滚。 |
+| **DeepSeek API — Thinking Mode** | https://api-docs.deepseek.com/guides/thinking_mode | 原生流式解析 `reasoning_content` + `content` + 增量 `tool_calls`，严格遵循 Interleaved Thinking（轮内保留思考链、跨轮自动剥离历史思考链）。 |
+| **Model Context Protocol (MCP)** | https://modelcontextprotocol.io/ | `klink_mcp.py` 从同一声明式工具注册表自动导出 MCP 工具，供外部 Agent 客户端复用。 |
+
+### 2. KLayout / EDA 垂直 AI Agent 与参数化生态
+
+| 参考项目 | 链接 | 本项目实际借鉴与落地 |
+|---|---|---|
+| **klayout-klink** | https://github.com/klinkdev2026/klayout-klink | 本项目直接对接的 KLayout 实时 RPC 内核（Geometry-first 端口/锚点/占用查询、原子事务写入、PCell、布尔、DRC、视觉截图与撤销栈）。 |
+| **klayout-tools (`klt`)** | https://github.com/2AMLogic/klayout-tools | JSON-first 双通道工具返回（给模型的紧凑结构化 JSON + 给 UI 的简洁摘要）、将 DRC/几何检查作为一等闭环验证工具、统一工具表导出 MCP。 |
+| **KlayoutClaw** | https://github.com/caidish/KlayoutClaw | 面向微纳器件/版图的多模态 Agent 思路：将程序化几何生成与视口截图视觉核对结合，形成「绘制 → 缩放巡检 → 纠偏」闭环。 |
+| **gdsfactory** | https://github.com/gdsfactory/gdsfactory | 组件化与确定性参数化原语思想：LLM 负责设计规划与参数决策，Python 参数化引擎（`draw_parametric` + `geometry_compute`）负责网格对齐与高精度坐标生成。 |
+
+### 3. 传统人类资深 KLayout / IC / 光子 / MEMS 版图设计师经验与官方文档
+
+我们将人类资深版图师的 6 步工作法（**摸底 → 规划/澄清 → Cell-First 层次架构 → 网格对齐参数绘制 → 碰撞/视觉/DRC 多维自检 → 可逆安全交付**）浓缩为 8 条核心铁律写入 [designer_tenets.py](plugin/python/agent_core/knowledge/designer_tenets.py) 与 [skills.py](plugin/python/agent_core/knowledge/skills.py)，核心工程规范参考如下：
+
+- **KLayout 官方用户手册（编辑模式、网格吸附与层次管理）**：https://www.klayout.de/doc-qt5/manual/index.html
+  - 对应实践：区分查看/编辑模式；动笔前确认 `dbu` 与制造网格且中途不改 `dbu`；通过层次显示深度控制大图性能；重复结构强制 **Cell-First**（独立子 Cell + 合理局部原点 + 实例/阵列复用）而非扁平复制。
+- **KLayout PCell 编程与静态固化指南**：https://www.klayout.de/doc-qt5/programming/python.html & https://www.klayout.de/doc-qt5/about/basic_lib.html
+  - 对应实践：圆、环、弧、倒角路径与掩模文字优先调用标准 `Basic` PCell 或确定性参数原语；流片/掩模交付前支持一键静态固化（`convert_to_static`），避免下游掩模工具不兼容动态 PCell。
+- **KLayout DRC 规则引擎与层次化检查参考**：https://www.klayout.de/doc-qt5/about/drc_ref.html
+  - 对应实践：优先使用层次化 `deep` 模式和局部区域快速检查，区分项目正式 `.drc` 规则集与临时快速线宽/间距检查，绝不凭空编造晶圆厂 PDK 规则。
+- **KLayout 官方社区论坛（一线版图工程师实战问答）**：https://www.klayout.de/forum/
+  - 对应实践：围绕 off-grid 报错排查、布尔运算（`Region` AND/OR/XOR/NOT）、护环/过孔阵列封装、图层映射（`.lyp`）与大版图避让规划的真实工程经验。
+- **开源 PDK 版图与 KLayout DRC 实战参考（SkyWater SKY130 / GlobalFoundries GF180MCU）**：https://github.com/google/skywater-pdk & https://github.com/google/gf180mcu-pdk
+  - 对应实践：模拟/TEG 测试结构（焊盘开窗、护环、过孔阵、金属密度）与硅光/MEMS 领域插件化技能包（[skills.py](plugin/python/agent_core/knowledge/skills.py)）的通用版图规范提炼。
