@@ -83,15 +83,16 @@ def test_rejects_escape_and_gds():
     assert "HEADER" not in body
 
 
-def _run_stub(messages, env_extra=None, timeout=12):
+def _run_v3_acp(messages, env_extra=None, timeout=12):
     env = os.environ.copy()
     env["PYTHONUNBUFFERED"] = "1"
     env["AGENT_CHANNEL_SKIP_KLINK"] = "1"
     env["AGENT_CHANNEL_LAYOUT"] = str(GDS)
+    env["AGENT_CHANNEL_DEEPSEEK_FAKE"] = "已根据工具结果整理说明。"
     if env_extra:
         env.update(env_extra)
     proc = subprocess.Popen(
-        [sys.executable, "-u", str(PY_DIR / "stub_acp.py")],
+        [sys.executable, "-u", str(PY_DIR / "agent_core" / "acp_server.py")],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -99,18 +100,28 @@ def _run_stub(messages, env_extra=None, timeout=12):
         encoding="utf-8",
         cwd=str(PY_DIR),
         env=env,
+        bufsize=1,
     )
-    payload = "".join(json.dumps(m, ensure_ascii=False) + "\n" for m in messages)
-    out, err = proc.communicate(payload, timeout=timeout)
     lines = []
-    for line in out.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            lines.append(json.loads(line))
-        except json.JSONDecodeError:
-            pass
+    try:
+        for msg in messages:
+            proc.stdin.write(json.dumps(msg, ensure_ascii=False) + "\n")
+            proc.stdin.flush()
+        while True:
+            line = proc.stdout.readline()
+            if not line:
+                break
+            try:
+                parsed = json.loads(line)
+                lines.append(parsed)
+                if parsed.get("id") == 3:
+                    break
+            except json.JSONDecodeError:
+                pass
+    finally:
+        proc.kill()
+        err = proc.stderr.read() if proc.stderr else ""
+        proc.wait(timeout=3)
     return lines, err, proc.returncode
 
 
@@ -128,7 +139,7 @@ def _handshake(prompt, access="approve"):
             "id": 3,
             "method": "session/prompt",
             "params": {
-                "sessionId": "sess_stub_1",
+                "sessionId": "sess_v3_test",
                 "layoutPath": str(GDS),
                 "accessMode": access,
                 "prompt": [{"type": "text", "text": prompt}],
@@ -137,39 +148,49 @@ def _handshake(prompt, access="approve"):
     ]
 
 
-def _agent_text(lines):
+def _tool_summaries(lines):
     bits = []
     for msg in lines:
         if msg.get("method") != "session/update":
             continue
         upd = (msg.get("params") or {}).get("update") or {}
-        if upd.get("sessionUpdate") != "agent_message_chunk":
-            continue
-        content = upd.get("content") or {}
-        if isinstance(content, dict):
-            bits.append(content.get("text") or "")
-    return "".join(bits)
+        if upd.get("sessionUpdate") == "tool_call_update":
+            if upd.get("summary"):
+                bits.append(str(upd["summary"]))
+            if upd.get("detail"):
+                bits.append(str(upd["detail"]))
+    return "\n".join(bits)
 
 
 def test_local_mode_reads_without_permission():
-    lines, err, code = _run_stub(_handshake("读一下当前工程源码", "local"))
+    lines, err, _code = _run_v3_acp(
+        _handshake("读一下当前工程源码", "local"),
+        env_extra={"AGENT_CHANNEL_FAKE_TOOLS": "project_read"},
+    )
     assert not any(m.get("method") == "session/request_permission" for m in lines), (lines, err)
-    text = _agent_text(lines)
-    assert "说明-同层重叠修复.md" in text or "同一层" in text, (text, err)
-    assert "data:image" not in text
+    blob = _tool_summaries(lines)
+    assert "说明-同层重叠修复.md" in blob or "klayout-panel" in blob, (blob, err)
+    assert "data:image" not in blob
     assert any(m.get("id") == 3 and (m.get("result") or {}).get("stopReason") == "end_turn" for m in lines)
 
 
 def test_approve_mode_asks_permission():
     proc = subprocess.Popen(
-        [sys.executable, "-u", str(PY_DIR / "stub_acp.py")],
+        [sys.executable, "-u", str(PY_DIR / "agent_core" / "acp_server.py")],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
         encoding="utf-8",
         cwd=str(PY_DIR),
-        env={**os.environ, "PYTHONUNBUFFERED": "1", "AGENT_CHANNEL_SKIP_KLINK": "1", "AGENT_CHANNEL_LAYOUT": str(GDS)},
+        env={
+            **os.environ,
+            "PYTHONUNBUFFERED": "1",
+            "AGENT_CHANNEL_SKIP_KLINK": "1",
+            "AGENT_CHANNEL_LAYOUT": str(GDS),
+            "AGENT_CHANNEL_DEEPSEEK_FAKE": "已拒绝。",
+            "AGENT_CHANNEL_FAKE_TOOLS": "project_read",
+        },
         bufsize=1,
     )
     try:
@@ -211,14 +232,21 @@ def test_approve_mode_asks_permission():
         assert saw
     finally:
         proc.kill()
+        proc.wait(timeout=3)
 
 
 def test_secure_mode_denies_web():
-    lines, err, code = _run_stub(_handshake("搜索 KLayout 文档", "secure"))
+    lines, err, _code = _run_v3_acp(
+        _handshake("搜索 KLayout 文档", "secure"),
+        env_extra={
+            "AGENT_CHANNEL_FAKE_TOOLS": "web_search",
+            "AGENT_CHANNEL_FAKE_TOOL_ARGS": '{"query":"KLayout"}',
+        },
+    )
     assert not any(m.get("method") == "session/request_permission" for m in lines), (lines, err)
-    text = _agent_text(lines)
-    assert "安全访问" in text, (text, err)
-    assert "不上网" in text or "不出网" in text
+    blob = _tool_summaries(lines)
+    assert "安全访问" in blob, (blob, err)
+    assert "不上网" in blob or "不出网" in blob
 
 
 if __name__ == "__main__":

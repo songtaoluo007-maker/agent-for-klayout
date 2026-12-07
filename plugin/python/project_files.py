@@ -107,6 +107,83 @@ def _score_root(folder: Path) -> int:
     return score
 
 
+_GENERIC_DIR_NAMES = {
+    "downloads", "desktop", "documents", "onedrive", "tmp", "temp",
+    "下载", "桌面", "文档",
+}
+_LAYOUT_SIDE_EXTS = {".drc", ".lydrc", ".lyp", ".lyt", ".lym", ".lef", ".def", ".lvs", ".lylvs"}
+_LAYOUT_EXACT_NAMES = {
+    "klayout_tech.json", "tech_profile.json", "klayout_agent.md",
+    "layermap.txt", "layermap.json", "layers.json", "layers.txt",
+}
+_LAYOUT_DOC_KEYWORDS = (
+    "drc", "lvs", "pdk", "layermap", "layer_map", "klayout", "gds", "oas",
+    "mask", "panel", "pad", "via", "版图", "工艺", "图层", "层定义", "线宽", "间距",
+)
+_SENSITIVE_OR_NOISE = (
+    "desktop.ini", "thumbs.db", ".ds_store",
+    "recovery", "secret", "password", "passwd", "credential", "api_key", "apikey",
+    "private_key", "id_rsa", "id_ed25519", "cookie", "proxy_list",
+)
+
+
+def _is_sensitive_or_noise_file(name: str) -> bool:
+    low = (name or "").strip().lower()
+    if not low:
+        return True
+    if low == ".env" or low.startswith(".env.") or low.endswith((".pem", ".key", ".p12", ".pfx")):
+        return True
+    return any(tok in low for tok in _SENSITIVE_OR_NOISE)
+
+
+def _is_generic_user_dir(folder: Path) -> bool:
+    try:
+        resolved = _norm(folder)
+        if resolved.parent == resolved:
+            return True
+        home = _norm(Path.home())
+        if resolved == home:
+            return True
+        if resolved.name.lower() in _GENERIC_DIR_NAMES:
+            return True
+    except Exception:
+        return False
+    return False
+
+
+_PROJECT_ROOT_MARKERS = {".git", ".klayout-agent", "grain.xml", "klayout_tech.json", "tech_profile.json", "klayout_agent.md"}
+
+
+def _is_recognized_project(folder: Path) -> bool:
+    if _is_generic_user_dir(folder):
+        return False
+    try:
+        names = {p.name for p in folder.iterdir()}
+    except OSError:
+        return False
+    lower = {n.lower() for n in names}
+    if lower & _PROJECT_ROOT_MARKERS:
+        return True
+    return _score_root(folder) >= 3
+
+
+def _matches_layout_sidecar(rel: str, gds_stem: str = "") -> bool:
+    p = Path(rel)
+    ext = p.suffix.lower()
+    low = p.name.lower()
+    if _is_sensitive_or_noise_file(p.name):
+        return False
+    if ext in _LAYOUT_SIDE_EXTS:
+        return True
+    if low in _LAYOUT_EXACT_NAMES:
+        return True
+    if gds_stem and len(gds_stem) >= 4 and gds_stem.lower() in low:
+        return True
+    if ext in (".md", ".txt", ".json", ".yml", ".yaml", ".csv", ".py") and any(k in low for k in _LAYOUT_DOC_KEYWORDS):
+        return True
+    return False
+
+
 def find_project_root(layout_path: str) -> Optional[Path]:
     raw = (layout_path or "").strip()
     if not raw or raw.lower() in ("unsaved",):
@@ -119,9 +196,13 @@ def find_project_root(layout_path: str) -> Optional[Path]:
         start = start.parent
     if not start.exists():
         return None
+    if _is_generic_user_dir(start):
+        return start
     cur = start
     best = (start, _score_root(start))
     for _ in range(4):
+        if _is_generic_user_dir(cur):
+            break
         score = _score_root(cur)
         if score >= 3:
             return cur
@@ -149,11 +230,12 @@ def _rel(root: Path, path: Path) -> str:
         return path.name
 
 
-def list_project_files(root: Path, limit: int = MAX_LIST) -> list[str]:
+def list_project_files(root: Path, limit: int = MAX_LIST, *, gds_stem: str = "") -> list[str]:
     root = _norm(root)
     out: list[str] = []
     if not root.is_dir():
         return out
+    strict_sidecar = not _is_recognized_project(root)
 
     def walk(folder: Path, depth: int) -> None:
         if len(out) >= limit:
@@ -170,6 +252,8 @@ def list_project_files(root: Path, limit: int = MAX_LIST) -> list[str]:
                 if name not in (".gitignore",):
                     continue
             if item.is_dir():
+                if strict_sidecar:
+                    continue
                 rel = _rel(root, item) + "/"
                 if rel not in out:
                     out.append(rel)
@@ -183,17 +267,20 @@ def list_project_files(root: Path, limit: int = MAX_LIST) -> list[str]:
                         for child in nested:
                             if added >= 8 or len(out) >= limit:
                                 break
-                            if child.is_file() and child.suffix.lower() not in SKIP_EXTS:
+                            if child.is_file() and child.suffix.lower() not in SKIP_EXTS and not _is_sensitive_or_noise_file(child.name):
                                 out.append(_rel(root, child))
                                 added += 1
                     continue
                 walk(item, depth + 1)
                 continue
             ext = item.suffix.lower()
-            if ext in SKIP_EXTS:
+            if ext in SKIP_EXTS or _is_sensitive_or_noise_file(name):
                 continue
             if ext in TEXT_EXTS or item.name.lower() in ("makefile", "license"):
-                out.append(_rel(root, item))
+                rel = _rel(root, item)
+                if strict_sidecar and not _matches_layout_sidecar(rel, gds_stem=gds_stem):
+                    continue
+                out.append(rel)
 
     walk(root, 0)
     return out[:limit]
@@ -240,6 +327,8 @@ def read_project_file(root: Path, rel: str, limit: int = MAX_FILE_BYTES) -> tupl
         return rel, "[拒绝：路径不在当前工程内]"
     if not path.is_file():
         return rel, "[不是文件]"
+    if _is_sensitive_or_noise_file(path.name):
+        return rel, "[拒绝：敏感或系统噪声文件，不予读取]"
     ext = path.suffix.lower()
     if ext in SKIP_EXTS:
         return rel, "[跳过二进制或版图文件]"
@@ -312,7 +401,9 @@ def inspect_project(layout_path: str, user_text: str = "") -> tuple[dict, str]:
             "不会跑终端，也不会读 GDS 坐标。"
         )
         return payload, spoken
-    listed = list_project_files(root)
+    gds_stem = Path(layout_path).stem if layout_path else ""
+    strict_sidecar = not _is_recognized_project(root)
+    listed = list_project_files(root, gds_stem=gds_stem)
     picks = _pick_key_files(listed, user_text)
     reads = []
     used = 0
@@ -340,12 +431,14 @@ def inspect_project(layout_path: str, user_text: str = "") -> tuple[dict, str]:
     gds_name = Path(layout_path).name if layout_path else ""
     lines = [
         "**工程文本（主依据）**",
-        "- 工程根：`%s`" % root.name,
+        "- 工程根：`%s`%s" % (root.name, "（非独立版图工程目录，已启用严格过滤，仅检索与本 GDS 相关的 .drc / 图层表 / 版图文档）" if strict_sidecar else ""),
         "- 当前 GDS：`%s`" % (gds_name or "（未保存）"),
         "- 只读文本，没有多边形坐标，没有跑终端。",
         "",
         "**目录（节选）**",
     ]
+    if not listed:
+        lines.append("- （该目录下未发现与本 GDS 配套的 .drc / 图层表 / 版图说明文档）")
     for rel in listed[:40]:
         lines.append("- `%s`" % rel)
     if len(listed) > 40:

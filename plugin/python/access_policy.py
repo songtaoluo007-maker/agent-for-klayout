@@ -1,7 +1,10 @@
 """Three access modes for Agent Channel tools.
 
 Modes (user-facing): 完全本地访问 / 审批访问 / 安全访问.
-Not a shell, not exec.python, not GDS writes.
+Not a shell and not exec.python. 完全本地访问 runs the whole task,
+including screenshot, web, replicate, GDS writes, and save, with no
+mid-run permission card. 审批访问 still asks. 安全访问 still blocks
+anything that leaves the machine.
 """
 
 from __future__ import annotations
@@ -34,9 +37,9 @@ _ALIASES = {
     "安全": MODE_SECURE,
 }
 
-# local = stay on this machine: auto-run read + view overlay (no GDS write)
+# local = user already chose full access: no mid-run permission card
 # approve = same tools, but ask first
-# secure = leaves the machine (web, cloud vision) still ask or deny
+# secure = leaves the machine (web, cloud vision) is denied
 BAND_LOCAL = "local"
 BAND_APPROVE = "approve"
 BAND_SECURE = "secure"
@@ -44,6 +47,8 @@ BAND_SECURE = "secure"
 TOOL_BANDS = {
     "project": BAND_LOCAL,
     "info": BAND_LOCAL,
+    "read": BAND_LOCAL,
+    "view": BAND_APPROVE,
     "selection": BAND_APPROVE,
     "zoom": BAND_APPROVE,
     "zoom_sel": BAND_APPROVE,
@@ -51,8 +56,12 @@ TOOL_BANDS = {
     "see": BAND_APPROVE,
     "undo": BAND_APPROVE,
     "web": BAND_SECURE,
+    "external": BAND_SECURE,
     "draw_box": BAND_APPROVE,
     "draw_polygon": BAND_APPROVE,
+    "mutate": BAND_APPROVE,
+    "destructive": BAND_APPROVE,
+    "persist": BAND_APPROVE,
     "save_gds": BAND_APPROVE,
     "instance_write": BAND_APPROVE,
     "transform": BAND_APPROVE,
@@ -94,14 +103,16 @@ def band_for(kind: str) -> str:
 
 
 def decide(mode: str, kind: str) -> str:
-    """How this tool call is gated in the current mode."""
+    """How this tool call is gated in the current mode.
+
+    完全本地访问 means the user already opted in. Screenshot, search,
+    replicate, draw, place, transform, and save then run without another
+    allow card. 审批访问 still asks for every tool. 安全访问 still denies
+    screenshot, replicate, and web.
+    """
     access = normalize_mode(mode)
     band = band_for(kind)
-    if kind in ("draw_box", "draw_polygon", "save_gds", "instance_write", "transform"):
-        return DECISION_ASK
     if access == MODE_LOCAL:
-        if band == BAND_SECURE or kind == "see":
-            return DECISION_ASK
         return DECISION_AUTO
     if access == MODE_SECURE:
         if band == BAND_SECURE or kind == "see":
@@ -322,3 +333,40 @@ def save_custom_api(entry: dict, path: Optional[Path] = None) -> str:
     data["custom_apis"] = rows
     _write_config(cfg, data)
     return ident
+
+
+LOOP_V1 = "v1"
+LOOP_V2 = "v2"
+
+
+def normalize_loop_mode(raw: Optional[str]) -> str:
+    key = str(raw or "").strip().lower()
+    if key in (LOOP_V1, LOOP_V2):
+        return key
+    return LOOP_V1
+
+
+def load_loop_mode(path: Optional[Path] = None, profile: Optional[str] = None) -> str:
+    """AGENT_CHANNEL_LOOP → config.json loop_mode → profile default.
+
+    Builtin DeepSeek (`deepseek`) falls back to v2; Qwen / stub / agy / custom_* stay v1.
+    """
+    env = str(os.environ.get("AGENT_CHANNEL_LOOP") or "").strip().lower()
+    if env in (LOOP_V1, LOOP_V2):
+        return env
+    raw = _read_config(path).get("loop_mode")
+    key = str(raw or "").strip().lower()
+    if key in (LOOP_V1, LOOP_V2):
+        return key
+    ident = str(profile or "").strip().lower()
+    if ident == "deepseek":
+        return LOOP_V2
+    return LOOP_V1
+
+
+def save_loop_mode(mode: str, path: Optional[Path] = None) -> None:
+    """Write only loop_mode. Leave api_key and other keys untouched."""
+    cfg = Path(path) if path is not None else _config_path()
+    data = _read_config(cfg)
+    data["loop_mode"] = normalize_loop_mode(mode)
+    _write_config(cfg, data)

@@ -1,23 +1,25 @@
-"""Resolve Agent subprocess commands. The dock never embeds a model."""
+"""Resolve Agent subprocess commands for KLayout Vertical Agent v3."""
 
 from __future__ import annotations
 
-import os
-import shutil
 from datetime import datetime
+import os
 from pathlib import Path
+import shutil
 
 KNOWN_MODEL_LABELS = {
     "deepseek-flash": "DeepSeek V4.1 Flash",
     "deepseek-v4-flash": "DeepSeek V4.1 Flash",
     "deepseek-v4-flash-vision-exp": "DeepSeek V4.1 Flash",
     "deepseek-v4-pro": "DeepSeek V4 Pro",
+    "deepseek-reasoner": "DeepSeek Reasoner",
     "qwen2.5vl:3b": "千问 qwen2.5vl:3b",
 }
 
 PLUGIN_PYTHON = Path(__file__).resolve().parent.parent
 GRAIN_ROOT = PLUGIN_PYTHON.parent
 REPO_CANDIDATE = GRAIN_ROOT.parent
+ACP_SERVER_SCRIPT = PLUGIN_PYTHON / "agent_core" / "acp_server.py"
 
 
 def system_python() -> str:
@@ -61,9 +63,7 @@ def klink_mcp_server() -> dict:
 
 def _openai_compat_spec(ident: str, short: str, thinking: bool, model: str = "") -> dict:
     model = str(model or "").strip()
-    label = KNOWN_MODEL_LABELS.get(model) or (
-        ("%s · %s" % (short, model)) if model else short
-    )
+    label = KNOWN_MODEL_LABELS.get(model) or (("%s · %s" % (short, model)) if model else short)
     return {
         "id": ident,
         "title": short,
@@ -71,7 +71,7 @@ def _openai_compat_spec(ident: str, short: str, thinking: bool, model: str = "")
         "label": label,
         "model": model,
         "program": system_python(),
-        "args": ["-u", str(PLUGIN_PYTHON / "deepseek_acp.py")],
+        "args": ["-u", str(ACP_SERVER_SCRIPT)],
         "cwd": workspace_cwd(),
         "mcp": False,
         "thinking": bool(thinking),
@@ -102,42 +102,32 @@ def list_backends() -> list:
     builtin = [
         {
             "id": "deepseek",
-            "title": "DeepSeek V4.1 Flash（中国开放 API · deepseek-flash）",
+            "title": "DeepSeek V4.1 Flash（流式 + 思考）",
             "short": "DeepSeek",
             "label": "DeepSeek V4.1 Flash",
             "model": "deepseek-flash",
             "program": system_python(),
-            "args": ["-u", str(PLUGIN_PYTHON / "deepseek_acp.py")],
+            "args": ["-u", str(ACP_SERVER_SCRIPT)],
             "cwd": workspace_cwd(),
             "mcp": False,
             "thinking": True,
-        },
-        {
-            "id": "stub",
-            "title": "本地 stub（离线初版）",
-            "short": "本地 stub",
-            "label": "本地 stub",
-            "program": system_python(),
-            "args": ["-u", str(PLUGIN_PYTHON / "stub_acp.py")],
-            "cwd": workspace_cwd(),
-            "mcp": False,
-            "thinking": False,
+            "env": {"AGENT_CHANNEL_API_PROFILE": "deepseek"},
         },
         {
             "id": "qwen",
-            "title": "千问 本地（Ollama qwen2.5vl:3b / CPU）",
+            "title": "千问 本地（Ollama qwen2.5vl:3b）",
             "short": "千问 本地",
             "label": "千问 qwen2.5vl:3b",
             "model": "qwen2.5vl:3b",
             "program": system_python(),
-            "args": ["-u", str(PLUGIN_PYTHON / "qwen_acp.py")],
+            "args": ["-u", str(ACP_SERVER_SCRIPT), "--ollama"],
             "cwd": workspace_cwd(),
             "mcp": False,
             "thinking": False,
         },
         {
             "id": "agy",
-            "title": "agy acp（Antigravity）",
+            "title": "Antigravity（agy acp + 全量 KLayout MCP）",
             "short": "Antigravity",
             "label": "Antigravity",
             "program": agy_path(),
@@ -156,7 +146,7 @@ def backend_supports_thinking(spec: dict) -> bool:
     if spec.get("thinking") is True:
         return True
     ident = str(spec.get("id") or "")
-    return ident == "deepseek" or ident.startswith("custom_") and bool(spec.get("thinking"))
+    return ident == "deepseek" or (ident.startswith("custom_") and bool(spec.get("thinking")))
 
 
 def default_backend_index() -> int:
@@ -192,18 +182,24 @@ def format_clock(when=None) -> str:
 
 def format_elapsed(seconds) -> str:
     try:
-        total = int(round(max(0.0, float(seconds or 0))))
+        total = max(0.0, float(seconds or 0))
     except (TypeError, ValueError):
-        total = 0
-    mins, secs = divmod(total, 60)
+        total = 0.0
+    if total < 10.0:
+        return "%.1fs" % total
+    whole = int(round(total))
+    mins, secs = divmod(whole, 60)
     hours, mins = divmod(mins, 60)
     if hours:
         return "%d小时%d分%02d秒" % (hours, mins, secs)
-    return "%d分%02d秒" % (mins, secs)
+    if mins:
+        return "%d分%02d秒" % (mins, secs)
+    return "%ds" % secs
 
 
 def format_token_count(usage) -> str:
     n = 0
+    cached = 0
     if isinstance(usage, dict):
         for key in ("usedTokens", "total_tokens", "used", "total"):
             try:
@@ -219,6 +215,10 @@ def format_token_count(usage) -> str:
                 )
             except (TypeError, ValueError):
                 n = 0
+        try:
+            cached = int(usage.get("cachedTokens") or usage.get("prompt_cache_hit_tokens") or 0)
+        except (TypeError, ValueError):
+            cached = 0
     else:
         try:
             n = int(usage or 0)
@@ -226,7 +226,9 @@ def format_token_count(usage) -> str:
             n = 0
     if n <= 0:
         return ""
-    return "%d token" % n
+    if cached > 0:
+        return "%d tok (缓存 %d)" % (n, cached)
+    return "%d tok" % n
 
 
 def format_turn_footer(ended, elapsed, model="", tokens="") -> str:
@@ -234,5 +236,5 @@ def format_turn_footer(ended, elapsed, model="", tokens="") -> str:
     dur = str(elapsed or "").strip()
     name = str(model or "").strip()
     tok = str(tokens or "").strip()
-    bits = [bit for bit in (name, clock, ("用时 %s" % dur) if dur else "", tok) if bit]
+    bits = [bit for bit in (name, clock, dur, tok) if bit]
     return " · ".join(bits)

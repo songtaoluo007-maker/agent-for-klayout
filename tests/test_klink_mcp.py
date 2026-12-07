@@ -1,50 +1,47 @@
-"""MCP initialize/list smoke for klink_mcp.py (does not need KLayout)."""
+"""Tests for unified klink_mcp dynamically exported from agent_core ToolRegistry."""
 
 from __future__ import annotations
 
-import json
-import subprocess
 import sys
 from pathlib import Path
+from unittest import mock
 
-ROOT = Path(__file__).resolve().parents[1]
-MCP = ROOT / "plugin" / "python" / "klink_mcp.py"
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "plugin" / "python"))
 
-
-def test_initialize_and_list():
-    proc = subprocess.Popen(
-        [sys.executable, "-u", str(MCP)],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        encoding="utf-8",
-        cwd=str(ROOT / "plugin" / "python"),
-    )
-    payload = (
-        json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "t"}}})
-        + "\n"
-        + json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"})
-        + "\n"
-        + json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
-        + "\n"
-    )
-    out, err = proc.communicate(payload, timeout=8)
-    lines = [json.loads(x) for x in out.splitlines() if x.strip()]
-    assert any(m.get("id") == 1 and "result" in m for m in lines), (lines, err)
-    listed = next(m for m in lines if m.get("id") == 2)
-    names = [t["name"] for t in listed["result"]["tools"]]
-    assert names == [
-        "klink_hello",
-        "klink_layout_info",
-        "klink_zoom_fit",
-        "klink_highlight_viewport",
-        "klink_selection_get",
-        "klink_zoom_selection",
-        "klink_undo",
-    ]
+import klink_mcp
 
 
-if __name__ == "__main__":
-    test_initialize_and_list()
-    print("ok")
+def test_mcp_exports_vertical_klayout_tools():
+    names = [t["name"] for t in klink_mcp.TOOLS]
+    for expected in (
+        "klayout_layout_inspect",
+        "klayout_cell_tree",
+        "klayout_region_occupancy",
+        "klayout_draw_shapes",
+        "klayout_draw_parametric",
+        "klayout_place_instance",
+        "klayout_place_pcell",
+        "klayout_geometry_boolean",
+        "klayout_layout_verify",
+        "klayout_drc_run",
+        "klayout_history_undo_redo",
+        "klayout_save_layout",
+    ):
+        assert expected in names
+    # Meta UI-only tools and exec.python must NOT be exposed over MCP
+    assert "klayout_ask_user" not in names
+    assert "klayout_update_plan" not in names
+    assert not any("exec" in n for n in names)
+
+
+def test_mcp_call_tool_dispatches_to_registry():
+    with mock.patch.object(
+        klink_mcp,
+        "call_klink",
+        side_effect=lambda m, p=None, t=20: {"has_view": True, "cell": "TOP", "dbu": 0.001, "layers": []}
+        if m == "layout.info"
+        else {},
+    ):
+        res = klink_mcp._call_tool("klayout_layout_inspect", {})
+    assert res["isError"] is False
+    assert "TOP" in res["content"][0]["text"]

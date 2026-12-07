@@ -1,52 +1,33 @@
-# Agent Channel 能力边界（grain 0.1.26）
+# KLayout Vertical Agent 能力边界（v3 · grain 0.3.0）
 
-这是 v1 端到端初版的边界，不是全芯片设计师，也不是 PDK 编译器。
+## 做得到（垂直画图与工程闭环）
 
-## 做得到
+- **在 KLayout 窗口内实时流式对话**：端到端逐 Token SSE 流式输出思考过程与完整 Markdown（支持表格、代码块、列表），思考完成后自动折叠计时，支持秒级优雅中断。
+- **需求理解与结构化澄清**：欠约束需求先摸清当前版图现状，再通过侧栏 `ask_user` 选项卡片给出推荐默认值，绝不盲猜客户 PDK。
+- **多步施工计划与聚合时间线**：复杂画图任务通过 `update_plan` 实时更新施工进度，连续只读探测工具自动聚合折叠，点击任意工具均可展开检查参数与返回值。
+- **全量 KLayout 版图建模与绘制**（基于本机 `klink 0.7.0`）：
+  - 层次化建模：`cell_manage`（建/改名/删单元，贯彻 Cell-First）。
+  - 精确批量绘版：`draw_shapes`（box / polygon / path / text 原子事务批写，自动按 `dbu` 吸附网格）。
+  - 确定性参数化原语引擎：`draw_parametric`（焊盘阵、护环+过孔阵、居中过孔阵、对准标/角标、蛇形线、锥形 Taper、叉指 IDT、并行总线、正多边形，支持一键封装为独立子单元并实例化）。
+  - 纯数学异形坐标计算：`geometry_compute`（零 I/O AST 白名单沙箱）。
+  - 标准参数单元与掩模固化：`place_pcell`（`Basic` 库 `CIRCLE/DONUT/ARC/TEXT/ROUND_PATH` 等，支持一键 `convert_to_static` 固化上掩模）。
+  - 实例复用与阵列：`place_instance`（单颗/阵列/旋转/镜像），保留防手画冒充已有焊盘护栏。
+  - 图层布尔、变换与修改：`geometry_boolean`（AND/OR/XOR/NOT）、`edit_modify`（平移/旋转/换层/删除）、`port_anchor_mark`（端口与标尺）。
+- **空间避让与闭环自检**：
+  - `region_occupancy` 自动计算已有版图占用范围与四向碰撞安全候选空地。
+  - `layout_verify` 校验制造网格对齐、防撞间隙、层密度与 `cell_xor`。
+  - `drc_run` 调用 KLayout 原生 DRC 引擎运行工程 `.drc` 文件或用户明确给出的线宽/间距/包边规则。
+  - `view_navigate` + `view_screenshot` 聚焦区域视觉巡检，发现缺陷可自主撤回修正。
+- **可扩展垂直领域 Skill 与工程工艺配置**：内置 `ic_analog_teg`、`silicon_photonics`、`mems_nanodevice` 规范，并自动发现工程根目录的 `klayout_tech.json` / `.klayout-agent/skills/*.md` 按需加载。
+- **画布预览审批与一键回滚**：审批模式下写图前自动在画布琥珀色高亮预览范围；每轮改图提供一键**「定位查看」**与**「撤回本轮 (N步)」**。
 
-- 在 KLayout 窗口内中文对话（ACP 客户端侧栏）。
-- 换 Agent 子进程：DeepSeek / 千问 / stub / agy，以及本机添加的 OpenAI 兼容接口。
-- 读当前版图摘要：单元名、图层号、文件名、dbu、视口 µm、实例查询、图形范围摘要。**不把多边形点列送进模型上下文。**
-- 视口截图作辅助视觉（需允许；安全访问拒绝）。
-- 缩放、高亮覆盖层（高亮约 12 秒，不写 GDS）。
-- 经允许后：`insert_box` / `insert_polygon` / `insert_instance` / `transform_*` / `undo`。
-- 拷已有单元做阵列（例如 `ESD_CT_Pad_33` 的 `array`）。
-- 读当前 GDS 工程根内的说明/README/脚本（只读沙箱）。
-- 允许后 Bing 搜索（只回标题和链接）。
-- 按 GDS 隔离的本机记忆；「我是谁」能记住本机事实。
+## 坚守的底线（明确禁止）
 
-## 做不到 / 明确禁止
-
-| 项 | 说明 |
+| 底线项 | 强制策略 |
 |---|---|
-| 发明客户 PDK / 设计规则 | 没有书面规则就不编间距、层用途、DRC |
-| `exec.python` / 任意终端 | Agent 工具表里没有；klink 的 exec 只给本机热加载用，不给模型 |
-| 改 KLayout C++ / 当鼠标工具 | 侧栏是 `QDockWidget`，不是 `pya.Plugin` |
-| 重写 klink | 只 RPC 已装 0.7.0 |
-| 默认存盘 | 除非用户说「保存版图」 |
-| 新建 cell / 插文本 | 当前 Agent 工具未暴露 `cell.create`、`shape.insert_text` |
-| 点工具栏或画布 Qt 控件 | 不能替你点 Select/Move |
-| 把画面或坐标打进 JSONL | 截图 data_url 和 `points_dbu` 会剥离 |
-| 安全访问下出网或送画面 | 拒绝 |
-| 无规格的整片 tape-out | 拒绝编一层完整工艺；可做有规格的小 coupon |
-| 多 Agent 编排 / ACP v2 | 初版不做 |
-| 密钥进仓库 | `config.json` 与 grain 分离 |
-
-## 权限矩阵（摘要）
-
-写入类（画矩形/多边形、放置单元、平移、存盘）在三种模式下都是 **ASK**。
-
-| 工具带 | 完全本地访问 | 审批访问 | 安全访问 |
-|---|---|---|---|
-| 查图 / 读工程 | AUTO | ASK | ASK |
-| 缩放 / 高亮 / 选中 / 撤销 | AUTO | ASK | ASK |
-| 视口截图 | ASK | ASK | DENY |
-| 上网 | ASK | ASK | DENY |
-| 写入 GDS / 存盘 | ASK | ASK | ASK |
-
-## 已知限制
-
-- 视口截图只覆盖**当前窗口看到的范围**，不是全芯片。先看全图再描述。
-- 千问 3B 仍可能在只有单元名时编建议；DeepSeek 走 function calling，不靠关键词拦截。
-- 同层框线转角重叠不是客户规则；本机不把它写成 PDK。
-- GitLab `http://10.120.105.214:3699/hk-llm/t4-research-projects/agent-for-klayout` 需登录后才能推。本机仓库可先整仓拷贝安装。
+| 任意代码执行与系统终端 | 永不开放 `exec.python`、cmd/PowerShell 或外部任意脚本执行；`geometry_compute` 严格限制在无 `import`、无 I/O、无双下划线属性的纯数学 AST 白名单内。 |
+| 编造客户 PDK / 工艺规则 | 严禁虚构最小线宽/间距、层定义或密度规范；缺失关键工艺参数时必须向设计师确认或读取项目自带文档/`.drc`/`klayout_tech.json`。 |
+| 未经授权自动存盘 | 默认所有写入仅在内存画布中且可一键撤销；除非用户明确说保存/导出，绝不调用 `save_layout`。 |
+| 破坏性操作绕过确认 | 审批模式下，删除操作（`cell_manage(delete)`、`edit_modify(delete_*)`）与写盘操作（`save_layout`）均为高风险确认，**永不被「本轮同类均允许」跳过**。 |
+| 隐私与敏感信息隔离 | API 密钥仅存本机环境/凭据/`config.json`，永不入仓；截图 `data_url` 与原始 `points_dbu` 点列永不写入磁盘 `session.jsonl`；安全模式下彻底拒绝出网与外发截图。 |
+| 宿主与内核解耦 | 不改 KLayout C++，不在 GUI 线程跑推理，不重写 `klink`。 |

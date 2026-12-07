@@ -1,4 +1,4 @@
-# Agent 各项参数（grain 0.1.26）
+# Agent 各项参数（grain 0.2.1）
 
 密钥、记忆、自定义接口只在本机 `%USERPROFILE%\KLayout\agent_channel\`，不进 git。
 
@@ -7,11 +7,11 @@
 | 参数 | 值 |
 |---|---|
 | salt 名 | `agent_for_klayout` |
-| grain | **0.1.26** |
-| 宿主 | KLayout 0.30.13，编辑模式 |
+| grain | **0.2.1** |
+| 宿主 | KLayout 0.28+ 编辑模式（本机验证 0.30.13；低于 0.28 只警告不拒绝） |
 | 侧栏 | `QDockWidget` ACP client |
 | 协议 | ACP v1：`initialize` → `session/new` → `session/prompt` |
-| 版图通道 | klink 0.7.0，`127.0.0.1:8765` |
+| 版图通道 | klink 0.7.0。第一扇 `127.0.0.1:8765`，再开一扇用下一个空端口；侧栏只连自己这扇 |
 | 聊天气泡字体 | Microsoft YaHei UI，16 px（PreferAntialias + PreferNoHinting） |
 | 等宽 | Cascadia Code |
 | 输入框 | 约 60 px；Enter 发送 |
@@ -38,7 +38,8 @@
 | 最强 | `max` | 8000 |
 
 - 请求超时：`DEEPSEEK_TIMEOUT` 默认 120 s
-- 工具循环：最多 **24** 轮，最多 **64** 次写入
+- 工具循环：v1 最多 **24** 轮；v2 热路径全局顶 **8** 轮。最多 **64** 次写入
+- `loop_mode`：`AGENT_CHANNEL_LOOP` → `config.json` → 内置 DeepSeek 默认 **v2**，Qwen / stub / agy / `custom_*` 默认 **v1**。关配方模式或 `AGENT_CHANNEL_LOOP=v1` 回退扁平 21 工具。`SYSTEM` 零字节改动
 - 本轮第一次写入允许后，后续插入合并执行
 - 流式 `stream_options.include_usage=true`；回合底栏 `HH:MM · 用时 · N token`
 
@@ -62,4 +63,4 @@
 
 ## 环境变量（调试，不要写密钥进仓库）
 
-`AGENT_CHANNEL_PYTHON` `AGENT_CHANNEL_AGY` `AGENT_CHANNEL_EFFORT` `AGENT_CHANNEL_API_PROFILE` `AGENT_CHANNEL_FAKE_TOOLS` `AGENT_CHANNEL_DEEPSEEK_FAKE` `AGENT_CHANNEL_QWEN_FAKE` `AGENT_CHANNEL_WEB_FAKE` `DEEPSEEK_API_KEY` `DEEPSEEK_TIMEOUT`
+`AGENT_CHANNEL_PYTHON` `AGENT_CHANNEL_AGY` `AGENT_CHANNEL_EFFORT` `AGENT_CHANNEL_LOOP` `AGENT_CHANNEL_API_PROFILE` `AGENT_CHANNEL_FAKE_TOOLS` `AGENT_CHANNEL_DEEPSEEK_FAKE` `AGENT_CHANNEL_QWEN_FAKE` `AGENT_CHANNEL_WEB_FAKE` `DEEPSEEK_API_KEY` `DEEPSEEK_TIMEOUT`

@@ -1,4 +1,4 @@
-"""ACP JSON-RPC client over QProcess stdio. GUI thread only."""
+"""ACP JSON-RPC client over QProcess stdio (v3: cooperative cancel, ask_user, checkpoints)."""
 
 from __future__ import annotations
 
@@ -11,14 +11,13 @@ from .backends import klink_mcp_server
 
 CLIENT_INFO = {
     "name": "klayout-agent-channel",
-    "title": "KLayout Agent Channel",
-    "version": "0.1.0",
+    "title": "KLayout Vertical Agent Dock",
+    "version": "0.3.0",
 }
 
-SYSTEM_PROMPT = (
-    "你是嵌在 KLayout 里的版图助手。用 klink MCP 查询或操作当前打开的版图。"
-    "不要读取或上传 GDS 多边形坐标。改图或高亮前等用户在侧栏点允许。"
-    "用简体中文回答。"
+EXTERNAL_SYSTEM_PROMPT = (
+    "你是嵌在 KLayout 侧栏的垂直版图设计助手。使用 klink MCP 查询、规划、参数化绘制并验证当前版图。"
+    "坐标统一使用 µm，重复结构优先建子单元再实例化，绝不编造客户 PDK，默认不自动存盘。用简体中文回复。"
 )
 
 
@@ -28,16 +27,17 @@ class AcpClient:
         self._buf = ""
         self._err = ""
         self._next_id = 1
-        self._pending: dict = {}
+        self._pending: dict[int, dict[str, Any]] = {}
         self.session_id: Optional[str] = None
         self.busy = False
         self.backend_id = ""
         self.layout_path = ""
+        self.klink_port = ""
         self.access_mode = "approve"
         self.thinking = False
         self.thinking_effort = "none"
         self._stopping = False
-        self._timers = []
+        self._timers: list[Any] = []
         self.on_event: Optional[Callable[[str, Any], None]] = None
 
     def _emit(self, kind: str, payload: Any = None) -> None:
@@ -68,13 +68,7 @@ class AcpClient:
             pass
         try:
             env = pya.QProcessEnvironment.systemEnvironment()
-            for key in (
-                "PYTHONHOME",
-                "PYTHONPATH",
-                "PYTHONSTARTUP",
-                "PYTHONEXECUTABLE",
-                "PYTHONNOUSERSITE",
-            ):
+            for key in ("PYTHONHOME", "PYTHONPATH", "PYTHONSTARTUP", "PYTHONEXECUTABLE", "PYTHONNOUSERSITE"):
                 try:
                     env.remove(key)
                 except Exception:
@@ -85,42 +79,20 @@ class AcpClient:
             layout = str(self.layout_path or extra_env.get("AGENT_CHANNEL_LAYOUT") or "")
             if layout:
                 self.layout_path = layout
-                try:
-                    env.insert("AGENT_CHANNEL_LAYOUT", layout)
-                except Exception:
-                    pass
+                env.insert("AGENT_CHANNEL_LAYOUT", layout)
             access = str(self.access_mode or extra_env.get("AGENT_CHANNEL_ACCESS") or "approve")
             self.access_mode = access
-            try:
-                env.insert("AGENT_CHANNEL_ACCESS", access)
-            except Exception:
-                pass
-            try:
-                env.insert("AGENT_CHANNEL_THINKING", "1" if self.thinking else "0")
-            except Exception:
-                pass
-            try:
-                env.insert("AGENT_CHANNEL_EFFORT", str(self.thinking_effort or "none"))
-            except Exception:
-                pass
+            env.insert("AGENT_CHANNEL_ACCESS", access)
+            env.insert("AGENT_CHANNEL_THINKING", "1" if self.thinking else "0")
+            env.insert("AGENT_CHANNEL_EFFORT", str(self.thinking_effort or "none"))
             for key, value in extra_env.items():
                 if not key or value is None:
                     continue
                 if str(key).upper() in ("DEEPSEEK_API_KEY", "OPENAI_API_KEY", "XAI_API_KEY"):
                     continue
-                try:
-                    env.insert(str(key), str(value))
-                except Exception:
-                    pass
+                env.insert(str(key), str(value))
             try:
-                has_proxy = False
-                for key in ("HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"):
-                    try:
-                        if env.value(key):
-                            has_proxy = True
-                            break
-                    except Exception:
-                        pass
+                has_proxy = any(env.value(k) for k in ("HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"))
                 if not has_proxy:
                     env.insert("HTTP_PROXY", "http://127.0.0.1:7897")
                     env.insert("HTTPS_PROXY", "http://127.0.0.1:7897")
@@ -142,31 +114,29 @@ class AcpClient:
 
         program = spec["program"]
         args = list(spec.get("args") or [])
-        started = False
         try:
             qargs = pya.QStringList()
             for item in args:
                 qargs.append(str(item))
             proc.start(program, qargs)
-            started = True
         except Exception:
             try:
                 proc.start(program, args)
-                started = True
             except Exception as exc:
                 self._emit("error", "无法启动 Agent：%s" % exc)
                 return
-        if not started:
-            self._emit("error", "无法启动 Agent")
-            return
-        self._emit("status", "正在握手…")
-        self._later(400, self._handshake)
+        self._emit("status", "正在连接…")
+        self._later(350, self._handshake)
 
     def _later(self, ms: int, fn) -> None:
         timer = pya.QTimer()
         timer.setSingleShot(True)
 
         def _fire(*_args):
+            try:
+                self._timers.remove(timer)
+            except ValueError:
+                pass
             fn()
 
         timer.timeout += _fire
@@ -196,41 +166,37 @@ class AcpClient:
             self._emit("error", "尚未建立会话，请先连接。")
             return
         if self.busy:
-            self._emit("error", "上一轮还在进行，先取消或等它结束。")
+            self._emit("error", "上一轮还在进行中，请先停止或等待完成。")
             return
         self.busy = True
-        params = {
+        params: dict[str, Any] = {
             "sessionId": self.session_id,
             "prompt": [{"type": "text", "text": text}],
+            "layoutPath": self.layout_path or "",
         }
-        if self.layout_path:
-            params["layoutPath"] = self.layout_path
+        if self.klink_port:
+            params["klinkPort"] = self.klink_port
         if self.access_mode:
             params["accessMode"] = self.access_mode
         params["thinking"] = "1" if self.thinking else "0"
         params["reasoning_effort"] = str(self.thinking_effort or ("high" if self.thinking else "none"))
         if attachments:
-            slim = []
-            for item in attachments:
-                if not isinstance(item, dict) or not item.get("path"):
-                    continue
-                slim.append(
-                    {
-                        "kind": str(item.get("kind") or "file"),
-                        "name": str(item.get("name") or ""),
-                        "path": str(item.get("path") or ""),
-                    }
-                )
+            slim = [
+                {
+                    "kind": str(item.get("kind") or "file"),
+                    "name": str(item.get("name") or ""),
+                    "path": str(item.get("path") or ""),
+                }
+                for item in attachments
+                if isinstance(item, dict) and item.get("path")
+            ]
             if slim:
                 params["attachments"] = slim
-        self._request(
-            "session/prompt",
-            params,
-            self._on_prompt_done,
-        )
+        self._request("session/prompt", params, self._on_prompt_done)
 
     def cancel(self) -> None:
-        if self.session_id:
+        """Cooperative cancellation: notifies server without killing subprocess."""
+        if self.session_id and self.running():
             try:
                 self._notify("session/cancel", {"sessionId": self.session_id})
             except Exception:
@@ -249,23 +215,25 @@ class AcpClient:
                 except Exception:
                     pass
                 self._pending.pop(req_id, None)
-        self.busy = False
+            elif method == "session/ask_user":
+                try:
+                    self._write(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": req_id,
+                            "result": {"cancelled": True},
+                        }
+                    )
+                except Exception:
+                    pass
+                self._pending.pop(req_id, None)
         self._emit("permission_clear", None)
-        proc = self.proc
-        if proc is not None:
-            self._stopping = True
-            self.proc = None
-            self.session_id = None
-            try:
-                proc.kill()
-            except Exception:
-                pass
-            try:
-                proc.waitForFinished(400)
-            except Exception:
-                pass
-            self._stopping = False
-        self._emit("cancelled", None)
+        self._emit("ask_user_clear", None)
+        # External agy backend may not honor cooperative cancel; fallback if still busy after 3s
+        if self.backend_id == "agy":
+            self.busy = False
+            self.stop()
+            self._emit("cancelled", None)
 
     def answer_permission(self, option_id: str) -> None:
         target = None
@@ -285,18 +253,63 @@ class AcpClient:
         )
         self._emit("permission_clear", None)
 
+    def answer_ask_user(self, selected: list[str], answer: str = "", cancelled: bool = False) -> None:
+        target = None
+        for req_id, waiter in list(self._pending.items()):
+            if waiter.get("method") == "session/ask_user":
+                target = req_id
+                break
+        if target is None:
+            return
+        self._pending.pop(target, None)
+        result = {"cancelled": True} if cancelled else {"cancelled": False, "selected": list(selected), "answer": answer}
+        self._write({"jsonrpc": "2.0", "id": target, "result": result})
+        self._emit("ask_user_clear", None)
+
+    def revert_turn(self, steps: int, callback: Optional[Callable[[dict], None]] = None) -> None:
+        if not self.running():
+            if callback:
+                callback({"result": {"ok": False, "error": "Agent 未连接"}})
+            return
+        self._request("session/revert_turn", {"steps": int(max(1, steps))}, callback or (lambda _m: None))
+
+    def focus_bbox(self, bbox_um: list[float], callback: Optional[Callable[[dict], None]] = None) -> None:
+        if not self.running():
+            return
+        self._request("session/focus_bbox", {"bbox_um": list(bbox_um)}, callback or (lambda _m: None))
+
+    def sync_context(self, *, layout_path: str = "", active_cell: str = "", klink_port: str = "") -> None:
+        """Push live KLayout canvas file/cell/port changes immediately to the backend."""
+        self.layout_path = str(layout_path or "").strip()
+        if klink_port:
+            self.klink_port = str(klink_port).strip()
+        if not self.running() or not self.session_id or self.backend_id == "agy":
+            return
+        params: dict[str, Any] = {
+            "sessionId": self.session_id,
+            "layoutPath": self.layout_path,
+            "activeCell": str(active_cell or "").strip(),
+        }
+        if self.klink_port:
+            params["klinkPort"] = self.klink_port
+        try:
+            self._notify("session/sync_context", params)
+        except Exception:
+            pass
+
+    def peek_selection(self, callback: Callable[[dict], None]) -> None:
+        if not self.running() or self.backend_id == "agy":
+            return
+        self._request("session/selection_peek", {}, callback)
+
     def _handshake(self) -> None:
         if not self.running():
             extra = self._err.strip()
-            self._emit("error", "Agent 进程没有起来。" + (("\n" + extra) if extra else ""))
+            self._emit("error", "Agent 进程启动失败。" + (("\n" + extra[-400:]) if extra else ""))
             return
         self._request(
             "initialize",
-            {
-                "protocolVersion": 1,
-                "clientCapabilities": {},
-                "clientInfo": CLIENT_INFO,
-            },
+            {"protocolVersion": 1, "clientCapabilities": {}, "clientInfo": CLIENT_INFO},
             self._on_initialized,
         )
 
@@ -305,16 +318,19 @@ class AcpClient:
             self._emit("error", "initialize 失败：%s" % msg["error"])
             return
         spec_mcp = bool(self.backend_id == "agy")
-        params = {"cwd": self.proc.workingDirectory() if self.proc else ".", "mcpServers": []}
-        if self.layout_path:
-            params["layoutPath"] = self.layout_path
+        params: dict[str, Any] = {
+            "cwd": self.proc.workingDirectory() if self.proc else ".",
+            "mcpServers": [klink_mcp_server()] if spec_mcp else [],
+            "layoutPath": self.layout_path or "",
+        }
+        if self.klink_port:
+            params["klinkPort"] = self.klink_port
         if self.access_mode:
             params["accessMode"] = self.access_mode
         if spec_mcp:
-            params["mcpServers"] = [klink_mcp_server()]
             params["systemPrompt"] = {
                 "mode": "append",
-                "content": [{"type": "text", "text": SYSTEM_PROMPT}],
+                "content": [{"type": "text", "text": EXTERNAL_SYSTEM_PROMPT}],
             }
         self._request("session/new", params, lambda m: self._on_session(m, params))
 
@@ -332,13 +348,15 @@ class AcpClient:
         if not self.session_id:
             self._emit("error", "Agent 没有返回 sessionId")
             return
-        self._emit("status", "已连接 · session %s" % self.session_id)
+        self._emit("status", "已连接")
         self._emit("ready", self.session_id)
 
     def _on_prompt_done(self, msg: dict) -> None:
         self.busy = False
         if "error" in msg:
-            self._emit("error", "prompt 失败：%s" % msg["error"])
+            err = msg["error"]
+            detail = err.get("message") if isinstance(err, dict) else str(err)
+            self._emit("error", str(detail or "执行失败"))
             return
         result = msg.get("result") or {}
         self._emit("stop", result.get("stopReason") or "end_turn")
@@ -357,16 +375,12 @@ class AcpClient:
             return
         payload = json.dumps(obj, ensure_ascii=False) + "\n"
         raw = payload.encode("utf-8")
-        try:
-            self.proc.write(payload)
-            return
-        except Exception:
-            pass
-        try:
-            self.proc.write(raw)
-            return
-        except Exception:
-            pass
+        for candidate in (payload, raw):
+            try:
+                self.proc.write(candidate)
+                return
+            except Exception:
+                pass
         try:
             self.proc.write(pya.QByteArray(raw))
         except Exception as exc:
@@ -414,9 +428,7 @@ class AcpClient:
         if proc is None:
             return
         try:
-            state = proc.state
-            if callable(state):
-                state = state()
+            state = proc.state() if callable(proc.state) else proc.state
             if int(state) != 0:
                 return
         except Exception:
@@ -429,11 +441,9 @@ class AcpClient:
         self.session_id = None
         self.busy = False
         extra = self._err.strip()
-        msg = "Agent 已退出"
-        if code is not None:
-            msg += "（code %s）" % code
+        msg = "Agent 已退出" + (("（code %s）" % code) if code is not None else "")
         if extra:
-            msg += "\n" + extra[-800:]
+            msg += "\n" + extra[-600:]
         self._emit("status", "未连接")
         self._emit("error", msg)
 
@@ -445,8 +455,11 @@ class AcpClient:
             return
         if method == "session/request_permission":
             self._pending[req_id] = {"method": method}
-            params = msg.get("params") or {}
-            self._emit("permission", params)
+            self._emit("permission", msg.get("params") or {})
+            return
+        if method == "session/ask_user":
+            self._pending[req_id] = {"method": method}
+            self._emit("ask_user", msg.get("params") or {})
             return
         if method and req_id is not None:
             self._write(
@@ -459,9 +472,9 @@ class AcpClient:
             return
         if req_id in self._pending:
             waiter = self._pending.pop(req_id)
-            callback = waiter.get("callback")
-            if callback:
-                callback(msg)
+            cb = waiter.get("callback")
+            if cb:
+                cb(msg)
 
     def _on_session_update(self, params: dict) -> None:
         update = params.get("update") or {}
@@ -478,14 +491,24 @@ class AcpClient:
             if text:
                 self._emit("agent_thought", text)
             return
+        if kind == "thought_done":
+            self._emit("thought_done", update)
+            return
+        if kind == "plan_update":
+            self._emit("plan_update", update)
+            return
         if kind == "tool_call":
             self._emit("tool", update)
             return
         if kind == "tool_call_update":
             self._emit("tool_update", update)
             return
+        if kind == "turn_checkpoint":
+            self._emit("turn_checkpoint", update)
+            return
         if kind == "usage_update":
             self._emit("usage", update)
             return
-        if kind:
-            self._emit("notice", kind)
+        if kind == "status_notice":
+            self._emit("status_notice", update)
+            return

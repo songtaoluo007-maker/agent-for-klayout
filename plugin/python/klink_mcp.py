@@ -1,76 +1,27 @@
-"""stdio MCP server wrapping klink TCP. Spawned by agy/codex via session/new.
+"""stdio MCP server dynamically exported from agent_core's unified KLayout ToolRegistry.
 
-v1 MCP surface is still read + view overlay. Dock Agent can also call
-shape.insert_box / shape.insert_polygon after human allow. No exec.python.
+Ensures external MCP clients (agy / Claude Code / Codex) share the exact same
+vertical KLayout tool schemas and parametric primitives as the built-in Dock Agent.
 """
 
 from __future__ import annotations
 
 import json
+import os
+from pathlib import Path
 import sys
 import traceback
 from typing import Any
 
-from klink_bridge import (
-    call_klink,
-    selection_union_bbox_dbu,
-    summarize_layout_info,
-    summarize_selection,
-    summarize_undo,
-)
+_HERE = str(Path(__file__).resolve().parent)
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
 
-TOOLS = [
-    {
-        "name": "klink_hello",
-        "description": "Ping the klink RPC bridge inside the running KLayout GUI.",
-        "inputSchema": {"type": "object", "properties": {}},
-    },
-    {
-        "name": "klink_layout_info",
-        "description": (
-            "Snapshot of the open layout: cell name, file, dbu, top cells, "
-            "layer count. Does not return polygon coordinates."
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "verbosity": {
-                    "type": "string",
-                    "enum": ["summary", "normal"],
-                    "default": "normal",
-                }
-            },
-        },
-    },
-    {
-        "name": "klink_zoom_fit",
-        "description": "Fit the whole layout into the KLayout viewport.",
-        "inputSchema": {"type": "object", "properties": {}},
-    },
-    {
-        "name": "klink_highlight_viewport",
-        "description": (
-            "Draw a transient highlight on the current viewport. "
-            "Does not modify GDS."
-        ),
-        "inputSchema": {"type": "object", "properties": {}},
-    },
-    {
-        "name": "klink_selection_get",
-        "description": "Summarize the current selection (counts/kinds/layers, no polygon points).",
-        "inputSchema": {"type": "object", "properties": {}},
-    },
-    {
-        "name": "klink_zoom_selection",
-        "description": "Zoom the viewport to the union bbox of the current selection.",
-        "inputSchema": {"type": "object", "properties": {}},
-    },
-    {
-        "name": "klink_undo",
-        "description": "Undo the last undoable KLayout edit (Edit > Undo).",
-        "inputSchema": {"type": "object", "properties": {}},
-    },
-]
+from agent_core.tools.registry import ToolContext, build_default_registry
+from klink_bridge import call_klink
+
+_REGISTRY = build_default_registry()
+TOOLS = _REGISTRY.mcp_tools()
 
 
 def _write(obj: dict) -> None:
@@ -86,51 +37,21 @@ def _error(req_id: Any, code: int, message: str) -> None:
     _write({"jsonrpc": "2.0", "id": req_id, "error": {"code": code, "message": message}})
 
 
-def _tool_text(text: str) -> dict:
-    return {"content": [{"type": "text", "text": text}]}
-
-
 def _call_tool(name: str, arguments: dict) -> dict:
-    if name == "klink_hello":
-        info = call_klink("hello", {"client": "agent-for-klayout/0.1.0", "protocol": 1})
-        return _tool_text("klink ok: %s %s" % (info.get("server"), info.get("version")))
-    if name == "klink_layout_info":
-        verbosity = arguments.get("verbosity") or "normal"
-        info = call_klink("layout.info", {"verbosity": verbosity})
-        return _tool_text(summarize_layout_info(info))
-    if name == "klink_zoom_fit":
-        call_klink("view.zoom_fit", {})
-        return _tool_text("viewport fitted")
-    if name == "klink_highlight_viewport":
-        viewport = call_klink("view.viewport", {})
-        bbox = viewport.get("bbox_um")
-        if not bbox:
-            raise RuntimeError("no bbox_um from view.viewport")
-        call_klink(
-            "view.highlight",
-            {
-                "boxes_um": [bbox],
-                "color": "#2F6FED",
-                "line_width": 3,
-                "halo": True,
-                "expire_s": 12,
-            },
-        )
-        return _tool_text("highlighted current viewport; not written to GDS")
-    if name == "klink_selection_get":
-        info = call_klink("selection.get", {"limit": 80})
-        return _tool_text(summarize_selection(info))
-    if name == "klink_zoom_selection":
-        sel = call_klink("selection.get", {"limit": 80})
-        bbox = selection_union_bbox_dbu(sel)
-        if not bbox:
-            return _tool_text("no selection; viewport unchanged")
-        call_klink("view.zoom_box", {"bbox_dbu": bbox})
-        return _tool_text("zoomed to current selection")
-    if name == "klink_undo":
-        info = call_klink("edit.undo", {})
-        return _tool_text(summarize_undo(info))
-    raise ValueError("unknown tool: %s" % name)
+    raw_name = str(name or "").strip()
+    if raw_name.startswith("klayout_"):
+        raw_name = raw_name[len("klayout_") :]
+    tool = _REGISTRY.get(raw_name)
+    if tool is None or not tool.mcp_exposed:
+        raise ValueError("unknown MCP tool: %s" % name)
+    ctx = ToolContext(
+        klink_call=call_klink,
+        layout_path=os.environ.get("AGENT_CHANNEL_LAYOUT") or "",
+        access_mode="local",
+    )
+    res = tool.handler(arguments if isinstance(arguments, dict) else {}, ctx)
+    content: list[dict[str, Any]] = [{"type": "text", "text": res.model_text or res.ui_summary}]
+    return {"content": content, "isError": not res.ok}
 
 
 def handle(msg: dict) -> None:
@@ -143,7 +64,7 @@ def handle(msg: dict) -> None:
             {
                 "protocolVersion": "2024-11-05",
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "klink-mcp", "version": "0.1.0"},
+                "serverInfo": {"name": "klayout-vertical-mcp", "version": "0.3.0"},
             },
         )
         return

@@ -1,49 +1,61 @@
-# 初版架构（agent-for-klayout 0.1.0）
+# KLayout Vertical Agent v3 架构说明（grain 0.3.0）
 
-## 命题
+## 1. 核心命题
 
-给每天开 KLayout 的版图师一个**内置对话栏**。人还在画布上，AI 是侧栏助手；工具调用画在图旁边，人点允许才执行。不是把人请到 Grok / Codex / Claude 的对话框里，由外面的 Agent 接管工作流。
+在 KLayout 窗口内提供一个**真正懂版图工程的垂直领域 Agent**：
+- **人机同屏**：对话、参数澄清、画布预览审批与一键回滚全部紧贴画布发生；
+- **进程隔离**：KLayout 内部 Python 3.11 仅负责 Qt 侧栏与 ACP 客户端；推理、流式解析、参数化几何引擎运行在独立系统 Python 3.12 子进程中；
+- **版图解耦**：所有版图读写经由本机已安装的 `klink 0.7.0` TCP RPC（多窗口自动隔离端口），绝不魔改 KLayout C++，也不开放 `exec.python`。
 
-插件本身不是模型。做好以后仍然要接一个 Agent 后端（本机 `agy acp`、本机 Ollama 千问、Codex、Grok，或离线 stub）。
+## 2. 分层架构
 
-## 分层
-
+```text
+KLayout GUI (Python 3.11)
+  ├── agent_channel/dock.py + ui/{theme,markdown,timeline,composer}.py
+  └── agent_channel/acp_client.py   ← QProcess stdio JSON-RPC (支持优雅 session/cancel)
+        │
+        ▼
+KLayout Agent Runtime (系统 Python 3.12 · agent_core/)
+  ├── acp_server.py                 ← 独立 stdin 读线程 + Turn 工作线程
+  ├── harness.py                    ← 单一自主 ReAct 主环 + 写前预览审批 + TurnCheckpoint
+  ├── context_engine.py             ← 静态 L0 前缀缓存 + <workspace_context> + L1/L2 压缩
+  ├── providers/{openai_compat,ollama}.py  ← 真 SSE 流式 (reasoning + content + tool_calls)
+  ├── knowledge/{designer_tenets,klayout_tips}.py
+  └── tools/
+        ├── registry.py             ← 统一声明式注册表 (同步导出至 klink_mcp.py)
+        ├── observe.py              ← layout_inspect / cell_tree / region_occupancy / view_screenshot ...
+        ├── build.py                ← cell_manage / draw_shapes / place_instance / place_pcell / boolean / edit_modify
+        ├── parametric.py           ← 9 类确定性网格对齐参数化版图原语 (pad/guard_ring/via/mark/meander/taper/idt/bus/ngon)
+        ├── compute.py              ← AST 严格白名单纯数学坐标计算器 (零 I/O)
+        ├── verify.py               ← layout_verify / drc_run / view_highlight / history_undo_redo / save_layout
+        └── meta.py                 ← update_plan / ask_user / lookup_klayout_tip
+        │
+        ▼ TCP 127.0.0.1:8765+ (按窗口独立绑定)
+klink 0.7.0 (KLayout 内部版图内核)
 ```
-KLayout GUI
-  salt 插件 agent_for_klayout
-    QDockWidget「Agent Channel」  ← ACP client
-        QProcess stdio JSON-RPC
-            Agent 子进程（deepseek_acp.py / qwen_acp.py / stub_acp.py / agy acp）
-                MCP stdio（klink_mcp.py，agy 路径）
-                    TCP 127.0.0.1:8765
-                        已装 klink 0.7.0   ← 版图内核
-```
 
-| 层 | 技术 | 初版做什么 | 明确不做 |
-|---|---|---|---|
-| ① 宿主 | KLayout 0.30.13 + salt + autorun `.lym` + `pya.QDockWidget` | 右侧对话栏、允许/拒绝、工具栏 Agent 按钮 | 不改 KLayout C++；不用 `pya.Plugin`（那是画布鼠标工具） |
-| ② 会话 | ACP v1 JSON-RPC stdio | `initialize` → `session/new` → `session/prompt`；渲染 `session/update` 与 `session/request_permission` | 不做多 Agent 编排、不做 ACP v2 |
-| ③ 模型 | 子进程 | 默认 `deepseek_acp.py`（`deepseek-flash` + 本机 `session.jsonl`/`memory.json`，按 GDS 哈希隔离）；可选本机 `qwen_acp.py`（Ollama `qwen2.5vl:3b`，`num_gpu=0`）、离线 `stub_acp.py`、`agy acp --stdio` | 不把 API key 写进插件或 grain.xml；不在 pya 里跑推理；不把 DeepSeek 上下文缓存当成记忆 |
-| ④ 版图 | klink 0.7.0 | hello / layout.info / view.screenshot（视口 PNG，只作辅助判断）/ selection.get / view.zoom_fit / view.zoom_box（选中并集）/ view.highlight / edit.undo | 不重写 klink；不默认把多边形坐标送进 prompt；截图不进 JSONL；不发明客户 PDK；不改 `00_new.gds` 原文件；不开放 `exec.python`；不跑任意终端 |
-| ⑤ 工程文本 | 本机只读沙箱 `project_files` | 从当前 GDS 上溯工程根，ls/read 文本（说明、README、脚本、`.drc`） | 不读 GDS/OAS/截图字节；路径不能出工程根；不是 cmd/powershell |
+## 3. 流式输出与交互协议
 
-## 为什么不是只做 MCP
+在兼容 ACP v1 `session/update` 通知的基础上，v3 引入结构化实时事件流：
 
-MCP 已经能让外面的对话框驱动 klink。本仓库补的是**宿主**：对话发生在版图师正在用的窗口里，授权发生在图旁边，后端可换。两边互补：agy 仍可通过 MCP 调 klink。
+| 事件 / RPC | 方向 | 作用 |
+|---|---|---|
+| `agent_thought_chunk` / `thought_done` | Agent → UI | 逐 Token 流式展示思考过程，结束后自动折叠并显示耗时 |
+| `agent_message_chunk` | Agent → UI | 逐 Token 流式渲染完整 Markdown（支持表格、代码块、列表、引用） |
+| `plan_update` | Agent → UI | 实时更新多步画图施工清单（`pending` / `in_progress` / `done` / `failed`） |
+| `tool_call` / `tool_call_update` | Agent → UI | 连续只读工具自动按 `groupId` 聚合折叠，写图工具独立行，点击展开参数与结果 |
+| `session/request_permission` | Agent ↔ UI | 写前自动在画布琥珀色高亮预览 `preview_bbox_um`，提供「允许本次 / 本轮同类均允许 / 拒绝」 |
+| `session/ask_user` | Agent ↔ UI | 需求欠约束时弹出结构化参数确认卡，避免盲猜客户 PDK |
+| `turn_checkpoint` | Agent → UI | 改图回合结束展示验证状态徽章及一键「定位查看」「撤回本轮 (N步)」 |
+| `session/cancel` | UI → Agent | 读线程立即置位 `cancel_event` 中止 SSE 与工具循环，不杀子进程 |
+| `session/revert_turn` / `session/focus_bbox` / `session/selection_peek` | UI ↔ Agent | 支持一键原子撤回、画布聚焦与实时选中对象徽章 |
 
-## 端到端接受标准（初版）
+## 4. 权限矩阵与安全底线
 
-1. 打开 KLayout 编辑模式后，右侧整列出现 Agent Channel。KLayout 自带的 Layers / Layer Toolbox 挪到左边（图层与工具箱标签页），不改图层功能、不改 GDS。
-2. 打开后自动接通默认「DeepSeek」（或无密钥时改「本地 stub」）。空状态才显示快捷胶囊：查询版图 / 看全图 / 当前选中 / 读工程；开聊后收起。对话为圆角软卡（用户浅底、AI 白卡），不是直角色块。权限三级：完全本地访问 / 审批访问 / 安全访问。模型按钮点开为双栏：左选模型，有思考能力的右栏选关/低/高/最强（DeepSeek 官方 `reasoning_effort`）。「添加接口」写入本机 `custom_apis`，走 OpenAI 兼容 Chat Completions。打开后侧栏「思考过程」可展开/收起，不进模型下一轮上下文。杀子进程再接通，同一张 GDS 下「我是谁」仍应记得。「新对话」清空 `session.jsonl`，保留 `memory.json` 事实。
-3. 点快捷句或输入「读一下当前工程源码」/「查询当前版图」/「当前画布里是什么东西」/「高亮当前视口」。审批模式下出现允许/拒绝；完全本地访问时查图 / 看全图 / 高亮 / 选中 / 读工程 / 撤销直接执行，截图和搜索仍要确认。认项目以工程文本为主，视口截图只作辅助（明确说「截图」才截），不把 data_url 送进侧栏或磁盘日志。安全访问拒绝出网和把画面送出本机。
-4. 「高亮」只画视口覆盖层，约 12 秒消失。画矩形/多边形经允许后走 klink `shape.insert_*`，写入当前打开的版图，可撤销，默认不调用 `layout.save_file`。不开放 `exec.python`。
-5. 点拒绝则版图不变。
-
-## 本机后端
-
-- 默认 DeepSeek：`https://api.deepseek.com`，模型名 `deepseek-flash`（不要写已退役的 `deepseek-chat`）。密钥只从 `DEEPSEEK_API_KEY`、`%USERPROFILE%\KLayout\agent_channel\config.json` 或 Windows 凭据读取。记忆目录 `%USERPROFILE%\KLayout\agent_channel\projects\<user+GDS路径哈希>\`。官方上下文硬盘缓存只对从第 0 token 起完全相同的前缀降价，几小时到几天会清，不能当持久记忆。
-- `agy.exe acp --stdio` 已在 `%LOCALAPPDATA%\agy\bin\`。需要 Google 登录时，在终端跑 `agy acp --login`。
-- 本机 Ollama：`%LOCALAPPDATA%\Programs\Ollama\ollama.exe`，API `http://127.0.0.1:11434`，对话模型 `qwen2.5vl:3b`。此卡 GPU 推理会炸（CUDA invalid kernel），`qwen_acp.py` 固定 `options.num_gpu=0`。`ollama list` 不会把 `serve` 留着。
-- 千问上网：允许后用 Bing（优先 `http://127.0.0.1:7897` 代理），只回标题和链接。完整在线模型走侧栏「Antigravity」。
-- 本机 PATH 上没有 `grok` / `codex`。Codex 以后用 `@agentclientprotocol/codex-acp` 换同一插座。
-- GitLab `agent-for-klayout` 在 2026-12-02 探测为 HTTP 502，源码先落在本机仓库。
+| 风险级别 | 代表工具 | 完全本地访问 | 审批访问 | 安全访问 |
+|---|---|---|---|---|
+| `meta` | `update_plan` / `ask_user` / `lookup_klayout_tip` / `geometry_compute` | AUTO | AUTO | AUTO |
+| `read` / `view` | `layout_inspect` / `cell_tree` / `region_occupancy` / `view_navigate` / `drc_run` | AUTO | ASK（支持本轮同类均允许） | ASK |
+| `mutate` | `cell_manage` / `draw_shapes` / `draw_parametric` / `place_instance` / `place_pcell` / `geometry_boolean` | AUTO | 画布高亮预览 + ASK（支持本轮同类均允许） | ASK |
+| `destructive` / `persist` | `edit_modify`（删除）/ `save_layout` | AUTO | 每次强制 ASK（不支持跳过确认） | 每次强制 ASK |
+| `external` | `view_screenshot` / `web_search` | AUTO | ASK | **DENY** |

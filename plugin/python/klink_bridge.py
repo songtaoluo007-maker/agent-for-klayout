@@ -9,15 +9,108 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import re
 from pathlib import Path
 from typing import Any, Optional
+
+# First KLayout listens on 8765. Another window takes the next free port
+# through 8799. Cache only a registry match so a later file in the same
+# window does not retarget the port, and a miss can still resolve next call.
+_RESOLVED_PORT = 0
+_EXPLICIT_PORT = 0
+
+
+def reset_klink_port_cache() -> None:
+    global _RESOLVED_PORT, _EXPLICIT_PORT
+    _RESOLVED_PORT = 0
+    _EXPLICIT_PORT = 0
+
+
+def set_klink_port(port: Any) -> int:
+    """Dynamically bind this agent process to its owning KLayout window's klink port."""
+    global _EXPLICIT_PORT
+    parsed = _parse_port(port)
+    if parsed:
+        _EXPLICIT_PORT = parsed
+    return _EXPLICIT_PORT
+
+
+def _parse_port(raw: Any) -> int:
+    try:
+        port = int(str(raw).strip())
+    except (TypeError, ValueError):
+        return 0
+    if 1 <= port <= 65535:
+        return port
+    return 0
+
+
+def _norm_path(path: str) -> str:
+    raw = (path or "").strip()
+    if not raw:
+        return ""
+    try:
+        return os.path.normcase(os.path.abspath(raw))
+    except Exception:
+        return os.path.normcase(raw)
+
+
+def _port_for_layout(layout: str) -> int:
+    try:
+        from klink.mcp.session_registry import SessionRegistry
+    except Exception:
+        return 0
+    try:
+        sessions = SessionRegistry().list_sessions(include_stale=False)
+    except Exception:
+        return 0
+    wanted = _norm_path(layout)
+    ranked = []
+    for rec in sessions:
+        if not isinstance(rec, dict):
+            continue
+        port = _parse_port(rec.get("rpc_port") or rec.get("port") or "")
+        if not port:
+            continue
+        path = _norm_path(str(rec.get("layout_path") or ""))
+        try:
+            seen = float(rec.get("last_seen") or 0)
+        except (TypeError, ValueError):
+            seen = 0.0
+        ranked.append((port, path, seen))
+    if wanted:
+        hits = [item for item in ranked if item[1] == wanted]
+        if not hits:
+            return 0
+        hits.sort(key=lambda item: item[2], reverse=True)
+        return hits[0][0]
+    if len(ranked) == 1:
+        return ranked[0][0]
+    return 0
+
+
+def klink_port() -> int:
+    """TCP port of the KLayout that owns this sidebar, not always 8765."""
+    global _RESOLVED_PORT
+    if _EXPLICIT_PORT:
+        return _EXPLICIT_PORT
+    explicit = _parse_port(os.environ.get("AGENT_CHANNEL_KLINK_PORT") or "")
+    if explicit:
+        return explicit
+    if _RESOLVED_PORT:
+        return _RESOLVED_PORT
+    found = _port_for_layout(os.environ.get("AGENT_CHANNEL_LAYOUT") or "")
+    if found:
+        _RESOLVED_PORT = found
+        return found
+    return 8765
 
 
 def call_klink(method: str, params: Optional[dict] = None, timeout: float = 20.0) -> Any:
     from klink import KLinkClient
 
-    with KLinkClient() as client:
+    with KLinkClient(port=klink_port()) as client:
         return client.call(method, params or {}, timeout=timeout)
 
 
@@ -262,6 +355,25 @@ def summarize_cells(raw: dict, dbu: float = 0.001) -> str:
     return "\n".join(lines)
 
 
+def _as_vec_um(obj: dict, um_key: str, dbu_key: str, dbu: float) -> Optional[list]:
+    if not isinstance(obj, dict):
+        return None
+    um = obj.get(um_key)
+    if isinstance(um, (list, tuple)) and len(um) >= 2:
+        try:
+            return [float(um[0]), float(um[1])]
+        except (TypeError, ValueError):
+            pass
+    raw = obj.get(dbu_key)
+    if isinstance(raw, (list, tuple)) and len(raw) >= 2:
+        try:
+            scale = float(dbu or 0.001)
+            return [float(raw[0]) * scale, float(raw[1]) * scale]
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
 def summarize_instances(raw: dict, dbu: float = 0.001) -> str:
     insts = (raw or {}).get("instances") or []
     parent = (raw or {}).get("parent") or "—"
@@ -282,6 +394,21 @@ def summarize_instances(raw: dict, dbu: float = 0.001) -> str:
             bit += " pos_um=%s" % pos
         if box:
             bit += " bbox_um=%s" % box
+        arr = item.get("array") if isinstance(item.get("array"), dict) else None
+        if arr:
+            parts = []
+            if arr.get("na") is not None:
+                parts.append("na=%s" % arr.get("na"))
+            if arr.get("nb") is not None:
+                parts.append("nb=%s" % arr.get("nb"))
+            a_um = _as_vec_um(arr, "a_um", "a_dbu", dbu)
+            b_um = _as_vec_um(arr, "b_um", "b_dbu", dbu)
+            if a_um is not None:
+                parts.append("a_um=%s" % a_um)
+            if b_um is not None:
+                parts.append("b_um=%s" % b_um)
+            if parts:
+                bit += " array " + " ".join(parts)
         lines.append(bit)
     extra = "（已截断）" if (raw or {}).get("truncated") or n > 40 else ""
     if extra:
@@ -416,10 +543,13 @@ def parse_undo_count(text: str) -> int:
             return max(1, min(int(match.group(1)), UNDO_ALL))
         except (TypeError, ValueError):
             pass
-    if any(k in blob for k in ("撤销", "undo", "悔一步", "都撤")):
+    if any(k in blob for k in ("撤销", "undo", "悔一步", "都撤", "全撤", "往回撤")):
         for word, num in _CN_UNDO:
             if word in blob:
                 return num
+        # 「上一次」含「这次」，但不能当成全部撤销。
+        if "上一步" in blob or "上一次" in blob:
+            return 1
         if any(k in blob for k in _UNDO_ALL_WORDS):
             return UNDO_ALL
     return 1
@@ -532,6 +662,281 @@ def parse_points_um(text: str) -> list:
         except (TypeError, ValueError):
             continue
     return pts
+
+
+_TYPED_POLYGON = re.compile(r"^画(个|一个)?(多边形|三角形)")
+_TYPED_POLYGON_HOWTO = re.compile(r"怎么|如何|为什么|为何|什么意思|\?")
+
+
+def parse_typed_polygon(text: str) -> Optional[dict]:
+    """Typed write: 画多边形 0,0 30,0 15,25 到 2/0.
+
+    Needs the 画多边形/画三角形 prefix plus ≥3 explicit µm vertices.
+    Bare 「画多边形」 is not a 0-round write: plan_draw would invent a
+    viewport rectangle. How-to questions are not writes.
+    """
+    blob = " ".join((text or "").split())
+    if not blob or not _TYPED_POLYGON.match(blob):
+        return None
+    if _TYPED_POLYGON_HOWTO.search(blob):
+        return None
+    pts = parse_points_um(blob)
+    if len(pts) < 3:
+        return None
+    layer, datatype = parse_layer_ld(blob)
+    return {"points_um": pts, "layer": layer, "datatype": datatype}
+
+
+# Same ceiling as deepseek_acp.MAX_WRITES. A brief over this is refused whole,
+# so the batch never starts and then stops halfway.
+INDUSTRIAL_MAX_GEOM = 64
+_INDUSTRIAL_HEADER = re.compile(r"^(?:请)?(?:按规格画|画一套|工业画图)")
+_INDUSTRIAL_QUESTION = re.compile(r"怎么|如何|为什么|为何|什么意思|是不是|会不会|吗\b|？|\?")
+_INDUSTRIAL_CLOSED = (
+    (re.compile(r"新建|cell\.create|做成(?:一个)?单元|创建单元", re.I), "不能新建单元。已有单元写成「单元 名字 原点 x,y」。"),
+    (re.compile(r"insert_text|文字上掩模|写文字", re.I), "不能把文字写成掩模。"),
+    (re.compile(r"flatten|打平", re.I), "不能打平。"),
+    (re.compile(r"insert_pcell|画个?圆|画一个圆", re.I), "不能画圆，也不能插入参数单元。"),
+    (re.compile(r"画路径|insert_path", re.I), "不能画路径。要多边形就写出至少 3 个顶点。"),
+    (re.compile(r"exec\.python|跑宏|跑脚本", re.I), "不能跑宏。"),
+)
+_SHAPE_LINE = re.compile(r"^层\s*(\d+)\s*/\s*(\d+)\s*(矩形|方块|多边形|三角形)\s+(.+)$")
+_INST_LINE = re.compile(
+    r"^单元\s+(\S+)\s+原点\s*(-?\d+(?:\.\d+)?)[,，]\s*(-?\d+(?:\.\d+)?)(.*)$"
+)
+_ARRAY_SPEC = re.compile(
+    r"阵列\s*(\d+)\s*[xX×]\s*(\d+)\s*间距\s*"
+    r"(-?\d+(?:\.\d+)?)[,，]\s*(-?\d+(?:\.\d+)?)[,，]\s*"
+    r"(-?\d+(?:\.\d+)?)[,，]\s*(-?\d+(?:\.\d+)?)"
+)
+_ROT_SPEC = re.compile(r"旋转\s*(-?\d+(?:\.\d+)?)")
+_UNIT_WORD = re.compile(r"(?:µm|μm|um|微米)", re.I)
+_BOX4_LINE = re.compile(
+    r"^(-?\d+(?:\.\d+)?)[,，]\s*(-?\d+(?:\.\d+)?)[,，]\s*"
+    r"(-?\d+(?:\.\d+)?)[,，]\s*(-?\d+(?:\.\d+)?)$"
+)
+_INDUSTRIAL_FORMAT = (
+    "按规格画要逐行写全，单位是 µm，缺一行整套不画、不补顶点。"
+    "层 2/0 矩形 0,0,40,8；层 8/0 多边形 0,0 20,0 10,6；"
+    "单元 ESD_CT_Pad_33 原点 100,200 阵列 4x1 间距 190,0,0,190。"
+    "阵列四段间距必须写出来，不会沿用现场 pitch。"
+    "不能新建单元、画圆、写字、打平。允许后才落笔，不存盘。"
+)
+
+
+def _strip_unit_words(text: str) -> str:
+    return _UNIT_WORD.sub("", text or "")
+
+
+def _only_pairs(fragment: str) -> Optional[list]:
+    pts = []
+    pos = 0
+    blob = fragment or ""
+    for match in _PAIR.finditer(blob):
+        if blob[pos:match.start()].strip():
+            return None
+        try:
+            pts.append([float(match.group(1)), float(match.group(2))])
+        except (TypeError, ValueError):
+            return None
+        pos = match.end()
+    if blob[pos:].strip():
+        return None
+    return pts
+
+
+def _box_from_fragment(fragment: str):
+    blob = " ".join(_strip_unit_words(fragment).split())
+    match = _BOX4_LINE.match(blob)
+    if match:
+        box = [float(match.group(i)) for i in range(1, 5)]
+    else:
+        pts = _only_pairs(blob)
+        if not pts or len(pts) != 2:
+            return None
+        box = [pts[0][0], pts[0][1], pts[1][0], pts[1][1]]
+    if box[2] <= box[0] or box[3] <= box[1]:
+        return "bad"
+    return box
+
+
+def _instance_tail(tail: str):
+    rest = " ".join((tail or "").split())
+    spec = {}
+    match = _ARRAY_SPEC.search(rest)
+    if match:
+        na = int(match.group(1))
+        nb = int(match.group(2))
+        if na < 1 or nb < 1:
+            return None, "阵列的列数和行数都要 ≥ 1。"
+        spec["array"] = {
+            "na": na,
+            "nb": nb,
+            "a_um": [float(match.group(3)), float(match.group(4))],
+            "b_um": [float(match.group(5)), float(match.group(6))],
+        }
+        rest = " ".join((rest[: match.start()] + rest[match.end() :]).split())
+    elif "阵列" in rest:
+        return None, "阵列要写成「阵列 4x1 间距 ax,ay,bx,by」。四段间距都要写明，不会沿用 190。"
+    if "镜像" in rest:
+        spec["mirror"] = True
+        rest = " ".join(rest.replace("镜像", "", 1).split())
+    rot = _ROT_SPEC.search(rest)
+    if rot:
+        spec["rotation"] = float(rot.group(1))
+        rest = " ".join((rest[: rot.start()] + rest[rot.end() :]).split())
+    elif "旋转" in rest:
+        return None, "旋转要写角度，例如「旋转 90」。"
+    if rest:
+        return None, "这一行多出来的要求没有对应写法：「%s」。" % rest[:24]
+    return spec, None
+
+
+def _industrial_lines(text: str) -> list:
+    raw = (text or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    lines = []
+    for line in raw.split("\n"):
+        for piece in re.split(r"[;；]", line):
+            piece = " ".join(piece.split())
+            if piece:
+                lines.append(piece)
+    return lines
+
+
+def parse_industrial_brief(text: str) -> Optional[dict]:
+    """Explicit multi-shape spec. None if this is not that spec.
+
+    A hit never invents a layer, a vertex, or a pitch. ok=False means say
+    what is missing and write nothing. Questions and locked one-liners miss.
+    """
+    raw = (text or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not raw or not _INDUSTRIAL_HEADER.match(raw):
+        return None
+    if _INDUSTRIAL_QUESTION.search(raw):
+        return {"ok": False, "ops": [], "summary": "", "spoken": "整套没有写入。" + _INDUSTRIAL_FORMAT}
+
+    rest = _INDUSTRIAL_HEADER.sub("", raw, count=1).strip()
+    for pattern, spoken in _INDUSTRIAL_CLOSED:
+        if pattern.search(rest):
+            return {"ok": False, "ops": [], "summary": "", "spoken": "整套没有写入。" + spoken}
+    parts = _industrial_lines(rest)
+    if not parts:
+        return {"ok": False, "ops": [], "summary": "", "spoken": "整套没有写入。" + _INDUSTRIAL_FORMAT}
+
+    boxes = []
+    polygons = []
+    instances = []
+    for index, line in enumerate(parts, start=1):
+        where = "第 %s 行" % index
+        shape = _SHAPE_LINE.match(line)
+        if shape:
+            layer = int(shape.group(1))
+            datatype = int(shape.group(2))
+            kind = shape.group(3)
+            body = shape.group(4).strip()
+            if kind in ("矩形", "方块"):
+                box = _box_from_fragment(body)
+                if box == "bad":
+                    return {
+                        "ok": False,
+                        "ops": [],
+                        "summary": "",
+                        "spoken": "整套没有写入。%s 的矩形右边必须大于左边、上边必须大于下边。" % where,
+                    }
+                if not isinstance(box, list):
+                    return {
+                        "ok": False,
+                        "ops": [],
+                        "summary": "",
+                        "spoken": "整套没有写入。%s 的矩形要 4 个 µm 数 left,bottom,right,top。" % where,
+                    }
+                boxes.append((layer, datatype, box))
+                continue
+            pts = _only_pairs(_strip_unit_words(body))
+            if not pts or len(pts) < 3:
+                return {
+                    "ok": False,
+                    "ops": [],
+                    "summary": "",
+                    "spoken": "整套没有写入。%s 的多边形至少 3 个 µm 顶点，例如 0,0 30,0 15,25。" % where,
+                }
+            polygons.append(
+                {
+                    "tool": "insert_polygon",
+                    "layer": layer,
+                    "datatype": datatype,
+                    "points_um": pts,
+                }
+            )
+            continue
+        inst = _INST_LINE.match(line)
+        if inst:
+            spec, err = _instance_tail(inst.group(4))
+            if err:
+                return {"ok": False, "ops": [], "summary": "", "spoken": "整套没有写入。%s：%s" % (where, err)}
+            item = {
+                "tool": "insert_instance",
+                "child": inst.group(1),
+                "position_um": [float(inst.group(2)), float(inst.group(3))],
+            }
+            item.update(spec or {})
+            instances.append(item)
+            continue
+        if line.startswith("层") or line.startswith("单元"):
+            reason = "%s 没写全。层要写成「层 2/0 矩形 0,0,40,8」，单元要写成「单元 名字 原点 x,y」。" % where
+        else:
+            reason = "%s 看不懂：「%s」。要「层 L/D …」或「单元 名字 原点 x,y」。" % (where, line[:40])
+        return {"ok": False, "ops": [], "summary": "", "spoken": "整套没有写入。" + reason}
+
+    count = len(boxes) + len(polygons) + len(instances)
+    if count > INDUSTRIAL_MAX_GEOM:
+        return {
+            "ok": False,
+            "ops": [],
+            "summary": "",
+            "spoken": (
+                "整套没有写入。这一套有 %s 个图形，超过本轮 %s 个上限。"
+                "重复结构请写成已有单元的阵列，不要拆成一堆矩形。"
+                % (count, INDUSTRIAL_MAX_GEOM)
+            ),
+        }
+
+    grouped = {}
+    layer_order = []
+    for layer, datatype, box in boxes:
+        key = (layer, datatype)
+        if key not in grouped:
+            layer_order.append(key)
+            grouped[key] = []
+        grouped[key].append(box)
+    ops = list(instances)
+    for layer, datatype in layer_order:
+        ops.append(
+            {
+                "tool": "insert_boxes",
+                "layer": layer,
+                "datatype": datatype,
+                "boxes_um": grouped[(layer, datatype)],
+            }
+        )
+    ops.extend(polygons)
+
+    bits = []
+    for item in instances:
+        na = nb = None
+        array = item.get("array")
+        if isinstance(array, dict):
+            na, nb = array.get("na"), array.get("nb")
+        place = "单元 %s 原点 %s,%s" % (item["child"], item["position_um"][0], item["position_um"][1])
+        if na and nb:
+            place += " 阵列 %sx%s" % (na, nb)
+        bits.append(place)
+    for layer, datatype in layer_order:
+        bits.append("%s/%s 矩形 %s 个" % (layer, datatype, len(grouped[(layer, datatype)])))
+    for item in polygons:
+        bits.append("%s/%s 多边形 %s 点" % (item["layer"], item["datatype"], len(item["points_um"])))
+    summary = "按规格写入（允许后才落笔，不存盘）：" + "；".join(bits) + "。先放已有单元，再按层写矩形，再写多边形。"
+    return {"ok": True, "ops": ops, "summary": summary, "spoken": summary}
 
 
 def plan_draw(kind: str, text: str, viewport: Optional[dict] = None, cell: str = "") -> dict:
