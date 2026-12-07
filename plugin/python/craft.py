@@ -787,6 +787,28 @@ _ANSWER_INST_OPT = (
     "先镜像勾 Mirror，角度是 Rotation angle，倍数是 Scaling factor。按单元原点放下勾 Place origin of cell。"
     "这不是把已经选中的东西用 Make Array 排成阵列。本助手不能替你放。"
 )
+_ANSWER_LAYER_STYLE = (
+    "层边线的粗细：选中层，在 Style 面板里选。0px 不画边，1px 是默认，2px 更粗。"
+    "顶点上打叉是 Marked，普通是 Simple。"
+    "方块上的对角叉在 Styles 里选 Cross，去掉是 No Cross，只对方块有效。"
+    "这些只改显示，不进 GDS。本助手不能替你改。"
+)
+_ANSWER_LAYER_ANIM = (
+    "让层闪，或让花纹滚动：选中层，在 Animation 面板里选。"
+    "闪是 Blink，反相是 /Blink。两层相位不同会交替出现。"
+    "只改显示，不进 GDS。本助手不能替你设。"
+)
+_ANSWER_RULER_SNAP = (
+    "尺子吸多远：Rulers And Annotations → Snapping 里的 Snap range，单位是 pixel。"
+    "同一页 Snap to grid 吸格点，Snap to edge / vertex 吸边和顶点，模板里关掉就无效。"
+    "从 File → Setup 打开，或 Edit → Ruler And Annotation Setup。"
+    "这不是 View → Show Grid，也不是画图时的 Snap to other objects。本助手不能替你改。"
+)
+_ANSWER_PCELL_OPT = (
+    "放参数单元时改参数：先选 Instance 工具，再看 Edit → Editor Options（F3）的 PCell 页。"
+    "普通单元这一页写 Not a PCell。"
+    "这不是把多边形收成参数单元。本助手不开放 insert_pcell。"
+)
 
 _HOWTO = (
     (re.compile(r"层次.{0,16}(没了|看不见|看不到|不见了|消失)|阵列.{0,8}(没了|看不见|看不到|不见了)|hierarchy\s*levels?|层次在哪|显示层次|层次加一级|层次减一级|层次只看顶层|(?<![A-Za-z])levels(?![A-Za-z])|(?<![A-Za-z])full\s*hierarchy(?![A-Za-z])|(?<![A-Za-z])box\s*only(?![A-Za-z])|(?<![A-Za-z])top\s*level\s*only(?![A-Za-z])|increment\s*hierarchy|decrement\s*hierarchy", re.I), _ANSWER_LEVELS),
@@ -803,6 +825,10 @@ _HOWTO = (
         r"量个角度|量半径|十字量|折线量距离|沿着边量|量一个椭圆|量一个方框|multi-ruler|measure\s*edge",
         re.I,
     ), _ANSWER_RULER_KIND),
+    (re.compile(
+        r"尺子吸点范围|尺子吸多远",
+        re.I,
+    ), _ANSWER_RULER_SNAP),
     (re.compile(r"尺子|怎么量距离|怎么量尺寸|量一下间距|量间距|(?<![A-Za-z])ruler(?![A-Za-z])", re.I), _ANSWER_RULER),
     (re.compile(
         r"关掉所有层|所有层都关|层全关|只显示选中的层|只显示选中层|层全部重新显示|hide\s*all|show\s*only\s*selected|show\s*all\s*layers",
@@ -1306,6 +1332,18 @@ _HOWTO = (
         r"阵列的行距|阵列的列距|实例先勾镜像",
         re.I,
     ), _ANSWER_INST_OPT),
+    (re.compile(
+        r"层的线宽|顶点打上叉|方块对角叉",
+        re.I,
+    ), _ANSWER_LAYER_STYLE),
+    (re.compile(
+        r"层闪一下|层交替闪|花纹跟着滚",
+        re.I,
+    ), _ANSWER_LAYER_ANIM),
+    (re.compile(
+        r"参数单元的参数在哪填",
+        re.I,
+    ), _ANSWER_PCELL_OPT),
 )
 
 _REFUSE = (

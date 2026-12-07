@@ -1332,6 +1332,58 @@ def test_dispatch_howto_text_path_and_instance_options():
     assert dispatch("撤销") is None
 
 
+def test_dispatch_howto_layer_style_and_pcell_page():
+    width = dispatch("层的线宽")
+    assert width is not None
+    assert width.kind == "howto"
+    assert "0px" in width.spoken
+    assert "Marked" in width.spoken
+    marked = dispatch("顶点打上叉")
+    assert marked is not None
+    assert "Marked" in marked.spoken
+    cross = dispatch("方块对角叉")
+    assert cross is not None
+    assert "No Cross" in cross.spoken
+    blink = dispatch("层闪一下")
+    assert blink is not None
+    assert "Blink" in blink.spoken
+    assert "/Blink" in blink.spoken
+    scroll = dispatch("花纹跟着滚")
+    assert scroll is not None
+    assert "Animation" in scroll.spoken
+    stipple = dispatch("层花纹")
+    assert stipple is not None
+    assert "Layer Toolbox" in stipple.spoken
+    assert "Animation" not in stipple.spoken
+    reach = dispatch("尺子吸点范围")
+    assert reach is not None
+    assert "Snap range" in reach.spoken
+    plain = dispatch("尺子怎么用")
+    assert plain is not None
+    assert "鼠标模式" in plain.spoken
+    assert "Snap range" not in plain.spoken
+    params = dispatch("参数单元的参数在哪填")
+    assert params is not None
+    assert "PCell" in params.spoken
+    assert "Not a PCell" in params.spoken
+    bare = dispatch("pcell")
+    assert bare is not None
+    assert "BASIC.CIRCLE" in bare.spoken
+    assert "Not a PCell" not in bare.spoken
+    made = dispatch("收成参数单元")
+    assert made is not None
+    assert "Convert To PCell" in made.spoken
+    assert "Not a PCell" not in made.spoken
+    assert dispatch("无填充怎么看") is None
+    assert dispatch("怎么对齐") is None
+    assert dispatch("怎么放大") is None
+    assert dispatch("怎么平移") is None
+    assert dispatch("怎么镜像") is None
+    assert dispatch("保存版图") is None
+    assert dispatch("上边") is None
+    assert dispatch("撤销") is None
+
+
 def test_dispatch_howto_oasis_and_levels():
     oasis = dispatch("OASIS 和 GDS 有什么区别")
     assert isinstance(oasis, CraftHit)
