@@ -27,7 +27,7 @@ from .ui.composer import (
     save_clipboard_image,
     show_add_custom_api_dialog,
 )
-from .ui.theme import ROOT_QSS, chat_qfont, enable_radius, qt_enum, qt_get
+from .ui.theme import ROOT_QSS, chat_qfont, enable_radius, qt_enum, qt_get, set_responsive_width
 from .ui.timeline import (
     AskUserCard,
     PreviewPermissionCard,
@@ -108,6 +108,35 @@ def _pya_layout_path() -> str:
     return str(_pya_canvas_state().get("file") or "")
 
 
+class _ResponsiveScrollArea(pya.QScrollArea):
+    """QScrollArea that strictly clamps its inner widget to viewport width so content never clips."""
+
+    def __init__(self, parent=None, on_resized: Optional[Any] = None) -> None:
+        super().__init__(parent)
+        self._on_resized = on_resized
+
+    def sync_inner_width(self) -> int:
+        vp = self.viewport() if callable(getattr(self, "viewport", None)) else self
+        w = max(200, int(qt_get(vp, "width", 360) or 360))
+        inner = self.widget() if callable(getattr(self, "widget", None)) else None
+        if inner is not None:
+            try:
+                inner.setMinimumWidth(w)
+                inner.setMaximumWidth(w)
+            except Exception:
+                pass
+        return w
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        w = self.sync_inner_width()
+        if callable(self._on_resized):
+            try:
+                self._on_resized(w)
+            except Exception:
+                pass
+
+
 class _PopupContainer(pya.QWidget):
     """Native Qt.Popup wrapper that auto-dismisses when clicking anywhere outside or pressing Esc."""
 
@@ -180,7 +209,9 @@ class AgentChannelWidget(pya.QWidget):
         self._scrolling_us = False
         self._render_timer: Optional[Any] = None
         self._scroll_timer: Optional[Any] = None
+        self._reflow_timer: Optional[Any] = None
         self._sel_timer: Optional[Any] = None
+        self._last_feed_w = 0
         self._poll_tick = 0
         self._connect_retries = 0
         self._last_canvas_sig: tuple[bool, str, str, str] = (False, "", "", "")
@@ -219,6 +250,10 @@ class AgentChannelWidget(pya.QWidget):
         self._scroll_timer.setSingleShot(True)
         self._scroll_timer.timeout += self._scroll_feed_now
 
+        self._reflow_timer = pya.QTimer()
+        self._reflow_timer.setSingleShot(True)
+        self._reflow_timer.timeout += self._reflow_timeline
+
         self._sel_timer = pya.QTimer()
         self._sel_timer.timeout += self._poll_canvas_context
         self._sel_timer.start(800)
@@ -253,6 +288,10 @@ class AgentChannelWidget(pya.QWidget):
         self.status_btn.clicked += self._on_status_clicked
         self.layout_badge = pya.QLabel("", header)
         self.layout_badge.setObjectName("layoutBadge")
+        try:
+            self.layout_badge.setMaximumWidth(175)
+        except Exception:
+            pass
         self.layout_badge.setVisible(False)
         self.btn_new = pya.QPushButton("新对话", header)
         self.btn_new.setObjectName("ghostBtn")
@@ -263,8 +302,8 @@ class AgentChannelWidget(pya.QWidget):
         hl.addWidget(self.btn_new)
         root.addWidget(header)
 
-        # 2. Timeline scroll feed
-        scroll = pya.QScrollArea(self)
+        # 2. Responsive timeline scroll feed (strictly clamps inner width to viewport)
+        scroll = _ResponsiveScrollArea(self, on_resized=self._on_feed_resized)
         scroll.setObjectName("chatFeed")
         scroll.setWidgetResizable(True)
         no_frame = qt_enum(pya.QFrame, "Shape", "NoFrame", 0)
@@ -277,8 +316,9 @@ class AgentChannelWidget(pya.QWidget):
                 pass
         inner = pya.QWidget(scroll)
         inner.setObjectName("chatFeedInner")
+        set_responsive_width(inner)
         flay = pya.QVBoxLayout(inner)
-        flay.setContentsMargins(12, 12, 12, 16)
+        flay.setContentsMargins(10, 10, 10, 14)
         flay.setSpacing(8)
         flay.addStretch(1)
         scroll.setWidget(inner)
@@ -379,11 +419,19 @@ class AgentChannelWidget(pya.QWidget):
 
         self.btn_model = pya.QPushButton("", composer)
         self.btn_model.setObjectName("pillBtn")
+        try:
+            self.btn_model.setMaximumWidth(185)
+        except Exception:
+            pass
         self.btn_model.setToolTip("切换模型、思考强度或添加自定义 API 接口")
         self.btn_model.clicked += self._toggle_model_picker
 
         self.btn_access = pya.QPushButton("", composer)
         self.btn_access.setObjectName("pillBtn")
+        try:
+            self.btn_access.setMaximumWidth(105)
+        except Exception:
+            pass
         self.btn_access.setToolTip("权限级别：完全本地 / 审批访问 / 安全访问")
         self.btn_access.clicked += self._toggle_access_picker
 
@@ -1004,10 +1052,43 @@ class AgentChannelWidget(pya.QWidget):
         if not self._has_messages:
             self._has_messages = True
             self.stage.setCurrentWidget(self.feed)
+            try:
+                self.feed.sync_inner_width()
+            except Exception:
+                pass
 
     def _feed_width(self) -> int:
         vp = self.feed.viewport() if callable(getattr(self.feed, "viewport", None)) else self.feed
-        return max(220, int(qt_get(vp, "width", 360) or 360))
+        w = int(qt_get(vp, "width", 0) or 0)
+        if w < 180:
+            w = int(qt_get(self, "width", 380) or 380) - 18
+        return max(200, w)
+
+    def _on_feed_resized(self, width: int) -> None:
+        if abs(int(width) - self._last_feed_w) < 4:
+            return
+        self._last_feed_w = int(width)
+        if self._reflow_timer is not None:
+            self._reflow_timer.start(45)
+
+    def _reflow_timeline(self, *_args) -> None:
+        try:
+            w = self.feed.sync_inner_width()
+        except Exception:
+            w = self._feed_width()
+        for idx, blk in enumerate(self._blocks):
+            if idx < len(self._row_widgets):
+                update_timeline_row(self._row_widgets[idx], blk, w)
+        if self._stick_bottom:
+            self._schedule_scroll()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        try:
+            w = self.feed.sync_inner_width()
+            self._on_feed_resized(w)
+        except Exception:
+            pass
 
     def _clear_feed_rows(self) -> None:
         self._clear_layout(self._feed_layout)
@@ -1019,7 +1100,12 @@ class AgentChannelWidget(pya.QWidget):
         if "id" not in block:
             block["id"] = self._next_id(str(block.get("kind") or "b"))
         self._blocks.append(block)
-        row = build_timeline_row(self.feed_inner, block, self._callbacks())
+        w = self._feed_width()
+        try:
+            self.feed.sync_inner_width()
+        except Exception:
+            pass
+        row = build_timeline_row(self.feed_inner, block, self._callbacks(), max_width=w)
         idx = max(0, int(self._feed_layout.count()) - 1)
         self._feed_layout.insertWidget(idx, row["widget"])
         self._row_widgets.append(row)
@@ -1083,7 +1169,7 @@ class AgentChannelWidget(pya.QWidget):
             self._scrolling_us = False
 
     def shutdown(self) -> None:
-        for t in (self._render_timer, self._scroll_timer, self._sel_timer):
+        for t in (self._render_timer, self._scroll_timer, self._reflow_timer, self._sel_timer):
             if t is not None:
                 try:
                     t.stop()

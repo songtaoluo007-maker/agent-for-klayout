@@ -16,6 +16,7 @@ from .theme import (
     plain_label,
     qt_enum,
     qt_get,
+    set_responsive_width,
     set_rich_label,
 )
 
@@ -38,12 +39,22 @@ def _make_frame(parent, css: str, name: str = "") -> Any:
     if name:
         frame.setObjectName(name)
     enable_radius(frame, css)
+    set_responsive_width(frame)
     no_frame = qt_enum(pya.QFrame, "Shape", "NoFrame", 0)
     try:
         frame.setFrameShape(no_frame)
     except Exception:
         pass
     return frame
+
+
+def _fit_button_text(text: str, max_px: int, px_per_char: float = 11.5) -> str:
+    """Keep single-line QPushButton headers within available dock width cleanly."""
+    s = str(text or "")
+    max_chars = max(14, int(max_px / max(6.0, px_per_char)))
+    if len(s) <= max_chars:
+        return s
+    return s[: max(10, max_chars - 3)] + "…  " + (s[-1] if s and s[-1] in ("▸", "▾") else "")
 
 
 def _clear_layout(lay) -> None:
@@ -67,9 +78,10 @@ def _clear_layout(lay) -> None:
                 pass
 
 
-def build_timeline_row(parent, block: dict[str, Any], callbacks: dict[str, Callable]) -> dict[str, Any]:
+def build_timeline_row(parent, block: dict[str, Any], callbacks: dict[str, Callable], max_width: int = 340) -> dict[str, Any]:
     kind = str(block.get("kind") or "sys")
     wrap = pya.QWidget(parent)
+    set_responsive_width(wrap)
     row: dict[str, Any] = {"kind": kind, "widget": wrap}
 
     if kind == "user":
@@ -101,6 +113,7 @@ def build_timeline_row(parent, block: dict[str, Any], callbacks: dict[str, Calla
         inner.setSpacing(2)
         toggle = pya.QPushButton(bubble)
         toggle.setFlat(True)
+        set_responsive_width(toggle)
         _set_cursor(toggle)
         toggle.setStyleSheet(
             "QPushButton { background:transparent; border:none; color:#71717A; font-family:%s; "
@@ -130,6 +143,7 @@ def build_timeline_row(parent, block: dict[str, Any], callbacks: dict[str, Calla
         inner.setSpacing(4)
         toggle = pya.QPushButton(bubble)
         toggle.setFlat(True)
+        set_responsive_width(toggle)
         _set_cursor(toggle)
         toggle.setStyleSheet(
             "QPushButton { background:transparent; border:none; color:#1E40AF; font-family:%s; "
@@ -159,6 +173,7 @@ def build_timeline_row(parent, block: dict[str, Any], callbacks: dict[str, Calla
         inner.setSpacing(2)
         toggle = pya.QPushButton(bubble)
         toggle.setFlat(True)
+        set_responsive_width(toggle)
         _set_cursor(toggle)
         toggle.setStyleSheet(
             "QPushButton { background:transparent; border:none; color:#3F3F46; font-family:%s; "
@@ -205,6 +220,7 @@ def build_timeline_row(parent, block: dict[str, Any], callbacks: dict[str, Calla
         inner.addWidget(body)
         inner.addWidget(foot)
         v.addWidget(bubble)
+        row["bubble"] = bubble
         row["tag"] = tag
         row["body"] = body
         row["foot"] = foot
@@ -291,19 +307,22 @@ def build_timeline_row(parent, block: dict[str, Any], callbacks: dict[str, Calla
         v.addWidget(label)
         row["body"] = label
 
-    update_timeline_row(row, block, max_width=320)
+    update_timeline_row(row, block, max_width=max_width)
     return row
 
 
-def update_timeline_row(row: dict[str, Any], block: dict[str, Any], max_width: int = 320) -> None:
+def update_timeline_row(row: dict[str, Any], block: dict[str, Any], max_width: int = 340) -> None:
     kind = str(block.get("kind") or "sys")
+    avail = max(180, int(max_width or 340) - 24)
+    inner_w = max(140, avail - 28)
 
     if kind == "user":
         text = str(block.get("text") or "")
         body = row["body"]
-        wrap = ("\n" in text) or (len(text) > 22)
+        max_user = max(140, int(avail * 0.82))
+        wrap = ("\n" in text) or (len(text) > max(14, int(max_user / 14)))
         try:
-            body.setMaximumWidth(max(150, int(max_width * 0.80)) if wrap else 16777215)
+            body.setMaximumWidth(max_user if wrap else 16777215)
         except Exception:
             pass
         set_rich_label(body, escape_html(text).replace("\n", "<br/>"), wrap=wrap, px=14)
@@ -320,8 +339,12 @@ def update_timeline_row(row: dict[str, Any], block: dict[str, Any], max_width: i
             title = "%s  已思考 %.1fs" % (mark, elapsed_ms / 1000.0)
         else:
             title = "%s  思考过程" % mark
-        row["toggle"].setText(title)
+        row["toggle"].setText(_fit_button_text(title, inner_w))
         body = row["body"]
+        try:
+            body.setMaximumWidth(inner_w)
+        except Exception:
+            pass
         if expanded and text.strip():
             html = escape_html(text).replace("\n", "<br/>")
             if streaming:
@@ -342,8 +365,14 @@ def update_timeline_row(row: dict[str, Any], block: dict[str, Any], max_width: i
         done_n = sum(1 for s in steps if str(s.get("status")) == "done")
         summary = str(block.get("summary") or "设计施工计划")
         mark = "▾" if expanded else "▸"
-        row["toggle"].setText("%s  %s（%d/%d）" % (mark, summary, done_n, len(steps)))
+        full_title = "%s  %s（%d/%d）" % (mark, summary, done_n, len(steps))
+        row["toggle"].setText(_fit_button_text(full_title, inner_w))
+        row["toggle"].setToolTip(full_title)
         body = row["body"]
+        try:
+            body.setMaximumWidth(inner_w)
+        except Exception:
+            pass
         if not expanded:
             body.setVisible(False)
             return
@@ -387,12 +416,18 @@ def update_timeline_row(row: dict[str, Any], block: dict[str, Any], max_width: i
             head = "%s  已执行 %d 项检查（%s）%s  %s" % (icon, len(items), titles, dur_s, mark)
             sub_text = "；".join(str(it.get("summary") or "") for it in items if it.get("summary"))[:140]
 
-        row["toggle"].setText(head)
+        row["toggle"].setText(_fit_button_text(head, inner_w))
+        row["toggle"].setToolTip(head)
         row["toggle"].setStyleSheet(
             "QPushButton { background:transparent; border:none; color:%s; font-family:%s; "
             "font-size:13px; font-weight:500; text-align:left; padding:2px 2px; }" % (color, CHAT_FONT_QSS)
         )
         sub = row["sub"]
+        try:
+            sub.setMaximumWidth(inner_w)
+            sub.setWordWrap(True)
+        except Exception:
+            pass
         if sub_text and not expanded:
             sub.setText(sub_text)
             sub.setVisible(True)
@@ -400,6 +435,10 @@ def update_timeline_row(row: dict[str, Any], block: dict[str, Any], max_width: i
             sub.setVisible(False)
 
         detail_lbl = row["detail"]
+        try:
+            detail_lbl.setMaximumWidth(inner_w)
+        except Exception:
+            pass
         if expanded:
             parts = []
             for it in items:
@@ -428,7 +467,14 @@ def update_timeline_row(row: dict[str, Any], block: dict[str, Any], max_width: i
     elif kind == "agent":
         text = str(block.get("text") or "")
         streaming = bool(block.get("streaming"))
-        set_rich_label(row["body"], render_markdown_html(text, streaming=streaming), wrap=True, px=14)
+        body = row["body"]
+        try:
+            body.setMaximumWidth(inner_w)
+            row["tag"].setMaximumWidth(inner_w)
+            row["foot"].setMaximumWidth(inner_w)
+        except Exception:
+            pass
+        set_rich_label(body, render_markdown_html(text, streaming=streaming, max_width=inner_w), wrap=True, px=14)
         row["tag"].setText(str(block.get("model") or "KLayout Agent"))
         foot = row["foot"]
         show_foot = (not streaming) and bool(block.get("ended"))
@@ -467,6 +513,7 @@ def update_timeline_row(row: dict[str, Any], block: dict[str, Any], max_width: i
 
         enable_radius(row["bubble"], css)
         row["head"].setText(head_txt)
+        row["head"].setWordWrap(True)
         plain_label(row["head"], "QLabel { color:%s; font-weight:600; background:transparent; }" % h_color, px=13)
 
         meta_bits = []
@@ -478,6 +525,11 @@ def update_timeline_row(row: dict[str, Any], block: dict[str, Any], max_width: i
             meta_bits.append(str(block["verify_summary"]))
         row["meta"].setText(" · ".join(meta_bits) if meta_bits else "所有改动仅在内存画布中，未覆盖磁盘文件")
         row["meta"].setWordWrap(True)
+        try:
+            row["head"].setMaximumWidth(inner_w)
+            row["meta"].setMaximumWidth(inner_w)
+        except Exception:
+            pass
 
         has_bb = isinstance(block.get("target_bbox_um"), list) and len(block["target_bbox_um"]) == 4
         row["btn_focus"].setVisible(has_bb and not reverted)
@@ -486,10 +538,18 @@ def update_timeline_row(row: dict[str, Any], block: dict[str, Any], max_width: i
         row["btn_revert"].setText("已撤回" if reverted else ("撤回本轮 (%d步)" % undo_steps))
 
     elif kind == "error":
+        try:
+            row["body"].setMaximumWidth(inner_w)
+        except Exception:
+            pass
         set_rich_label(row["body"], escape_html(str(block.get("text") or "")).replace("\n", "<br/>"), wrap=True, px=13)
         row["retry"].setVisible(bool(block.get("retry", True)))
 
     else:
+        try:
+            row["body"].setMaximumWidth(avail)
+        except Exception:
+            pass
         set_rich_label(
             row["body"],
             escape_html(str(block.get("text") or "")).replace("\n", "<br/>"),
@@ -506,6 +566,7 @@ class PreviewPermissionCard(pya.QFrame):
         super().__init__(parent)
         self.setObjectName("permCard")
         enable_radius(self)
+        set_responsive_width(self)
         self._on_answer = on_answer
         lay = pya.QVBoxLayout(self)
         lay.setContentsMargins(12, 10, 12, 10)
@@ -661,6 +722,7 @@ class _AskOptionRow(pya.QFrame):
         self._on_pick = on_pick
         self.setObjectName("askOptionCard")
         enable_radius(self)
+        set_responsive_width(self)
         _set_cursor(self)
         no_frame = qt_enum(pya.QFrame, "Shape", "NoFrame", 0)
         try:
@@ -733,6 +795,7 @@ class AskUserCard(pya.QFrame):
         super().__init__(parent)
         self.setObjectName("askCard")
         enable_radius(self, "QFrame#askCard { background:#FFFFFF; border:1px solid #DCD8CE; border-radius:14px; }")
+        set_responsive_width(self)
         self._on_answer = on_answer
         lay = pya.QVBoxLayout(self)
         lay.setContentsMargins(14, 12, 14, 12)

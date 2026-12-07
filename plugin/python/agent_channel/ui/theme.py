@@ -400,6 +400,26 @@ def enable_radius(widget, css: str = "") -> None:
             pass
 
 
+def set_responsive_width(widget, *, v_expanding: bool = False) -> None:
+    """Prevent a child widget's minimumSizeHint from stretching a QScrollArea wider than its viewport."""
+    try:
+        widget.setMinimumWidth(0)
+    except Exception:
+        pass
+    try:
+        ignored = qt_enum(pya.QSizePolicy, "Policy", "Ignored", 13)
+        vert = qt_enum(
+            pya.QSizePolicy,
+            "Policy",
+            "Expanding" if v_expanding else "Preferred",
+            7 if v_expanding else 5,
+        )
+        if ignored is not None and vert is not None:
+            widget.setSizePolicy(ignored, vert)
+    except Exception:
+        pass
+
+
 def plain_label(label, css: str = "", px: int = 14) -> None:
     no_frame = qt_enum(pya.QFrame, "Shape", "NoFrame", 0)
     try:
@@ -407,6 +427,7 @@ def plain_label(label, css: str = "", px: int = 14) -> None:
         label.setLineWidth(0)
     except Exception:
         pass
+    set_responsive_width(label)
     try:
         label.setFont(chat_qfont(px))
     except Exception:

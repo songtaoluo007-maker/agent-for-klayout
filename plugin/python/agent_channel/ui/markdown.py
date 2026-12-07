@@ -16,25 +16,50 @@ def escape_html(text: str) -> str:
     )
 
 
+_SOFT_BREAK_RE = re.compile(r"([_/\\,;~|:\-])")
+
+
+def _soft_break_token(text: str) -> str:
+    """Insert Unicode zero-width space (U+200B) break points in long unbreakable tokens.
+
+    Qt's QTextDocument does not break long ASCII identifiers/paths/layer lists
+    (e.g. `Test_Panel_20250603_AI.gds` or `31~37,40~46`) inside narrow docks or
+    table cells unless break opportunities are present.
+    """
+    if not text:
+        return ""
+    out_parts: list[str] = []
+    for chunk in re.split(r"(\s+)", text):
+        if not chunk or chunk.isspace() or len(chunk) <= 10:
+            out_parts.append(chunk)
+            continue
+        # Insert U+200B after path/identifier punctuation, and hard-chunk ultra-long runs
+        broken = _SOFT_BREAK_RE.sub("\\1\u200b", chunk)
+        if len(chunk) > 28 and "\u200b" not in broken:
+            broken = "\u200b".join(chunk[i : i + 18] for i in range(0, len(chunk), 18))
+        out_parts.append(broken)
+    return "".join(out_parts)
+
+
 def render_inline_md(text: str) -> str:
     # Protect inline code spans first so ** inside `code` is untouched.
     placeholders: list[str] = []
 
     def _stash_code(match):
-        code = escape_html(match.group(1))
+        code = escape_html(_soft_break_token(match.group(1)))
         idx = len(placeholders)
         placeholders.append(
             "<span style=\"font-family:'%s',Consolas,monospace; background:#EFECE4; "
-            "color:#1E3A8A; padding:1px 4px;\">%s</span>" % (CHAT_MONO_FACE, code)
+            "color:#1E3A8A; padding:1px 3px;\">%s</span>" % (CHAT_MONO_FACE, code)
         )
         return "\x00CODE%d\x00" % idx
 
     raw = re.sub(r"`([^`\n]+)`", _stash_code, str(text or ""))
-    s = escape_html(raw)
+    s = escape_html(_soft_break_token(raw))
 
     def _link(match):
         label = match.group(1)
-        href = match.group(2).replace("&amp;", "&").replace("'", "")
+        href = match.group(2).replace("&amp;", "&").replace("'", "").replace("\u200b", "")
         href = href.replace("&", "&amp;")
         return "<a href='%s' style='color:#2563EB; text-decoration:underline;'>%s</a>" % (href, label)
 
@@ -64,18 +89,23 @@ def _split_table_row(line: str) -> list[str]:
     return [cell.strip() for cell in stripped.split("|")]
 
 
-def _render_table(header_line: str, body_lines: list[str]) -> str:
+def _render_table(header_line: str, body_lines: list[str], *, compact: bool = False) -> str:
     headers = _split_table_row(header_line)
     rows = [_split_table_row(r) for r in body_lines]
+    n_cols = max(1, len(headers))
+    font_px = 12 if (compact or n_cols >= 3) else 13
+    pad = "3px 5px" if (compact or n_cols >= 3) else "4px 6px"
+    col_pct = max(12, int(100 // n_cols))
     parts = [
-        "<table cellspacing='0' cellpadding='5' width='100%' "
-        "style='border-collapse:collapse; margin:6px 0; border:1px solid #DFDCD2; font-size:13px;'>"
+        "<table cellspacing='0' cellpadding='0' width='100%%' "
+        "style='border-collapse:collapse; margin:6px 0; border:1px solid #DFDCD2; font-size:%dpx;'>"
+        % font_px
     ]
     parts.append("<tr bgcolor='#F1EFE8'>")
     for h in headers:
         parts.append(
-            "<th align='left' style='border:1px solid #DFDCD2; padding:4px 7px; color:#27272A;'>%s</th>"
-            % render_inline_md(h)
+            "<th align='left' width='%d%%' style='border:1px solid #DFDCD2; padding:%s; color:#27272A;'>%s</th>"
+            % (col_pct, pad, render_inline_md(h))
         )
     parts.append("</tr>")
     for row in rows:
@@ -83,8 +113,8 @@ def _render_table(header_line: str, body_lines: list[str]) -> str:
         for idx in range(len(headers)):
             cell = row[idx] if idx < len(row) else ""
             parts.append(
-                "<td style='border:1px solid #E8E5DC; padding:4px 7px; color:#27272A;'>%s</td>"
-                % render_inline_md(cell)
+                "<td style='border:1px solid #E8E5DC; padding:%s; color:#27272A; vertical-align:top;'>%s</td>"
+                % (pad, render_inline_md(cell))
             )
         parts.append("</tr>")
     parts.append("</table>")
@@ -92,14 +122,15 @@ def _render_table(header_line: str, body_lines: list[str]) -> str:
 
 
 def _render_code_block(code_lines: list[str], lang: str = "") -> str:
-    body = escape_html("\n".join(code_lines))
+    wrapped_lines = [_soft_break_token(ln) for ln in code_lines]
+    body = escape_html("\n".join(wrapped_lines))
     head = (
         "<div style='color:#71717A; font-size:11px; margin-bottom:2px;'>%s</div>" % escape_html(lang)
         if lang
         else ""
     )
     return (
-        "<table width='100%' cellspacing='0' cellpadding='8' bgcolor='#F3F1EB' "
+        "<table width='100%' cellspacing='0' cellpadding='6' bgcolor='#F3F1EB' "
         "style='margin:6px 0; border:1px solid #E4E1D8;'><tr><td>"
         + head
         + "<pre style=\"margin:0; font-family:'%s',Consolas,monospace; font-size:12px; "
@@ -108,8 +139,9 @@ def _render_code_block(code_lines: list[str], lang: str = "") -> str:
     )
 
 
-def render_markdown_html(text: str, *, streaming: bool = False) -> str:
+def render_markdown_html(text: str, *, streaming: bool = False, max_width: int = 380) -> str:
     """Convert Markdown text into rich Qt-safe HTML (supports tables, code, lists, quotes)."""
+    compact = int(max_width or 380) < 420
     lines = str(text or "").split("\n")
     out: list[str] = []
     i = 0
@@ -140,7 +172,7 @@ def render_markdown_html(text: str, *, streaming: bool = False) -> str:
             while i < n and "|" in lines[i].strip() and lines[i].strip() != "":
                 t_rows.append(lines[i])
                 i += 1
-            out.append(_render_table(header, t_rows))
+            out.append(_render_table(header, t_rows, compact=compact))
             continue
 
         if stripped == "":

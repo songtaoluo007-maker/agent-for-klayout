@@ -64,3 +64,16 @@ def test_backends_list_excludes_stub_and_formats_cached_tokens():
     assert "缓存 800" in format_token_count({"usedTokens": 1200, "cachedTokens": 800})
     assert format_elapsed(1.84) == "1.8s"
     assert format_elapsed(75) == "1分15秒"
+
+
+def test_markdown_inserts_soft_breaks_for_long_tokens_and_narrow_tables():
+    md = (
+        "图层列表：`31~37,40~46,48~50,56~59,61,68,132,136,138`\n\n"
+        "| 规则项 | 示例文件名 | 用途 |\n"
+        "| --- | --- | --- |\n"
+        "| 最小线宽 | `Test_Panel_20250603_AI_rules.drc` | `drc_run` 核心规则 |"
+    )
+    html = render_markdown_html(md, max_width=320)
+    assert "\u200b" in html
+    assert "font-size:12px" in html
+    assert "width='33%'" in html
