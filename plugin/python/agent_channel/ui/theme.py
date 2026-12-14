@@ -351,13 +351,13 @@ QFrame#memoryToast QLabel, QFrame#skillToast QLabel { border: none; background: 
 QPushButton#memPrimaryBtn {
   background: #2563EB;
   color: #FFFFFF;
-  border: none;
+  border: 1px solid #2563EB;
   border-radius: 7px;
   padding: 4px 10px;
   font-size: 12px;
   font-weight: 600;
 }
-QPushButton#memPrimaryBtn:hover { background: #1D4ED8; }
+QPushButton#memPrimaryBtn:hover { background: #1D4ED8; border-color: #1D4ED8; }
 QPushButton#memGhostBtn {
   background: #FFFFFF;
   color: #3F3F46;

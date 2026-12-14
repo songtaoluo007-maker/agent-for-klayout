@@ -59,9 +59,10 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 & "$env:APPDATA\KLayout\klayout_app.exe" -e
 ```
 
-> **新手零基础图文安装指南（红框箭头标注）**：
-> - 在线阅读：[docs/install-guide.md](docs/install-guide.md)
-> - 可直接转发同事的 Word 版：[docs/KLayout安装klink和Agent_v3使用指南.docx](docs/KLayout安装klink和Agent_v3使用指南.docx)
+> **快速阅读与图文文档**：
+> - **v4.0 图文更新说明（新功能实机截图详解）**：[docs/release-notes-v4.md](docs/release-notes-v4.md)
+> - **新手零基础图文安装指南（红框箭头标注）**：[docs/install-guide.md](docs/install-guide.md)
+> - 可直接转发同事的 Word 安装指南：[docs/KLayout安装klink和Agent_v3使用指南.docx](docs/KLayout安装klink和Agent_v3使用指南.docx)
 > - v3 白盒 + 黑盒测试报告：[docs/test-report-v3-20261207.md](docs/test-report-v3-20261207.md)
 
 ---

@@ -71,13 +71,13 @@ QLineEdit, QPlainTextEdit, QComboBox {
 QPushButton#memPrimaryBtn {
   background: #2563EB;
   color: #FFFFFF;
-  border: none;
+  border: 1px solid #2563EB;
   border-radius: 7px;
   padding: 5px 12px;
   font-size: 12px;
   font-weight: 600;
 }
-QPushButton#memPrimaryBtn:hover { background: #1D4ED8; }
+QPushButton#memPrimaryBtn:hover { background: #1D4ED8; border-color: #1D4ED8; }
 QPushButton#memGhostBtn {
   background: #FFFFFF;
   color: #3F3F46;
@@ -367,7 +367,8 @@ class MemoryDrawerDialog(pya.QDialog):
         except Exception:
             pass
         inner = pya.QWidget(sc)
-        inner.setStyleSheet("QWidget { background:transparent; }")
+        inner.setObjectName("memScrollInner")
+        inner.setStyleSheet("QWidget#memScrollInner { background:transparent; }")
         lay = pya.QVBoxLayout(inner)
         lay.setContentsMargins(2, 2, 4, 4)
         lay.setSpacing(8)

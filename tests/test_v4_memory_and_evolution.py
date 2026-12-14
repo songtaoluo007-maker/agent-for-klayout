@@ -591,7 +591,7 @@ def test_acp_stdio_memory_rpc_e2e(tmp_path: Path):
 
 
 def test_v4_ui_qss_never_uses_unscoped_qframe():
-    """Guardrail: QLabel inherits from QFrame in Qt; unscoped `QFrame {` leaks borders onto labels."""
+    """Guardrail: unscoped `QFrame {` leaks borders onto QLabels; unscoped `QWidget {` overrides child buttons."""
     for rel in (
         "plugin/python/agent_channel/ui/theme.py",
         "plugin/python/agent_channel/ui/timeline.py",
@@ -599,3 +599,4 @@ def test_v4_ui_qss_never_uses_unscoped_qframe():
     ):
         text = (ROOT / rel).read_text(encoding="utf-8")
         assert not re.search(r"(?<![#\w])QFrame\s*\{", text), f"Unscoped QFrame selector found in {rel}"
+        assert not re.search(r"(?<![#\w])QWidget\s*\{", text), f"Unscoped QWidget selector found in {rel}"

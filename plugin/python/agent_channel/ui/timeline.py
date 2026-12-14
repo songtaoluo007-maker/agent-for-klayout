@@ -287,8 +287,9 @@ def build_timeline_row(parent, block: dict[str, Any], callbacks: dict[str, Calla
             "font-size:12px; font-weight:500; text-align:left; padding:2px 2px; }" % CHAT_FONT_QSS
         )
         items_box = pya.QWidget(bubble)
+        items_box.setObjectName("memProvItemsBox")
         set_responsive_width(items_box)
-        items_box.setStyleSheet("QWidget { background:transparent; }")
+        items_box.setStyleSheet("QWidget#memProvItemsBox { background:transparent; }")
         items_lay = pya.QVBoxLayout(items_box)
         items_lay.setContentsMargins(4, 2, 2, 2)
         items_lay.setSpacing(4)
@@ -944,7 +945,8 @@ class AskUserCard(pya.QFrame):
         except Exception:
             pass
         self.options_box = pya.QWidget(self.options_scroll)
-        self.options_box.setStyleSheet("QWidget { background:transparent; }")
+        self.options_box.setObjectName("askOptionsBox")
+        self.options_box.setStyleSheet("QWidget#askOptionsBox { background:transparent; }")
         self.options_lay = pya.QVBoxLayout(self.options_box)
         self.options_lay.setContentsMargins(0, 0, 2, 0)
         self.options_lay.setSpacing(6)
