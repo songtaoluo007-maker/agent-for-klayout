@@ -101,6 +101,7 @@ def test_rejects_escape_and_gds():
 def _run_v3_acp(messages, env_extra=None, timeout=12):
     env = os.environ.copy()
     env["PYTHONUNBUFFERED"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
     env["AGENT_CHANNEL_SKIP_KLINK"] = "1"
     env["AGENT_CHANNEL_LAYOUT"] = str(GDS)
     env["AGENT_CHANNEL_DEEPSEEK_FAKE"] = "已根据工具结果整理说明。"
@@ -201,6 +202,7 @@ def test_approve_mode_asks_permission():
         env={
             **os.environ,
             "PYTHONUNBUFFERED": "1",
+            "PYTHONIOENCODING": "utf-8",
             "AGENT_CHANNEL_SKIP_KLINK": "1",
             "AGENT_CHANNEL_LAYOUT": str(GDS),
             "AGENT_CHANNEL_DEEPSEEK_FAKE": "已拒绝。",

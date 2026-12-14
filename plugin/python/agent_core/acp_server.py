@@ -603,6 +603,12 @@ class AcpAgentServer:
 
 
 def main() -> None:
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        try:
+            if hasattr(stream, "reconfigure"):
+                stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
     provider_kind = "ollama" if "--ollama" in sys.argv else "openai_compat"
     server = AcpAgentServer(provider_kind=provider_kind)
     server.serve_forever()
