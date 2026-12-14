@@ -93,6 +93,7 @@ class ToolContext:
     existing_bboxes: list[list[float]] = field(default_factory=list)
     dbu: float = 0.001
     active_cell: str = ""
+    tech_id: str = ""
     max_writes: int = 2000
 
     def call_klink(self, method: str, params: Optional[dict] = None, timeout: float = 25.0) -> Any:

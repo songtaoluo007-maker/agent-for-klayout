@@ -267,6 +267,43 @@ def build_timeline_row(parent, block: dict[str, Any], callbacks: dict[str, Calla
         if callbacks.get("revert_checkpoint"):
             btn_revert.clicked += lambda *_a, i=ident: callbacks["revert_checkpoint"](i)
 
+    elif kind == "memory_used":
+        v = pya.QVBoxLayout(wrap)
+        v.setContentsMargins(0, 0, 0, 0)
+        bubble = _make_frame(
+            wrap,
+            "QFrame#memoryProvCard { background:#F5F3FF; border:1px solid #E0E7FF; border-radius:10px; }",
+            "memoryProvCard",
+        )
+        inner = pya.QVBoxLayout(bubble)
+        inner.setContentsMargins(8, 4, 8, 5)
+        inner.setSpacing(4)
+        toggle = pya.QPushButton(bubble)
+        toggle.setFlat(True)
+        set_responsive_width(toggle)
+        _set_cursor(toggle)
+        toggle.setStyleSheet(
+            "QPushButton { background:transparent; border:none; color:#4F46E5; font-family:%s; "
+            "font-size:12px; font-weight:500; text-align:left; padding:2px 2px; }" % CHAT_FONT_QSS
+        )
+        items_box = pya.QWidget(bubble)
+        set_responsive_width(items_box)
+        items_box.setStyleSheet("QWidget { background:transparent; }")
+        items_lay = pya.QVBoxLayout(items_box)
+        items_lay.setContentsMargins(4, 2, 2, 2)
+        items_lay.setSpacing(4)
+        items_box.setVisible(False)
+        inner.addWidget(toggle)
+        inner.addWidget(items_box)
+        v.addWidget(bubble)
+        row["toggle"] = toggle
+        row["items_box"] = items_box
+        row["items_lay"] = items_lay
+        row["callbacks"] = callbacks
+        ident = str(block.get("id") or "")
+        if callbacks.get("toggle_memory_used"):
+            toggle.clicked += lambda *_a, i=ident: callbacks["toggle_memory_used"](i)
+
     elif kind == "error":
         v = pya.QVBoxLayout(wrap)
         v.setContentsMargins(0, 0, 0, 0)
@@ -536,6 +573,58 @@ def update_timeline_row(row: dict[str, Any], block: dict[str, Any], max_width: i
         row["btn_revert"].setVisible(undo_steps > 0)
         row["btn_revert"].setEnabled(not reverted)
         row["btn_revert"].setText("已撤回" if reverted else ("撤回本轮 (%d步)" % undo_steps))
+
+    elif kind == "memory_used":
+        items = block.get("items") or []
+        expanded = bool(block.get("expanded", False))
+        mark = "▾" if expanded else "▸"
+        head = "📎  参考了 %d 条你的个人/工艺经验  %s" % (len(items), mark)
+        row["toggle"].setText(_fit_button_text(head, inner_w))
+        row["toggle"].setToolTip(head)
+        box = row["items_box"]
+        lay = row["items_lay"]
+        if not expanded:
+            box.setVisible(False)
+            return
+        _clear_layout(lay)
+        cbs = row.get("callbacks") or {}
+        bid = str(block.get("id") or "")
+        scope_map = {"global": "全局", "tech": "本工艺", "project": "本图"}
+        kind_map = {"lexicon": "术语", "preference": "偏好", "lesson": "经验", "skill": "技能"}
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            eid = str(it.get("id") or "")
+            disabled = bool(it.get("disabled", False))
+            item_w = pya.QWidget(box)
+            set_responsive_width(item_w)
+            ih = pya.QHBoxLayout(item_w)
+            ih.setContentsMargins(0, 2, 0, 2)
+            ih.setSpacing(6)
+            sc = scope_map.get(str(it.get("scope") or ""), str(it.get("scope") or ""))
+            kd = kind_map.get(str(it.get("kind") or ""), "记忆")
+            title_s = escape_html(str(it.get("title") or ""))
+            cont_s = escape_html(str(it.get("content") or ""))
+            txt = "<b>[%s·%s] %s</b>：%s" % (sc, kd, title_s, cont_s)
+            if disabled:
+                txt = "<span style='color:#9CA3AF; text-decoration:line-through;'>%s</span>" % txt
+            lbl = pya.QLabel(item_w)
+            plain_label(lbl, "QLabel { color:#312E81; background:transparent; }", px=12)
+            try:
+                lbl.setMaximumWidth(max(120, inner_w - 64))
+            except Exception:
+                pass
+            set_rich_label(lbl, txt, wrap=True, selectable=False, px=12)
+            btn = pya.QPushButton("已停用" if disabled else "停用", item_w)
+            btn.setObjectName("memTinyBtn")
+            btn.setEnabled(not disabled)
+            _set_cursor(btn)
+            if cbs.get("disable_memory") and eid and not disabled:
+                btn.clicked += lambda *_a, b_id=bid, e_id=eid: cbs["disable_memory"](b_id, e_id)
+            ih.addWidget(lbl, 1)
+            ih.addWidget(btn, 0)
+            lay.addWidget(item_w)
+        box.setVisible(True)
 
     elif kind == "error":
         try:
@@ -925,3 +1014,151 @@ class AskUserCard(pya.QFrame):
         self.custom_input.setVisible(allow_custom)
         self.btn_submit.setVisible(allow_custom)
         self.setVisible(True)
+
+
+class MemoryProposalBar(pya.QFrame):
+    """Non-blocking glass-box toast above composer for memory confirmations, skill drafts & project migration."""
+
+    def __init__(
+        self,
+        parent,
+        *,
+        on_memory_action: Callable[[str, dict[str, Any]], None],
+        on_skill_action: Callable[[str, dict[str, Any]], None],
+        on_migration_action: Callable[[str, dict[str, Any]], None],
+    ) -> None:
+        super().__init__(parent)
+        self.setObjectName("memoryToast")
+        enable_radius(self, "QFrame#memoryToast { background:#FFFDF5; border:1px solid #E7DEC6; border-radius:12px; }")
+        set_responsive_width(self)
+        self._on_memory_action = on_memory_action
+        self._on_skill_action = on_skill_action
+        self._on_migration_action = on_migration_action
+        self._queue: list[tuple[str, dict[str, Any]]] = []
+        self._current: Optional[tuple[str, dict[str, Any]]] = None
+
+        lay = pya.QVBoxLayout(self)
+        lay.setContentsMargins(11, 8, 11, 8)
+        lay.setSpacing(6)
+
+        self.title_lbl = pya.QLabel("", self)
+        plain_label(self.title_lbl, "QLabel { color:#78350F; font-weight:600; background:transparent; }", px=12)
+        self.title_lbl.setWordWrap(True)
+
+        self.body_lbl = pya.QLabel("", self)
+        plain_label(self.body_lbl, "QLabel { color:#27272A; background:transparent; }", px=12)
+        self.body_lbl.setWordWrap(True)
+
+        self.btn_box = pya.QWidget(self)
+        self.btn_lay = pya.QHBoxLayout(self.btn_box)
+        self.btn_lay.setContentsMargins(0, 0, 0, 0)
+        self.btn_lay.setSpacing(6)
+
+        lay.addWidget(self.title_lbl)
+        lay.addWidget(self.body_lbl)
+        lay.addWidget(self.btn_box)
+        self.setVisible(False)
+
+    def enqueue(self, kind: str, payload: dict[str, Any]) -> None:
+        if not isinstance(payload, dict):
+            return
+        self._queue.append((kind, payload))
+        if self._current is None:
+            self._show_next()
+
+    def clear_all(self) -> None:
+        self._queue.clear()
+        self._current = None
+        self.setVisible(False)
+
+    def _finish_current(self) -> None:
+        self._current = None
+        self._show_next()
+
+    def _show_next(self) -> None:
+        if not self._queue:
+            self._current = None
+            self.setVisible(False)
+            return
+        kind, payload = self._queue.pop(0)
+        self._current = (kind, payload)
+        _clear_layout(self.btn_lay)
+
+        if kind == "memory_proposal":
+            entry = payload.get("entry") if isinstance(payload.get("entry"), dict) else {}
+            auto = bool(payload.get("autoConfirmed", False))
+            scope = str(entry.get("scope") or "tech")
+            scope_lbl = {"global": "全局", "tech": "本工艺", "project": "仅本图"}.get(scope, scope)
+            title = str(entry.get("title") or "")
+            content = str(entry.get("content") or "")
+
+            self.setObjectName("memoryToast")
+            enable_radius(
+                self,
+                "QFrame#memoryToast { background:#FFFDF5; border:1px solid #E7DEC6; border-radius:12px; }",
+            )
+            if auto:
+                self.title_lbl.setText("✓ 已记住这条习惯（%s）" % scope_lbl)
+                plain_label(self.title_lbl, "QLabel { color:#166534; font-weight:600; background:transparent; }", px=12)
+                self.body_lbl.setText("%s：%s" % (title, content) if title and title not in content else (content or title))
+                self._add_btn("知道了", "memGhostBtn", lambda: self._finish_current())
+                self._add_btn("撤销", "memDangerBtn", lambda e=entry: self._emit_mem("discard", e))
+            else:
+                self.title_lbl.setText("💡 学到一条习惯（建议存为：%s）" % scope_lbl)
+                plain_label(self.title_lbl, "QLabel { color:#92400E; font-weight:600; background:transparent; }", px=12)
+                self.body_lbl.setText("%s：%s" % (title, content) if title and title not in content else (content or title))
+                self._add_btn("✓ 记住", "memPrimaryBtn", lambda e=entry: self._emit_mem("confirm", e))
+                if scope != "project":
+                    self._add_btn("仅本图", "memGhostBtn", lambda e=entry: self._emit_mem("confirm_project", e))
+                if scope != "global":
+                    self._add_btn("全局生效", "memGhostBtn", lambda e=entry: self._emit_mem("confirm_global", e))
+                self._add_btn("× 忽略", "memGhostBtn", lambda e=entry: self._emit_mem("discard", e))
+
+        elif kind == "skill_proposal":
+            prop = payload.get("proposal") if isinstance(payload.get("proposal"), dict) else {}
+            self.setObjectName("skillToast")
+            enable_radius(
+                self,
+                "QFrame#skillToast { background:#F0F9FF; border:1px solid #BAE6FD; border-radius:12px; }",
+            )
+            self.title_lbl.setText("✨ 检测到可复用设计流程")
+            plain_label(self.title_lbl, "QLabel { color:#075985; font-weight:600; background:transparent; }", px=12)
+            self.body_lbl.setText(str(prop.get("summary") or prop.get("title") or "可沉淀为专属技能模板"))
+            self._add_btn("沉淀为专属技能", "memPrimaryBtn", lambda p=prop: self._emit_skill("save", p))
+            self._add_btn("暂不需要", "memGhostBtn", lambda p=prop: self._emit_skill("ignore", p))
+
+        elif kind == "moved_project_notice":
+            from_path = str(payload.get("fromLayoutPath") or "")
+            from_name = from_path.replace("\\", "/").rsplit("/", 1)[-1] if from_path else str(payload.get("fromProjectId") or "")
+            self.setObjectName("skillToast")
+            enable_radius(
+                self,
+                "QFrame#skillToast { background:#F0F9FF; border:1px solid #BAE6FD; border-radius:12px; }",
+            )
+            self.title_lbl.setText("📂 检测到同结构历史版图记忆")
+            plain_label(self.title_lbl, "QLabel { color:#075985; font-weight:600; background:transparent; }", px=12)
+            self.body_lbl.setText("当前版图与历史文件「%s」结构一致，是否继承其单图经验？" % (from_name or "历史版本"))
+            self._add_btn("继承记忆", "memPrimaryBtn", lambda p=payload: self._emit_mig("migrate", p))
+            self._add_btn("忽略", "memGhostBtn", lambda p=payload: self._emit_mig("ignore", p))
+
+        self.btn_lay.addStretch(1)
+        self.setVisible(True)
+
+    def _add_btn(self, label: str, obj_name: str, fn: Callable[[], None]) -> None:
+        btn = pya.QPushButton(label, self.btn_box)
+        btn.setObjectName(obj_name)
+        _set_cursor(btn)
+        btn.clicked += lambda *_a: fn()
+        self.btn_lay.addWidget(btn)
+
+    def _emit_mem(self, action: str, entry: dict[str, Any]) -> None:
+        self._on_memory_action(action, entry)
+        self._finish_current()
+
+    def _emit_skill(self, action: str, prop: dict[str, Any]) -> None:
+        self._on_skill_action(action, prop)
+        self._finish_current()
+
+    def _emit_mig(self, action: str, payload: dict[str, Any]) -> None:
+        self._on_migration_action(action, payload)
+        self._finish_current()

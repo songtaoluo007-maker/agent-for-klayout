@@ -12,7 +12,7 @@ from .backends import klink_mcp_server
 CLIENT_INFO = {
     "name": "klayout-agent-channel",
     "title": "KLayout Vertical Agent Dock",
-    "version": "0.3.0",
+    "version": "0.4.0",
 }
 
 EXTERNAL_SYSTEM_PROMPT = (
@@ -302,6 +302,17 @@ class AcpClient:
             return
         self._request("session/selection_peek", {}, callback)
 
+    def memory_call(
+        self,
+        action: str,
+        params: Optional[dict[str, Any]] = None,
+        callback: Optional[Callable[[dict], None]] = None,
+    ) -> bool:
+        if not self.running() or self.backend_id == "agy":
+            return False
+        self._request("memory/" + str(action), dict(params or {}), callback or (lambda _m: None))
+        return True
+
     def _handshake(self) -> None:
         if not self.running():
             extra = self._err.strip()
@@ -511,4 +522,16 @@ class AcpClient:
             return
         if kind == "status_notice":
             self._emit("status_notice", update)
+            return
+        if kind == "memory_used":
+            self._emit("memory_used", update)
+            return
+        if kind == "memory_proposal":
+            self._emit("memory_proposal", update)
+            return
+        if kind == "skill_proposal":
+            self._emit("skill_proposal", update)
+            return
+        if kind == "moved_project_notice":
+            self._emit("moved_project_notice", update)
             return

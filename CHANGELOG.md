@@ -4,6 +4,22 @@ All notable changes to **Agent Channel for KLayout (`agent-for-klayout`)** are d
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), aligned with `plugin/grain.xml` versions.
 
+## [0.4.0] - 2026-12-14
+
+### Added
+- **Glass-Box Three-Domain Self-Evolving Memory Engine (`plugin/python/agent_core/memory/`)**:
+  - **Three-domain hard isolation (`store.py`, `tech_fingerprint.py`)**: Strictly separates **Global** personal lexicon/preferences, **Tech/PDK** auto-fingerprinted (`dbu` + layer-set Jaccard >= 0.75 or `klayout_tech.json`) process rules, and **Project/GDS** local context so multi-process designers never suffer cross-PDK contamination.
+  - **Zero-dependency hybrid retrieval (`index.py`)**: Local stdlib `sqlite3` FTS5 (CJK bigram + intact ASCII/layer tokenizer) + BM25 + RRF + ACE utility weighting + exponential time decay with hard SQL domain filtering; `memory_index.sqlite` is strictly derived and losslessly rebuildable from human-readable JSON/Markdown files.
+  - **Rename/Move GDS Resilience**: Stores lightweight structural layout fingerprints (`dbu` + top cells + layer signature) in project metadata to detect moved/renamed GDS files and offer 1-click project memory inheritance.
+  - **Asynchronous Post-Turn / Sleep-Time Reflector (`reflector.py`)**: Event-driven, zero-TTFT background learning from explicit directives (`"记住..."`), `ask_user` decisions, `TurnCheckpoint` undo+retry contrast pairs, verified DRC repair loops, and manual canvas edits, guarded by an ephemeral-utterance filter and 4-state bi-temporal lifecycle (`observed -> candidate -> confirmed -> superseded/decayed/discarded`). Strictly offline (zero outbound LLM calls) in `secure` mode.
+  - **Canvas Manual-Edit Diff Observer (`diff_observer.py`)**: Metadata-only post-turn snapshot comparison (zero polygon vertex dumps) detecting designer layer swaps, instance moves, and manual refinements between turns.
+  - **Declarative Workflow Skill Auto-Distiller**: Proposes reusable Markdown skills (`global/skills/` or `tech/<tech_id>/skills/`) when a composite layout workflow succeeds >= 2 times, auto-discovered by `knowledge/skills.py` (`load_domain_skill`).
+- **Glass-Box Memory & Storage Governance UI (`agent_channel/ui/`)**:
+  - Timeline **Memory Provenance Chip** (`📎 参考了 N 条你的个人/工艺经验`) with expandable citations and 1-click `停用`.
+  - Non-blocking **`MemoryProposalBar`** toast above the composer for 1-click `[✓ 记住] [仅本图] [全局生效] [× 忽略]`, skill distillation confirmation, and moved-GDS memory inheritance.
+  - **4-Tab Glass-Box Memory & Data Governance Drawer (`memory_drawer.py`)**: manage `话语与偏好`、`工艺与避坑` (with Tech renaming)、`专属技能`、and `硬盘与隐私治理` (disk size breakdown, `paste/` cleanup, index rebuild, key-free `.zip` export/import excluding `config.json`, and 1-click confidentiality purge).
+- **L0 KV-Cache Preservation**: Personalized memories are dynamically injected in `<personalized_memory>` after `<workspace_context>`, keeping L0 `SYSTEM_PROMPT` 100% byte-identical across turns.
+
 ## [0.3.0] - 2026-12-07
 
 ### Added

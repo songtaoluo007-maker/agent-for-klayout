@@ -26,7 +26,11 @@ from access_policy import mode_from_params, normalize_effort
 from klink_bridge import call_klink, file_to_data_url, set_klink_port
 
 from agent_core import __version__
+from agent_core.events import make_memory_proposal, make_skill_proposal
 from agent_core.harness import AgentHarness
+from agent_core.memory.reflector import run_post_turn_reflection
+from agent_core.memory.schema import SCOPE_GLOBAL, SCOPE_PROJECT, SCOPE_TECH, STATE_CONFIRMED
+from agent_core.memory.store import MemoryStore
 from agent_core.providers.ollama import OllamaProvider
 from agent_core.providers.openai_compat import OpenAICompatProvider
 from agent_core.session_store import SessionStore, load_provider_settings
@@ -47,10 +51,13 @@ class AcpAgentServer:
         self.provider_kind = provider_kind
         self.profile = (profile or os.environ.get("AGENT_CHANNEL_API_PROFILE") or "deepseek").strip()
         self.store = SessionStore(os.environ.get("AGENT_CHANNEL_LAYOUT") or "")
+        self.memory = MemoryStore(self.store.root)
         self.registry = build_default_registry()
         self.session_id: Optional[str] = None
         self.access_mode: str = mode_from_params(None)
         self.effort: str = normalize_effort(os.environ.get("AGENT_CHANNEL_EFFORT") or "none")
+        self.current_tech_id: str = ""
+        self.current_tech_label: str = ""
 
         self._write_lock = threading.Lock()
         self._pending_lock = threading.Lock()
@@ -60,19 +67,25 @@ class AcpAgentServer:
         self._worker_lock = threading.Lock()
         self._active_cancel: Optional[threading.Event] = None
         self._active_thread: Optional[threading.Thread] = None
+        self._reflect_cancel: Optional[threading.Event] = None
 
-    def _build_provider(self):
+    def _build_provider(self, override_profile: str = ""):
         if self.provider_kind == "ollama":
             return OllamaProvider()
-        settings = load_provider_settings(self.profile)
+        prof = (override_profile or self.profile or "deepseek").strip()
+        settings = load_provider_settings(prof)
         return OpenAICompatProvider(
             api_key=settings.get("api_key") or "",
             base_url=settings.get("base_url") or "https://api.deepseek.com",
             model=settings.get("model") or "deepseek-flash",
             supports_thinking=settings.get("thinking"),
             user_id="klayout-" + self.store.project_id,
-            name=self.profile or "deepseek",
+            name=prof,
         )
+
+    def _build_reflector_provider(self):
+        cfg = self.memory.load_settings()
+        return self._build_provider(override_profile=str(cfg.get("reflector_profile") or ""))
 
     def _write_json(self, obj: dict[str, Any]) -> None:
         line = json.dumps(obj, ensure_ascii=False) + "\n"
@@ -176,10 +189,11 @@ class AcpAgentServer:
                         "plan": True,
                         "askUser": True,
                         "turnCheckpoint": True,
+                        "memory": True,
                     },
                     "agentInfo": {
                         "name": "klayout-vertical-agent",
-                        "title": "KLayout Vertical Agent v3",
+                        "title": "KLayout Vertical Agent v4",
                         "version": __version__,
                     },
                     "authMethods": [],
@@ -232,8 +246,215 @@ class AcpAgentServer:
             self._start_prompt_worker(req_id, params)
             return
 
+        if method.startswith("memory/"):
+            self._handle_memory_rpc(method, req_id, params)
+            return
+
         if req_id is not None:
             self._send_error(req_id, -32601, "method not found: %s" % method)
+
+    def _handle_memory_rpc(self, method: str, req_id: Any, params: dict[str, Any]) -> None:
+        try:
+            if method == "memory/list":
+                if not self.current_tech_id and not os.environ.get("AGENT_CHANNEL_SKIP_KLINK"):
+                    try:
+                        live_info = call_klink("layout.info", {"verbosity": "normal"}, timeout=1.5)
+                        if isinstance(live_info, dict) and live_info.get("has_view"):
+                            tinfo = self.memory.register_tech_context(live_info, layout_path=self.store.layout_path)
+                            if tinfo.get("tech_id"):
+                                self.current_tech_id = str(tinfo["tech_id"])
+                                self.current_tech_label = str(tinfo.get("label") or tinfo["tech_id"])
+                    except Exception:
+                        pass
+                tech_id = str(params.get("techId") or self.current_tech_id or "")
+                entries = [e.to_dict() for e in self.memory.all_entries(include_inactive=True)]
+                entries.sort(key=lambda x: x.get("updated_at") or "", reverse=True)
+                self._send_result(
+                    req_id,
+                    {
+                        "ok": True,
+                        "entries": entries,
+                        "techProfiles": self.memory.list_tech_profiles(),
+                        "currentTechId": self.current_tech_id,
+                        "currentTechLabel": self.current_tech_label,
+                        "projectId": self.store.project_id,
+                        "layoutPath": self.store.layout_path,
+                        "skills": self.memory.list_custom_skills(tech_id=tech_id),
+                        "settings": self.memory.load_settings(),
+                        "storage": self.memory.storage_stats(),
+                    },
+                )
+                return
+
+            if method == "memory/confirm":
+                eid = str(params.get("id") or "")
+                new_scope = params.get("scope")
+                new_sid = params.get("scopeId")
+                if new_scope == SCOPE_TECH and not new_sid:
+                    new_sid = self.current_tech_id or "default"
+                elif new_scope == SCOPE_PROJECT and not new_sid:
+                    new_sid = self.store.project_id or "unsaved"
+                updated = self.memory.confirm_entry(
+                    eid,
+                    new_scope=str(new_scope) if new_scope else None,
+                    new_scope_id=str(new_sid) if new_sid is not None else None,
+                    new_title=params.get("title"),
+                    new_content=params.get("content"),
+                )
+                self._send_result(
+                    req_id,
+                    {"ok": updated is not None, "entry": updated.to_dict() if updated else None},
+                )
+                return
+
+            if method == "memory/upsert":
+                scope = str(params.get("scope") or SCOPE_GLOBAL).strip().lower()
+                if scope == SCOPE_GLOBAL:
+                    sid = "global"
+                elif scope == SCOPE_TECH:
+                    sid = str(params.get("scopeId") or self.current_tech_id or "default")
+                else:
+                    sid = str(params.get("scopeId") or self.store.project_id or "unsaved")
+                entry, _ = self.memory.upsert_entry(
+                    kind=str(params.get("kind") or "preference"),
+                    scope=scope,
+                    scope_id=sid,
+                    title=str(params.get("title") or ""),
+                    content=str(params.get("content") or ""),
+                    aliases=list(params.get("aliases") or []),
+                    tags=list(params.get("tags") or []),
+                    avoid=str(params.get("avoid") or ""),
+                    situation=str(params.get("situation") or ""),
+                    provenance="user_stated",
+                    initial_state=STATE_CONFIRMED,
+                )
+                self._send_result(req_id, {"ok": True, "entry": entry.to_dict()})
+                return
+
+            if method == "memory/set_state":
+                ok = self.memory.set_entry_state(
+                    str(params.get("id") or ""),
+                    str(params.get("state") or "discarded"),
+                    mark_harmful=bool(params.get("markHarmful", False)),
+                )
+                self._send_result(req_id, {"ok": ok})
+                return
+
+            if method == "memory/delete":
+                ok = self.memory.delete_entry(str(params.get("id") or ""))
+                self._send_result(req_id, {"ok": ok})
+                return
+
+            if method == "memory/rename_tech":
+                ok = self.memory.rename_tech_label(
+                    str(params.get("techId") or ""),
+                    str(params.get("label") or ""),
+                )
+                if ok and str(params.get("techId") or "") == self.current_tech_id:
+                    self.current_tech_label = str(params.get("label") or "").strip()
+                self._send_result(req_id, {"ok": ok})
+                return
+
+            if method == "memory/save_skill":
+                scope = str(params.get("scope") or SCOPE_GLOBAL)
+                sid = str(params.get("scopeId") or (self.current_tech_id if scope == SCOPE_TECH else "global"))
+                path = self.memory.save_skill_markdown(
+                    scope=scope,
+                    scope_id=sid,
+                    slug=str(params.get("slug") or "custom_skill"),
+                    title=str(params.get("title") or "自定义技能"),
+                    markdown_body=str(params.get("markdownBody") or params.get("markdown_body") or ""),
+                )
+                self._send_result(req_id, {"ok": True, "path": str(path)})
+                return
+
+            if method == "memory/settings":
+                if isinstance(params.get("patch"), dict):
+                    cur = self.memory.save_settings(params["patch"])
+                else:
+                    cur = self.memory.load_settings()
+                self._send_result(req_id, {"ok": True, "settings": cur})
+                return
+
+            if method == "memory/clear_paste":
+                res = self.memory.clear_paste_cache()
+                self._send_result(req_id, {"ok": True, **res, "storage": self.memory.storage_stats()})
+                return
+
+            if method == "memory/purge":
+                res = self.memory.purge_sensitive_history(
+                    include_projects=bool(params.get("includeProjects", True)),
+                    include_paste=bool(params.get("includePaste", True)),
+                    include_tech=bool(params.get("includeTech", False)),
+                )
+                self._send_result(req_id, {**res, "storage": self.memory.storage_stats()})
+                return
+
+            if method == "memory/export":
+                res = self.memory.export_memory_bundle(Path(str(params.get("path") or "")))
+                self._send_result(req_id, res)
+                return
+
+            if method == "memory/import":
+                res = self.memory.import_memory_bundle(Path(str(params.get("path") or "")))
+                self._send_result(req_id, res)
+                return
+
+            if method == "memory/rebuild_index":
+                n = self.memory.rebuild_index()
+                self._send_result(req_id, {"ok": True, "indexed": n})
+                return
+
+            if method == "memory/migrate_project":
+                moved = self.memory.migrate_project_entries(
+                    str(params.get("fromProjectId") or ""),
+                    str(params.get("toProjectId") or self.store.project_id),
+                )
+                self._send_result(req_id, {"ok": True, "moved": moved})
+                return
+
+            self._send_error(req_id, -32601, "method not found: %s" % method)
+        except Exception as exc:
+            _log(traceback.format_exc())
+            self._send_result(req_id, {"ok": False, "error": str(exc)})
+
+    def _schedule_post_turn_reflection(self, turn_out: dict[str, Any]) -> None:
+        episode = turn_out.get("episode")
+        if episode is None:
+            return
+        reflect_ev = threading.Event()
+        with self._worker_lock:
+            if self._reflect_cancel is not None:
+                self._reflect_cancel.set()
+            self._reflect_cancel = reflect_ev
+
+        def _reflect() -> None:
+            try:
+                res = run_post_turn_reflection(
+                    episode=episode,
+                    previous_episode=turn_out.get("previous_episode"),
+                    recent_episodes=list(turn_out.get("recent_episodes") or []),
+                    memory_store=self.memory,
+                    access_mode=self.access_mode,
+                    provider_factory=self._build_reflector_provider,
+                    cancel_check=lambda: reflect_ev.is_set() or self._active_cancel is not None,
+                )
+                if reflect_ev.is_set():
+                    return
+                for prop in res.get("proposals") or []:
+                    if prop.get("propose") or prop.get("auto_confirmed"):
+                        self._emit_update(
+                            make_memory_proposal(
+                                prop["entry"],
+                                auto_confirmed=bool(prop.get("auto_confirmed")),
+                            )
+                        )
+                if res.get("skill_proposal"):
+                    self._emit_update(make_skill_proposal(res["skill_proposal"]))
+            except Exception:
+                _log("post-turn reflection skipped:\n" + traceback.format_exc())
+
+        threading.Thread(target=_reflect, name="agent-reflect", daemon=True).start()
 
     def _handle_revert_turn(self, req_id: Any, params: dict[str, Any]) -> None:
         steps = max(1, min(30, int(params.get("steps") or 1)))
@@ -244,6 +465,11 @@ class AcpAgentServer:
                 if r.get("undone") is False and not r.get("has_undo"):
                     break
                 done += 1
+            if done > 0:
+                try:
+                    self.memory.mark_last_episode_undone(self.store.project_id)
+                except Exception:
+                    pass
             self._send_result(req_id, {"ok": True, "undone": done, "requested": steps})
         except Exception as exc:
             self._send_result(req_id, {"ok": False, "error": str(exc), "undone": done})
@@ -288,6 +514,8 @@ class AcpAgentServer:
         with self._worker_lock:
             if self._active_cancel is not None:
                 self._active_cancel.set()
+            if self._reflect_cancel is not None:
+                self._reflect_cancel.set()
             self._active_cancel = cancel_ev
 
         def _run() -> None:
@@ -317,6 +545,7 @@ class AcpAgentServer:
                     emit_update=self._emit_update,
                     request_permission=lambda p: self._request_permission(p, cancel_ev),
                     ask_user=lambda p: self._ask_user(p, cancel_ev),
+                    memory_store=self.memory,
                 )
                 out = harness.run_turn(
                     user_text,
@@ -325,7 +554,14 @@ class AcpAgentServer:
                     image_data_urls=img_urls,
                     cancel_event=cancel_ev,
                 )
+                self.store = harness.store
+                tinfo = out.get("tech_info") or {}
+                if tinfo.get("tech_id"):
+                    self.current_tech_id = str(tinfo["tech_id"])
+                    self.current_tech_label = str(tinfo.get("label") or tinfo["tech_id"])
                 self._send_result(req_id, {"stopReason": out.get("stopReason") or "end_turn"})
+                if out.get("stopReason") != "cancelled":
+                    self._schedule_post_turn_reflection(out)
             except Exception as exc:
                 _log(traceback.format_exc())
                 self._send_error(req_id, -32000, str(exc))

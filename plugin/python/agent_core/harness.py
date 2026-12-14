@@ -19,6 +19,8 @@ from .events import (
     RISK_READ,
     RISK_VIEW,
     TurnCheckpoint,
+    make_memory_used,
+    make_moved_project_notice,
     make_status_notice,
     make_text_delta,
     make_thought_delta,
@@ -28,6 +30,10 @@ from .events import (
     make_turn_checkpoint,
     make_usage_update,
 )
+from .memory.diff_observer import capture_region_snapshot, compute_canvas_delta
+from .memory.schema import SCOPE_PROJECT, EpisodeRecord
+from .memory.store import MemoryStore
+from .memory.tech_fingerprint import extract_layer_set
 from .providers.base import BaseProvider, ProviderUsage
 from .session_store import SessionStore, sanitize_text
 from .tools.registry import RISK_META, ToolContext, ToolDef, ToolRegistry, ToolResult, union_bboxes
@@ -81,6 +87,7 @@ class AgentHarness:
         emit_update: Callable[[dict[str, Any]], None],
         request_permission: Callable[[dict[str, Any]], str],
         ask_user: Optional[Callable[[dict[str, Any]], dict[str, Any]]] = None,
+        memory_store: Optional[MemoryStore] = None,
         max_rounds: int = DEFAULT_MAX_ROUNDS,
     ) -> None:
         self.provider = provider
@@ -90,6 +97,7 @@ class AgentHarness:
         self.emit_update = emit_update
         self.request_permission = request_permission
         self.ask_user = ask_user
+        self.memory_store = memory_store
         self.max_rounds = int(max_rounds or DEFAULT_MAX_ROUNDS)
         self.context = ContextEngine(store)
 
@@ -131,12 +139,31 @@ class AgentHarness:
     ) -> dict[str, Any]:
         cancel = cancel_event or threading.Event()
         checkpoint = TurnCheckpoint()
+        ask_user_qa: list[dict[str, Any]] = []
+
+        def _tracked_ask_user(payload: dict[str, Any]) -> dict[str, Any]:
+            reply = self.ask_user(payload) if self.ask_user else {"cancelled": True}
+            if isinstance(reply, dict):
+                ans = str(reply.get("answer") or "").strip()
+                sel = reply.get("selected") or []
+                if not ans and sel:
+                    ans = "、".join(str(x) for x in sel)
+                ask_user_qa.append(
+                    {
+                        "question": str(payload.get("question") or ""),
+                        "answer": ans,
+                        "selected": list(sel),
+                        "cancelled": bool(reply.get("cancelled")),
+                    }
+                )
+            return reply if isinstance(reply, dict) else {}
+
         ctx = ToolContext(
             klink_call=self.klink_call,
             layout_path=self.store.layout_path,
             access_mode=access_mode,
             emit_update=self.emit_update,
-            ask_user=self.ask_user,
+            ask_user=_tracked_ask_user if self.ask_user is not None else None,
             checkpoint=checkpoint,
         )
 
@@ -156,11 +183,72 @@ class AgentHarness:
             except (TypeError, ValueError):
                 pass
 
+        # v4 Three-Domain Glass-Box Memory pre-turn resolution (zero L0 cache invalidation)
+        tech_info: dict[str, Any] = {}
+        tech_label = ""
+        personalized_block = ""
+        used_memory_ids: list[str] = []
+        recent_episodes: list[dict[str, Any]] = []
+        previous_episode: Optional[dict[str, Any]] = None
+        canvas_delta: Optional[dict[str, Any]] = None
+        canvas_delta_summary = ""
+
+        if self.memory_store is not None:
+            try:
+                tech_info = self.memory_store.register_tech_context(live_info, layout_path=ctx.layout_path)
+                ctx.tech_id = str(tech_info.get("tech_id") or "")
+                tech_label = str(tech_info.get("label") or "")
+
+                fp = self.memory_store.record_layout_fingerprint(self.store.project_id, ctx.layout_path, live_info)
+                if fp and not self.memory_store.list_entries(scope=SCOPE_PROJECT, scope_id=self.store.project_id):
+                    moved_from = self.memory_store.find_moved_project_by_fingerprint(self.store.project_id, fp)
+                    if moved_from:
+                        self.emit_update(make_moved_project_notice(moved_from, self.store.project_id))
+
+                recent_episodes = self.memory_store.load_recent_episodes(self.store.project_id, limit=25)
+                previous_episode = recent_episodes[-1] if recent_episodes else None
+
+                # Detect implicit human manual edits made on canvas since the previous turn
+                if (
+                    previous_episode
+                    and isinstance(previous_episode.get("post_snapshot"), dict)
+                    and not previous_episode.get("undone")
+                    and not os.environ.get("AGENT_CHANNEL_SKIP_KLINK")
+                ):
+                    prev_snap = previous_episode["post_snapshot"]
+                    cur_snap = capture_region_snapshot(
+                        self.klink_call,
+                        cell=str(prev_snap.get("cell") or ctx.active_cell or ""),
+                        bbox_um=prev_snap.get("bbox_um"),
+                        dbu=float(prev_snap.get("dbu") or ctx.dbu or 0.001),
+                    )
+                    canvas_delta = compute_canvas_delta(prev_snap, cur_snap)
+                    if isinstance(canvas_delta, dict):
+                        canvas_delta_summary = str(canvas_delta.get("summary") or "")
+
+                active_layers = extract_layer_set(live_info)
+                mem_res = self.memory_store.retrieve_for_turn(
+                    user_text,
+                    tech_id=ctx.tech_id,
+                    project_id=self.store.project_id,
+                    active_layers=active_layers,
+                )
+                personalized_block = str(mem_res.get("block") or "")
+                used_memory_ids = [e.id for e in (mem_res.get("entries") or [])]
+                if mem_res.get("provenance"):
+                    self.emit_update(make_memory_used(mem_res["provenance"]))
+            except Exception:
+                personalized_block = ""
+
         messages = self.context.assemble(
             user_text,
             live_info=live_info,
             selection_summary=sel_summary,
             image_data_urls=image_data_urls,
+            personalized_memory_block=personalized_block,
+            tech_id=ctx.tech_id,
+            tech_label=tech_label,
+            canvas_delta_summary=canvas_delta_summary,
         )
         active_turn_start = len(messages) - 1
         tools_schema = self.registry.openai_tools(include_meta=True)
@@ -173,6 +261,10 @@ class AgentHarness:
         all_assistant_parts: list[str] = []
         all_thought_parts: list[str] = []
         tool_logs: list[dict[str, Any]] = []
+        tools_used: list[str] = []
+        primitives_used: list[str] = []
+        rejected_tools: list[dict[str, Any]] = []
+        drc_events: list[dict[str, Any]] = []
         stop_reason = "end_turn"
         group_counter = 0
 
@@ -337,6 +429,10 @@ class AgentHarness:
 
                 if decision != "allow":
                     reason = gate_res.get("message") or "操作已取消，版图未改。"
+                    if decision == "reject":
+                        rejected_tools.append(
+                            {"tool": tool_def.name, "title": tool_def.title, "args_preview": preview_args}
+                        )
                     if not is_meta_silent:
                         self.emit_update(make_tool_update(call_id, "failed", summary=reason, group_id=gid))
                     messages.append(
@@ -352,12 +448,32 @@ class AgentHarness:
                 if not is_meta_silent:
                     self.emit_update(make_tool_update(call_id, "in_progress", group_id=gid))
 
+                tools_used.append(tool_def.name)
+                if tool_def.name == "draw_parametric" and isinstance(args, dict):
+                    prim = str(args.get("primitive") or "").strip().lower()
+                    if prim:
+                        primitives_used.append(prim)
+                elif tool_def.name == "place_pcell" and isinstance(args, dict):
+                    pcell = str(args.get("pcell") or "").strip()
+                    if pcell:
+                        primitives_used.append("pcell:" + pcell)
+
                 t0 = time.monotonic()
                 try:
                     res = tool_def.handler(args or {}, ctx)
                 except Exception as exc:
                     res = ToolResult.failure("工具执行异常：%s" % exc)
                 elapsed_ms = int((time.monotonic() - t0) * 1000)
+
+                if tool_def.name in ("drc_run", "layout_verify") and res.ok:
+                    drc_events.append(
+                        {
+                            "tool": tool_def.name,
+                            "passed": res.verify_status == "passed",
+                            "status": res.verify_status or "none",
+                            "summary": sanitize_text(res.verify_summary or res.ui_summary, 220),
+                        }
+                    )
 
                 # Update checkpoint accumulator
                 if res.ok:
@@ -454,11 +570,79 @@ class AgentHarness:
         if checkpoint.writes_count > 0 or checkpoint.undo_steps > 0:
             self.store.append_record("checkpoint", "本轮改图交付", extra={"checkpoint": checkpoint.to_dict()})
 
+        # v4 Post-turn episode snapshot & ACE utility feedback
+        episode: Optional[EpisodeRecord] = None
+        if self.memory_store is not None:
+            post_snap: Optional[dict[str, Any]] = None
+            if (
+                checkpoint.writes_count > 0
+                and stop_reason != "cancelled"
+                and not os.environ.get("AGENT_CHANNEL_SKIP_KLINK")
+                and ctx.active_cell
+                and checkpoint.target_bbox_um
+            ):
+                try:
+                    post_snap = capture_region_snapshot(
+                        self.klink_call,
+                        cell=ctx.active_cell,
+                        bbox_um=checkpoint.target_bbox_um,
+                        dbu=ctx.dbu,
+                    )
+                except Exception:
+                    post_snap = None
+
+            uniq_prims = list(dict.fromkeys(primitives_used))
+            sig_parts = list(uniq_prims)
+            if len(sig_parts) < 2:
+                for tn in tools_used:
+                    if tn in ("place_instance", "geometry_boolean", "draw_shapes", "place_pcell") and tn not in sig_parts:
+                        sig_parts.append(tn)
+            workflow_sig = "+".join(sig_parts[:4]) if len(sig_parts) >= 2 else ""
+
+            episode = EpisodeRecord(
+                turn_id="turn_%d" % int(time.time() * 1000),
+                project_id=self.store.project_id,
+                tech_id=ctx.tech_id,
+                user_text=user_text,
+                tools_used=list(dict.fromkeys(tools_used)),
+                primitives_used=uniq_prims,
+                touched_layers=list(checkpoint.touched_layers),
+                created_cells=list(checkpoint.created_cells),
+                rejected_tools=rejected_tools,
+                ask_user_qa=ask_user_qa,
+                drc_events=drc_events,
+                verify_status=checkpoint.verify_status,
+                writes_count=checkpoint.writes_count,
+                undo_steps=checkpoint.undo_steps,
+                undone=False,
+                target_bbox_um=list(checkpoint.target_bbox_um) if checkpoint.target_bbox_um else None,
+                post_snapshot=post_snap,
+                canvas_delta=canvas_delta,
+                used_memory_ids=used_memory_ids,
+                workflow_signature=workflow_sig,
+            )
+            try:
+                self.memory_store.append_episode(episode)
+                recent_episodes.append(episode.to_dict())
+                if (
+                    used_memory_ids
+                    and stop_reason == "end_turn"
+                    and not rejected_tools
+                    and checkpoint.verify_status != "failed"
+                ):
+                    self.memory_store.record_usage_feedback(used_memory_ids, helpful=True)
+            except Exception:
+                pass
+
         return {
             "stopReason": stop_reason,
             "reply": final_reply,
             "usage": total_usage.to_dict(),
             "checkpoint": checkpoint.to_dict(),
+            "episode": episode,
+            "previous_episode": previous_episode,
+            "recent_episodes": recent_episodes,
+            "tech_info": tech_info,
         }
 
     def _check_permission(

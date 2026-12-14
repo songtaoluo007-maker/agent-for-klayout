@@ -1,4 +1,4 @@
-# KLayout Vertical Agent v3 架构说明（grain 0.3.0）
+# KLayout Vertical Agent v4 架构说明（grain 0.4.0）
 
 ## 1. 核心命题
 
@@ -11,16 +11,22 @@
 
 ```text
 KLayout GUI (Python 3.11)
-  ├── agent_channel/dock.py + ui/{theme,markdown,timeline,composer}.py
-  └── agent_channel/acp_client.py   ← QProcess stdio JSON-RPC (支持优雅 session/cancel)
+  ├── agent_channel/dock.py + ui/{theme,markdown,timeline,composer,memory_drawer}.py
+  └── agent_channel/acp_client.py   ← QProcess stdio JSON-RPC (支持优雅 session/cancel + memory/* RPC)
         │
         ▼
 KLayout Agent Runtime (系统 Python 3.12 · agent_core/)
-  ├── acp_server.py                 ← 独立 stdin 读线程 + Turn 工作线程
-  ├── harness.py                    ← 单一自主 ReAct 主环 + 写前预览审批 + TurnCheckpoint
-  ├── context_engine.py             ← 静态 L0 前缀缓存 + <workspace_context> + L1/L2 压缩
+  ├── acp_server.py                 ← 独立 stdin 读线程 + Turn 工作线程 + 后台异步 Reflector 线程
+  ├── harness.py                    ← 单一自主 ReAct 主环 + 写前预览审批 + TurnCheckpoint + 记忆与手改 Diff 挂钩
+  ├── context_engine.py             ← 静态 L0 前缀缓存 + <workspace_context> + <personalized_memory> + L1/L2 压缩
+  ├── memory/                       ← v4 玻璃盒三域自进化记忆子系统
+  │     ├── schema.py / store.py    ← Global / Tech-PDK / Project-GDS 三域明文 JSON/MD + 四态生命周期 + 导出/清痕
+  │     ├── tech_fingerprint.py     ← dbu + 图层 Jaccard 工艺自动建档 + GDS 移动/改名结构指纹
+  │     ├── index.py                ← 零依赖 SQLite FTS5 + BM25 + RRF + SQL 硬域隔离检索
+  │     ├── diff_observer.py        ← 轮间画布手改轻量 Diff 观察器（零顶点泄露）
+  │     └── reflector.py            ← Sleep-Time Reflector + Ephemeral 防污染护栏 + 技能自动蒸馏器
   ├── providers/{openai_compat,ollama}.py  ← 真 SSE 流式 (reasoning + content + tool_calls)
-  ├── knowledge/{designer_tenets,klayout_tips}.py
+  ├── knowledge/{designer_tenets,klayout_tips,skills}.py
   └── tools/
         ├── registry.py             ← 统一声明式注册表 (同步导出至 klink_mcp.py)
         ├── observe.py              ← layout_inspect / cell_tree / region_occupancy / view_screenshot ...
@@ -28,7 +34,7 @@ KLayout Agent Runtime (系统 Python 3.12 · agent_core/)
         ├── parametric.py           ← 9 类确定性网格对齐参数化版图原语 (pad/guard_ring/via/mark/meander/taper/idt/bus/ngon)
         ├── compute.py              ← AST 严格白名单纯数学坐标计算器 (零 I/O)
         ├── verify.py               ← layout_verify / drc_run / view_highlight / history_undo_redo / save_layout
-        └── meta.py                 ← update_plan / ask_user / lookup_klayout_tip
+        └── meta.py                 ← update_plan / ask_user / lookup_klayout_tip / load_domain_skill
         │
         ▼ TCP 127.0.0.1:8765+ (按窗口独立绑定)
 klink 0.7.0 (KLayout 内部版图内核)
@@ -49,6 +55,8 @@ klink 0.7.0 (KLayout 内部版图内核)
 | `turn_checkpoint` | Agent → UI | 改图回合结束展示验证状态徽章及一键「定位查看」「撤回本轮 (N步)」 |
 | `session/cancel` | UI → Agent | 读线程立即置位 `cancel_event` 中止 SSE 与工具循环，不杀子进程 |
 | `session/revert_turn` / `session/focus_bbox` / `session/selection_peek` | UI ↔ Agent | 支持一键原子撤回、画布聚焦与实时选中对象徽章 |
+| `memory_used` / `memory_proposal` / `skill_proposal` / `moved_project_notice` | Agent → UI | 展示记忆溯源条、非阻塞学习确认条、工作流技能自动沉淀提示与改名版图记忆继承提示 |
+| `memory/*` (`list`/`confirm`/`upsert`/`set_state`/`delete`/`rename_tech`/`save_skill`/`settings`/`clear_paste`/`purge`/`export`/`import`/`migrate_project`) | UI ↔ Agent | 玻璃盒记忆与本地存储治理抽屉全功能 RPC |
 
 ## 4. 权限矩阵与安全底线
 

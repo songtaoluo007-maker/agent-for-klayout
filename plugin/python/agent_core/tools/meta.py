@@ -94,14 +94,14 @@ def _handle_lookup_tip(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
 def _handle_load_domain_skill(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     skill_id = str(args.get("skill_id") or "").strip()
     if not skill_id or skill_id == "list":
-        avail = list_available_skills(ctx.layout_path)
+        avail = list_available_skills(ctx.layout_path, tech_id=ctx.tech_id)
         return ToolResult.success(
             {"skills": avail},
             "已列出 %d 个可用垂直领域 Skill / 工程工艺配置" % len(avail),
         )
-    loaded = load_skill(skill_id, ctx.layout_path)
+    loaded = load_skill(skill_id, ctx.layout_path, tech_id=ctx.tech_id)
     if loaded is None:
-        avail = [s["id"] for s in list_available_skills(ctx.layout_path)]
+        avail = [s["id"] for s in list_available_skills(ctx.layout_path, tech_id=ctx.tech_id)]
         return ToolResult.failure("未找到领域 Skill '%s'。可用：%s" % (skill_id, ", ".join(avail)))
     return ToolResult.success(
         loaded,

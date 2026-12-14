@@ -31,6 +31,9 @@ def build_workspace_context_block(
     selection_summary: str = "",
     facts: Optional[list[dict[str, Any]]] = None,
     compaction_summary: str = "",
+    tech_id: str = "",
+    tech_label: str = "",
+    canvas_delta_summary: str = "",
 ) -> str:
     """Compact dynamic context injected into the user turn (never mutating L0 System)."""
     lines: list[str] = ["<workspace_context>"]
@@ -57,8 +60,14 @@ def build_workspace_context_block(
     elif layout_path and layout_path != "unsaved":
         lines.append("file: %s" % layout_path)
 
+    if tech_label or tech_id:
+        lines.append("tech_profile: %s" % (tech_label or tech_id))
+
     if selection_summary:
         lines.append("selection: %s" % selection_summary)
+
+    if canvas_delta_summary:
+        lines.append("recent_manual_canvas_edits: %s" % canvas_delta_summary)
 
     if facts:
         fact_texts = [str(f.get("text") or "").strip() for f in facts if f.get("text")]
@@ -68,7 +77,9 @@ def build_workspace_context_block(
     try:
         from .knowledge.skills import list_available_skills
 
-        custom_skills = [s for s in list_available_skills(layout_path) if s.get("scope") != "builtin"]
+        custom_skills = [
+            s for s in list_available_skills(layout_path, tech_id=tech_id) if s.get("scope") != "builtin"
+        ]
         if custom_skills:
             lines.append(
                 "custom_domain_skills: "
@@ -139,6 +150,10 @@ class ContextEngine:
         live_info: Optional[dict[str, Any]] = None,
         selection_summary: str = "",
         image_data_urls: Optional[list[str]] = None,
+        personalized_memory_block: str = "",
+        tech_id: str = "",
+        tech_label: str = "",
+        canvas_delta_summary: str = "",
     ) -> list[dict[str, Any]]:
         # L0: Byte-stable static system prompt for maximum prefix KV-cache reuse.
         messages: list[dict[str, Any]] = [{"role": "system", "content": self.system_prompt}]
@@ -153,8 +168,12 @@ class ContextEngine:
             selection_summary=selection_summary,
             facts=self.store.load_facts(),
             compaction_summary=self.store.load_compaction_summary(),
+            tech_id=tech_id,
+            tech_label=tech_label,
+            canvas_delta_summary=canvas_delta_summary,
         )
-        full_user = (ctx_block + "\n\n" + user_text) if ctx_block else user_text
+        blocks = [b for b in (ctx_block, (personalized_memory_block or "").strip(), user_text) if b]
+        full_user = "\n\n".join(blocks)
 
         urls = [u for u in (image_data_urls or []) if u]
         if urls:

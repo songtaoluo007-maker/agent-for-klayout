@@ -331,6 +331,61 @@ QPushButton#denyBtn {
   font-size: 12px;
 }
 QPushButton#denyBtn:hover { background: #F4F4F5; }
+QFrame#memoryProvCard {
+  background: #F5F3FF;
+  border: 1px solid #E0E7FF;
+  border-radius: 10px;
+}
+QFrame#memoryProvCard QLabel { border: none; background: transparent; }
+QFrame#memoryToast {
+  background: #FFFDF5;
+  border: 1px solid #E7DEC6;
+  border-radius: 12px;
+}
+QFrame#skillToast {
+  background: #F0F9FF;
+  border: 1px solid #BAE6FD;
+  border-radius: 12px;
+}
+QFrame#memoryToast QLabel, QFrame#skillToast QLabel { border: none; background: transparent; }
+QPushButton#memPrimaryBtn {
+  background: #2563EB;
+  color: #FFFFFF;
+  border: none;
+  border-radius: 7px;
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 600;
+}
+QPushButton#memPrimaryBtn:hover { background: #1D4ED8; }
+QPushButton#memGhostBtn {
+  background: #FFFFFF;
+  color: #3F3F46;
+  border: 1px solid #DCD8CE;
+  border-radius: 7px;
+  padding: 3px 9px;
+  font-size: 12px;
+}
+QPushButton#memGhostBtn:hover { background: #F3F1EB; }
+QPushButton#memTinyBtn {
+  background: transparent;
+  color: #6D28D9;
+  border: 1px solid #DDD6FE;
+  border-radius: 6px;
+  padding: 1px 7px;
+  font-size: 11px;
+}
+QPushButton#memTinyBtn:hover { background: #EDE9FE; }
+QPushButton#memDangerBtn {
+  background: #FEF2F2;
+  color: #B91C1C;
+  border: 1px solid #FECACA;
+  border-radius: 7px;
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 600;
+}
+QPushButton#memDangerBtn:hover { background: #FEE2E2; }
 """
 
 

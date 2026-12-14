@@ -75,8 +75,8 @@ BUILTIN_SKILLS: dict[str, dict[str, Any]] = {
 }
 
 
-def _discover_custom_files(layout_path: str = "") -> list[dict[str, Any]]:
-    """Discover optional user-global or project-local domain skills / tech profiles."""
+def _discover_custom_files(layout_path: str = "", tech_id: str = "") -> list[dict[str, Any]]:
+    """Discover optional user-global, tech-scoped, or project-local domain skills / tech profiles."""
     found: list[dict[str, Any]] = []
     search_dirs: list[tuple[str, Path]] = []
 
@@ -84,6 +84,12 @@ def _discover_custom_files(layout_path: str = "") -> list[dict[str, Any]]:
     global_skills = store_root() / "skills"
     if global_skills.is_dir():
         search_dirs.append(("global", global_skills))
+
+    # 1b. Tech/PDK-scoped distilled or user-authored skills under ~/KLayout/agent_channel/tech/<tech_id>/skills/
+    if tech_id:
+        tech_skills = store_root() / "tech" / tech_id / "skills"
+        if tech_skills.is_dir():
+            search_dirs.append(("tech", tech_skills))
 
     # 2. Project-local skills / tech config under inferred GDS project root
     if layout_path and layout_path != "unsaved":
@@ -115,6 +121,7 @@ def _discover_custom_files(layout_path: str = "") -> list[dict[str, Any]]:
             entries = sorted(folder.iterdir(), key=lambda x: x.name.lower())
         except OSError:
             continue
+        scope_label = {"project": "工程", "tech": "当前工艺", "global": "本机"}.get(scope, "本机")
         for item in entries[:16]:
             if not item.is_file() or item.suffix.lower() not in (".md", ".txt", ".json"):
                 continue
@@ -126,7 +133,7 @@ def _discover_custom_files(layout_path: str = "") -> list[dict[str, Any]]:
             found.append(
                 {
                     "id": "%s:%s" % (scope, item.stem),
-                    "title": "%s 领域配置 (%s)" % ("工程" if scope == "project" else "本机", item.name),
+                    "title": "%s 领域配置 (%s)" % (scope_label, item.name),
                     "summary": "可扩展技能/工艺文件 `%s`" % item.name,
                     "scope": scope,
                     "path": str(item),
@@ -135,12 +142,12 @@ def _discover_custom_files(layout_path: str = "") -> list[dict[str, Any]]:
     return found
 
 
-def list_available_skills(layout_path: str = "") -> list[dict[str, str]]:
+def list_available_skills(layout_path: str = "", tech_id: str = "") -> list[dict[str, str]]:
     out = [
         {"id": s["id"], "title": s["title"], "summary": s["summary"], "scope": "builtin"}
         for s in BUILTIN_SKILLS.values()
     ]
-    for item in _discover_custom_files(layout_path):
+    for item in _discover_custom_files(layout_path, tech_id=tech_id):
         out.append(
             {
                 "id": item["id"],
@@ -152,7 +159,7 @@ def list_available_skills(layout_path: str = "") -> list[dict[str, str]]:
     return out
 
 
-def load_skill(skill_id: str, layout_path: str = "") -> Optional[dict[str, Any]]:
+def load_skill(skill_id: str, layout_path: str = "", tech_id: str = "") -> Optional[dict[str, Any]]:
     key = (skill_id or "").strip().lower()
     if not key:
         return None
@@ -161,7 +168,7 @@ def load_skill(skill_id: str, layout_path: str = "") -> Optional[dict[str, Any]]
         return {"id": s["id"], "title": s["title"], "scope": "builtin", "content": s["body"]}
 
     # Match custom discovered files by exact id or stem
-    for item in _discover_custom_files(layout_path):
+    for item in _discover_custom_files(layout_path, tech_id=tech_id):
         if item["id"].lower() == key or Path(item["path"]).stem.lower() == key:
             p = Path(item["path"])
             try:

@@ -167,3 +167,34 @@ def make_status_notice(phase: str, text: str) -> dict:
         "phase": phase,
         "text": text,
     }
+
+
+def make_memory_used(items: list[dict[str, Any]]) -> dict:
+    return {
+        "sessionUpdate": "memory_used",
+        "items": list(items or []),
+    }
+
+
+def make_memory_proposal(entry: dict[str, Any], *, auto_confirmed: bool = False) -> dict:
+    return {
+        "sessionUpdate": "memory_proposal",
+        "entry": dict(entry or {}),
+        "autoConfirmed": bool(auto_confirmed),
+    }
+
+
+def make_skill_proposal(proposal: dict[str, Any]) -> dict:
+    return {
+        "sessionUpdate": "skill_proposal",
+        "proposal": dict(proposal or {}),
+    }
+
+
+def make_moved_project_notice(from_meta: dict[str, Any], to_project_id: str) -> dict:
+    return {
+        "sessionUpdate": "moved_project_notice",
+        "fromProjectId": str(from_meta.get("project_id") or ""),
+        "fromLayoutPath": str(from_meta.get("layout_path") or ""),
+        "toProjectId": str(to_project_id or ""),
+    }

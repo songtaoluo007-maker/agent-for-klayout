@@ -27,9 +27,11 @@ from .ui.composer import (
     save_clipboard_image,
     show_add_custom_api_dialog,
 )
+from .ui.memory_drawer import open_memory_drawer
 from .ui.theme import ROOT_QSS, chat_qfont, enable_radius, qt_enum, qt_get, set_responsive_width
 from .ui.timeline import (
     AskUserCard,
+    MemoryProposalBar,
     PreviewPermissionCard,
     build_timeline_row,
     update_timeline_row,
@@ -293,12 +295,17 @@ class AgentChannelWidget(pya.QWidget):
         except Exception:
             pass
         self.layout_badge.setVisible(False)
+        self.btn_memory = pya.QPushButton("记忆", header)
+        self.btn_memory.setObjectName("ghostBtn")
+        self.btn_memory.setToolTip("查看/管理个人习惯、工艺经验、专属技能与本地存储治理")
+        self.btn_memory.clicked += self._open_memory_drawer
         self.btn_new = pya.QPushButton("新对话", header)
         self.btn_new.setObjectName("ghostBtn")
         self.btn_new.clicked += self._new_conversation
         hl.addWidget(self.status_btn)
         hl.addWidget(self.layout_badge)
         hl.addStretch(1)
+        hl.addWidget(self.btn_memory)
         hl.addWidget(self.btn_new)
         root.addWidget(header)
 
@@ -362,15 +369,22 @@ class AgentChannelWidget(pya.QWidget):
         self.stage.setCurrentWidget(self.empty)
         root.addWidget(self.stage, 1)
 
-        # 4. Interactive cards docked above composer (Preview Permission + Ask User)
+        # 4. Interactive cards docked above composer (Preview Permission + Ask User + Memory Toast)
         cards_wrap = pya.QWidget(self)
         cl = pya.QVBoxLayout(cards_wrap)
         cl.setContentsMargins(10, 4, 10, 0)
         cl.setSpacing(6)
         self.perm_card = PreviewPermissionCard(cards_wrap, self._on_permission_answer)
         self.ask_card = AskUserCard(cards_wrap, self._on_ask_user_answer)
+        self.memory_bar = MemoryProposalBar(
+            cards_wrap,
+            on_memory_action=self._on_memory_proposal_action,
+            on_skill_action=self._on_skill_proposal_action,
+            on_migration_action=self._on_moved_project_action,
+        )
         cl.addWidget(self.perm_card)
         cl.addWidget(self.ask_card)
+        cl.addWidget(self.memory_bar)
         root.addWidget(cards_wrap)
 
         # 5. Composer dock
@@ -750,6 +764,7 @@ class AgentChannelWidget(pya.QWidget):
         self._set_working(False)
         self.perm_card.setVisible(False)
         self.ask_card.setVisible(False)
+        self.memory_bar.clear_all()
         self._set_status("未连接", "#9CA3AF")
 
     def _poll_canvas_context(self, *_args, force_sync: bool = False) -> None:
@@ -987,6 +1002,7 @@ class AgentChannelWidget(pya.QWidget):
             self._cancel()
         self.perm_card.setVisible(False)
         self.ask_card.setVisible(False)
+        self.memory_bar.clear_all()
         self._set_working(False)
         self._attachments = []
         self._refresh_attach_row()
@@ -1009,10 +1025,82 @@ class AgentChannelWidget(pya.QWidget):
             "toggle_thought": self._toggle_block_expanded,
             "toggle_plan": self._toggle_block_expanded,
             "toggle_tool": self._toggle_block_expanded,
+            "toggle_memory_used": self._toggle_block_expanded,
+            "disable_memory": self._on_disable_memory,
             "focus_checkpoint": self._focus_checkpoint,
             "revert_checkpoint": self._revert_checkpoint,
             "retry": self._retry_last,
         }
+
+    def _open_memory_drawer(self, *_args) -> None:
+        self._hide_pickers()
+        open_memory_drawer(self, self.client, current_layout_path=_pya_layout_path() or self.client.layout_path)
+
+    def _on_disable_memory(self, block_id: str, entry_id: str) -> None:
+        self.client.memory_call("set_state", {"id": entry_id, "state": "discarded", "markHarmful": True})
+        for idx, blk in enumerate(self._blocks):
+            if str(blk.get("id") or "") == block_id:
+                for it in blk.get("items") or []:
+                    if isinstance(it, dict) and str(it.get("id") or "") == entry_id:
+                        it["disabled"] = True
+                if idx < len(self._row_widgets):
+                    update_timeline_row(self._row_widgets[idx], blk, self._feed_width())
+                break
+
+    def _on_memory_proposal_action(self, action: str, entry: dict[str, Any]) -> None:
+        eid = str(entry.get("id") or "")
+        if not eid:
+            return
+        if action == "confirm":
+            self.client.memory_call("confirm", {"id": eid})
+            self._append_block({"kind": "sys", "text": "✓ 已确认记住：%s" % str(entry.get("title") or "")})
+        elif action == "confirm_project":
+            self.client.memory_call("confirm", {"id": eid, "scope": "project"})
+            self._append_block({"kind": "sys", "text": "✓ 已仅在当前版图记住：%s" % str(entry.get("title") or "")})
+        elif action == "confirm_global":
+            self.client.memory_call("confirm", {"id": eid, "scope": "global"})
+            self._append_block({"kind": "sys", "text": "✓ 已在全局记住：%s" % str(entry.get("title") or "")})
+        elif action == "discard":
+            self.client.memory_call("set_state", {"id": eid, "state": "discarded"})
+
+    def _on_skill_proposal_action(self, action: str, prop: dict[str, Any]) -> None:
+        if action != "save":
+            return
+        self.client.memory_call(
+            "save_skill",
+            {
+                "scope": str(prop.get("scope") or "global"),
+                "scopeId": str(prop.get("scope_id") or "global"),
+                "slug": str(prop.get("slug") or "custom_skill"),
+                "title": str(prop.get("title") or "自定义技能"),
+                "markdownBody": str(prop.get("markdown_body") or ""),
+            },
+            lambda r: self._append_block(
+                {
+                    "kind": "sys",
+                    "text": "✨ 已沉淀专属技能：%s（下轮对话将自动可用）" % str(prop.get("title") or ""),
+                }
+            )
+            if isinstance(r, dict) and (r.get("result") or {}).get("ok")
+            else None,
+        )
+
+    def _on_moved_project_action(self, action: str, payload: dict[str, Any]) -> None:
+        if action != "migrate":
+            return
+        self.client.memory_call(
+            "migrate_project",
+            {
+                "fromProjectId": str(payload.get("fromProjectId") or ""),
+                "toProjectId": str(payload.get("toProjectId") or ""),
+            },
+            lambda r: self._append_block(
+                {
+                    "kind": "sys",
+                    "text": "📂 已从历史版图继承 %d 条单图记忆" % int(((r or {}).get("result") or {}).get("moved") or 0),
+                }
+            ),
+        )
 
     def _toggle_block_expanded(self, block_id: str) -> None:
         for idx, blk in enumerate(self._blocks):
@@ -1424,6 +1512,16 @@ class AgentChannelWidget(pya.QWidget):
 
         if kind == "usage" and isinstance(payload, dict):
             self._turn_tokens = payload
+            return
+
+        if kind == "memory_used" and isinstance(payload, dict):
+            items = payload.get("items") or []
+            if items:
+                self._append_block({"kind": "memory_used", "expanded": False, "items": items})
+            return
+
+        if kind in ("memory_proposal", "skill_proposal", "moved_project_notice") and isinstance(payload, dict):
+            self.memory_bar.enqueue(kind, payload)
             return
 
         if kind == "stop":

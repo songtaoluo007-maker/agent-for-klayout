@@ -1,10 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <salt-grain>
  <name>agent_for_klayout</name>
- <version>0.3.0</version>
+ <version>0.4.0</version>
  <api-version/>
  <title>KLayout Vertical Agent</title>
- <doc>Vertical AI layout design agent embedded inside KLayout (ACP Dock + klink 0.7.0). Features true end-to-end SSE streaming with interleaved thinking, autonomous planning and structured parameter clarification, Cell-First hierarchy, deterministic grid-snapped parametric primitives, AST-sandboxed geometry math, live canvas highlight preview approval, closed-loop geometric/visual/DRC verification, and one-click turn rollback. Never embeds inference in KLayout GUI, never exposes exec.python, and never saves to disk without explicit request.</doc>
+ <doc>Glass-Box Three-Domain Self-Evolving Vertical AI layout design agent embedded inside KLayout (ACP Dock + klink 0.7.0). Features three-domain memory isolation (Global / Tech-PDK auto-fingerprinting / Project-GDS), zero-dependency SQLite FTS5+BM25+RRF retrieval, async Sleep-Time Reflector with bi-temporal lifecycle, canvas manual-edit diff observer, declarative workflow skill auto-distillation, Glass-Box memory provenance and governance drawer (key-free zip export/import and confidentiality purge), true SSE streaming, deterministic parametric primitives, AST-sandboxed math, live canvas highlight approval, and one-click rollback.</doc>
  <doc-url/>
  <author>luo-songtao</author>
  <author-contact/>
