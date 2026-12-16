@@ -7,10 +7,11 @@ import json
 import os
 from pathlib import Path
 import re
-import subprocess
 import sys
 import time
 import zipfile
+
+from acp_test_utils import run_acp_exchange
 
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN_PY = ROOT / "plugin" / "python"
@@ -539,26 +540,10 @@ def test_acp_stdio_memory_rpc_e2e(tmp_path: Path):
     env["AGENT_CHANNEL_SKIP_KLINK"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
 
-    proc = subprocess.Popen(
-        [sys.executable, str(PLUGIN_PY / "agent_core" / "acp_server.py")],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        encoding="utf-8",
-        env=env,
-    )
-    try:
+    def exchange(connection):
         def rpc(req_id: int, method: str, params: dict) -> dict:
-            assert proc.stdin and proc.stdout
-            proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": req_id, "method": method, "params": params}) + "\n")
-            proc.stdin.flush()
-            while True:
-                line = proc.stdout.readline()
-                assert line, "ACP server closed unexpectedly"
-                msg = json.loads(line)
-                if msg.get("id") == req_id:
-                    return msg
+            connection.send({"jsonrpc": "2.0", "id": req_id, "method": method, "params": params})
+            return connection.read_until_id(req_id)[-1]
 
         init = rpc(1, "initialize", {"protocolVersion": 1})
         assert init["result"]["agentInfo"]["version"] == "0.4.0"
@@ -582,12 +567,12 @@ def test_acp_stdio_memory_rpc_e2e(tmp_path: Path):
 
         dl = rpc(5, "memory/delete", {"id": eid})
         assert dl["result"]["ok"] is True
-    finally:
-        proc.terminate()
-        try:
-            proc.wait(timeout=3)
-        except Exception:
-            proc.kill()
+
+    run_acp_exchange(
+        [sys.executable, "-u", str(PLUGIN_PY / "agent_core" / "acp_server.py")],
+        env,
+        exchange,
+    )
 
 
 def test_v4_ui_qss_never_uses_unscoped_qframe():
