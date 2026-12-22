@@ -63,13 +63,31 @@ BUILTIN_SKILLS: dict[str, dict[str, Any]] = {
 1. **套刻对准标（Alignment Marks & Fiducials）**：
    - 多步光刻（如 EBL + UV 光刻）必须规划粗/精两级对准标：使用 `draw_parametric(primitive="alignment_mark")` 生成十字标（`cross`）与非对称角标（`corner_fids` 缺省 `NE` 角防晶圆装反）。
 2. **多级引线扇出（Fine-to-Coarse Fanout）**：
-   - 器件核心区细电极（亚微米~数微米）先经 `taper` 过渡到中继走线，再经 `bus_route` 扇出至外围百微米级引线键合焊盘（`pad_array`），避免细线长距离跨场带来高串联电阻或断线风险。
+   - 器件核心区细电极（亚微米~数微米）先经 `taper` 过渡到中继走线，再经 `bus_route` 或 `route_auto(strategy="fanout_bundle")` 扇出至外围百微米级引线键合焊盘（`pad_array`），避免细线长距离跨场带来高串联电阻或断线风险。
 3. **上掩模文字与编号**：
    - 普通 GDS `Text` 默认仅作查看标注、**不会曝光上掩模**！芯片编号/器件 ID 必须用 `place_pcell(pcell="TEXT", convert_to_static=True)` 生成静态多边形文字。
 4. **掩模机与直写机兼容（如 Heidelberg MLA / EBL）**：
    - 所有圆形、弧形与文字在交付前固化为静态多边形；避免非正交斜阵列直接送机台；优先保留清晰层次方便按层分次曝光。
 5. **防刻蚀/释放检查**：
    - 对释放孔、镂空窗或电极间窄缝，用 `geometry_boolean(op="not")` 精确成型，并通过 `drc_run(quick_rules=...)` 验证关键最小线宽与缝宽。
+""",
+    },
+    "display_panel": {
+        "id": "display_panel",
+        "title": "显示面板（OLED / Micro-LED / TFT Panel）版图设计规范",
+        "summary": "像素阵列、GOA 边框驱动、Fanout 等长/等阻扇出、FPC Bonding 焊盘与多层遮光/过孔检查",
+        "tags": ["panel", "display", "oled", "microled", "tft", "goa", "fanout", "bonding", "fpc", "pixel", "面板", "扇出", "邦定"],
+        "body": """### 显示面板（Display Panel）版图设计要点
+1. **大图分层与工艺先行**：
+   - 面板 GDS 常含 50~100+ 图层与上百个层次单元（Pixel / GOA / Fanout / Bonding / TEG）。动笔前先调用 `tech_inspect` 解析 `.lyp` 层名与 `.drc` 规则，再用 `cell_tree(top_only=True)` 厘清主分区。
+2. **Fanout 扇出与等长匹配**：
+   - 驱动 IC / FPC Bonding 区到像素列（Data/Scan）的扇出走线优先使用 `route_auto(strategy="fanout_bundle", length_match=True)` 或 `draw_parametric(primitive="bus_route")` 保持单调不交叉，并控制各通道阻抗/线长偏差。
+3. **GOA 与边框走线避障**：
+   - 窄边框区电源主干（VDD/VSS）与 GOA 时钟线密集，新增走线务必显式传入同层 `obstacle_layers`，使用 `route_auto(strategy="obstacle_avoid", angle_mode="fortyfive")` 或 `manhattan` 避让，绝不盲穿既有总线。
+4. **Bonding Pad / 测试焊盘**：
+   - 优先复用面板原有 Bonding/TEG 单元（`place_instance`），保持标准探针 pitch；金属与绝缘层开窗对齐后执行 `drc_run` 检查最小间距与包边。
+5. **局部隔离巡检**：
+   - 面对 70 层级大版图，视觉复核务必使用 `visual_inspect(isolate_layers=[...])` 仅独显相关的 2~4 层并聚焦局部窗口，防止全层叠加遮挡。
 """,
     },
 }

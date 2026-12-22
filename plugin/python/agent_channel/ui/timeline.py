@@ -305,6 +305,52 @@ def build_timeline_row(parent, block: dict[str, Any], callbacks: dict[str, Calla
         if callbacks.get("toggle_memory_used"):
             toggle.clicked += lambda *_a, i=ident: callbacks["toggle_memory_used"](i)
 
+    elif kind == "drc_clusters":
+        v = pya.QVBoxLayout(wrap)
+        v.setContentsMargins(0, 0, 0, 0)
+        bubble = _make_frame(
+            wrap,
+            "QFrame#drcClusterCard { background:#FEF2F2; border:1px solid #FECACA; border-radius:12px; }",
+            "drcClusterCard",
+        )
+        inner = pya.QVBoxLayout(bubble)
+        inner.setContentsMargins(10, 8, 10, 8)
+        inner.setSpacing(6)
+        head = pya.QLabel(bubble)
+        plain_label(head, "QLabel { color:#991B1B; font-weight:600; background:transparent; }", px=13)
+        head.setWordWrap(True)
+        items_box = pya.QWidget(bubble)
+        items_box.setObjectName("drcClusterItems")
+        set_responsive_width(items_box)
+        items_box.setStyleSheet("QWidget#drcClusterItems { background:transparent; }")
+        items_lay = pya.QVBoxLayout(items_box)
+        items_lay.setContentsMargins(0, 0, 0, 0)
+        items_lay.setSpacing(4)
+        foot = pya.QHBoxLayout()
+        foot.setSpacing(6)
+        btn_fix_all = pya.QPushButton("一键尝试自动修复", bubble)
+        btn_fix_all.setObjectName("approveBtn")
+        btn_fix_all.setStyleSheet(
+            "QPushButton#approveBtn { background:#2563EB; color:#FFFFFF; border:none; "
+            "border-radius:6px; padding:4px 12px; font-size:12px; font-weight:600; }"
+            "QPushButton#approveBtn:hover { background:#1D4ED8; }"
+        )
+        _set_cursor(btn_fix_all)
+        foot.addWidget(btn_fix_all)
+        foot.addStretch(1)
+        inner.addWidget(head)
+        inner.addWidget(items_box)
+        inner.addLayout(foot)
+        v.addWidget(bubble)
+        row["bubble"] = bubble
+        row["head"] = head
+        row["items_box"] = items_box
+        row["items_lay"] = items_lay
+        row["btn_fix_all"] = btn_fix_all
+        row["callbacks"] = callbacks
+        if callbacks.get("drc_auto_fix"):
+            btn_fix_all.clicked += lambda *_a: callbacks["drc_auto_fix"]()
+
     elif kind == "error":
         v = pya.QVBoxLayout(wrap)
         v.setContentsMargins(0, 0, 0, 0)
@@ -626,6 +672,71 @@ def update_timeline_row(row: dict[str, Any], block: dict[str, Any], max_width: i
             ih.addWidget(btn, 0)
             lay.addWidget(item_w)
         box.setVisible(True)
+
+    elif kind == "drc_clusters":
+        total = int(block.get("totalViolations") or 0)
+        clusters = block.get("clusters") or []
+        row["head"].setText("⚠  DRC 检出 %d 项违例（聚为 %d 个可定位违例簇）" % (total, len(clusters)))
+        try:
+            row["head"].setMaximumWidth(inner_w)
+        except Exception:
+            pass
+        box = row["items_box"]
+        lay = row["items_lay"]
+        _clear_layout(lay)
+        cbs = row.get("callbacks") or {}
+        kind_cn = {
+            "min_space": "间距不足",
+            "separation": "异层间距不足",
+            "min_width": "线宽不足",
+            "enclosure": "包边不足",
+            "min_area": "面积不足",
+        }
+        for c in clusters[:6]:
+            if not isinstance(c, dict):
+                continue
+            cid = str(c.get("cluster_id") or "")
+            k_lbl = kind_cn.get(str(c.get("primary_kind") or ""), str(c.get("primary_kind") or "DRC"))
+            cats = "/".join(str(x) for x in (c.get("categories") or [])[:2])
+            lys = ",".join(str(x) for x in (c.get("layers") or [])[:2])
+            detail_bits = ["<b>%s</b> [%s]" % (escape_html(cid), escape_html(k_lbl))]
+            if cats:
+                detail_bits.append(escape_html(cats))
+            if lys:
+                detail_bits.append("层 %s" % escape_html(lys))
+            if c.get("worst_actual_um") is not None and c.get("required_um") is not None:
+                detail_bits.append("%.2f&lt;%.2fµm" % (float(c["worst_actual_um"]), float(c["required_um"])))
+            elif c.get("count"):
+                detail_bits.append("%d 处" % int(c["count"]))
+            item_w = pya.QWidget(box)
+            set_responsive_width(item_w)
+            ih = pya.QHBoxLayout(item_w)
+            ih.setContentsMargins(0, 2, 0, 2)
+            ih.setSpacing(6)
+            lbl = pya.QLabel(item_w)
+            plain_label(lbl, "QLabel { color:#7F1D1D; background:transparent; padding:1px 0; }", px=12)
+            try:
+                lbl.setMaximumWidth(max(140, inner_w - 58))
+            except Exception:
+                pass
+            set_rich_label(lbl, " · ".join(detail_bits), wrap=True, selectable=False, px=12)
+            ih.addWidget(lbl, 1)
+            bb = c.get("bbox_um")
+            if isinstance(bb, list) and len(bb) == 4:
+                btn_loc = pya.QPushButton("定位", item_w)
+                btn_loc.setObjectName("memTinyBtn")
+                btn_loc.setStyleSheet(
+                    "QPushButton#memTinyBtn { background:#FFFFFF; color:#991B1B; border:1px solid #FCA5A5; "
+                    "border-radius:6px; padding:2px 8px; font-size:11px; min-width:38px; }"
+                    "QPushButton#memTinyBtn:hover { background:#FEE2E2; }"
+                )
+                _set_cursor(btn_loc)
+                btn_loc.clicked += lambda *_a, box_um=list(bb): (
+                    cbs["focus_bbox"](box_um) if cbs.get("focus_bbox") else None
+                )
+                ih.addWidget(btn_loc, 0)
+            lay.addWidget(item_w)
+        box.setVisible(bool(clusters))
 
     elif kind == "error":
         try:

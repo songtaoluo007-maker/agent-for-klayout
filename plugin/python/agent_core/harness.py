@@ -88,6 +88,7 @@ class AgentHarness:
         request_permission: Callable[[dict[str, Any]], str],
         ask_user: Optional[Callable[[dict[str, Any]], dict[str, Any]]] = None,
         memory_store: Optional[MemoryStore] = None,
+        vision_critic_fn: Optional[Callable[[str, str], dict[str, Any]]] = None,
         max_rounds: int = DEFAULT_MAX_ROUNDS,
     ) -> None:
         self.provider = provider
@@ -98,6 +99,7 @@ class AgentHarness:
         self.request_permission = request_permission
         self.ask_user = ask_user
         self.memory_store = memory_store
+        self.vision_critic_fn = vision_critic_fn
         self.max_rounds = int(max_rounds or DEFAULT_MAX_ROUNDS)
         self.context = ContextEngine(store)
 
@@ -165,6 +167,7 @@ class AgentHarness:
             emit_update=self.emit_update,
             ask_user=_tracked_ask_user if self.ask_user is not None else None,
             checkpoint=checkpoint,
+            vision_critic_fn=self.vision_critic_fn,
         )
 
         live_info, sel_summary = self._probe_live_context(access_mode)
@@ -183,9 +186,10 @@ class AgentHarness:
             except (TypeError, ValueError):
                 pass
 
-        # v4 Three-Domain Glass-Box Memory pre-turn resolution (zero L0 cache invalidation)
+        # v4/v5 Three-Domain Glass-Box Memory + Automatic .lyp/.lyt/.drc Tech Ingest
         tech_info: dict[str, Any] = {}
         tech_label = ""
+        tech_ingest_summary = ""
         personalized_block = ""
         used_memory_ids: list[str] = []
         recent_episodes: list[dict[str, Any]] = []
@@ -193,11 +197,38 @@ class AgentHarness:
         canvas_delta: Optional[dict[str, Any]] = None
         canvas_delta_summary = ""
 
+        # Automatic passive .lyp/.lyt/.drc ingestion (never modifies GDS, never sends network)
+        try:
+            from .knowledge.tech_ingest import discover_and_ingest_tech, format_tech_summary_for_context
+
+            live_dl = None
+            if (
+                isinstance(live_info, dict)
+                and live_info.get("has_view")
+                and not os.environ.get("AGENT_CHANNEL_SKIP_KLINK")
+            ):
+                try:
+                    dl_res = self.klink_call("layer.display_list", {}, 2.5) or {}
+                    if isinstance(dl_res, dict) and isinstance(dl_res.get("layers"), list):
+                        live_dl = dl_res["layers"]
+                    elif isinstance(dl_res, list):
+                        live_dl = dl_res
+                except Exception:
+                    live_dl = None
+            ingested = discover_and_ingest_tech(layout_path=ctx.layout_path, live_display_list=live_dl)
+            if ingested.get("layers") or ingested.get("rules"):
+                ctx.tech_profile = ingested
+                tech_ingest_summary = format_tech_summary_for_context(ingested)
+        except Exception:
+            tech_ingest_summary = ""
+
         if self.memory_store is not None:
             try:
                 tech_info = self.memory_store.register_tech_context(live_info, layout_path=ctx.layout_path)
                 ctx.tech_id = str(tech_info.get("tech_id") or "")
                 tech_label = str(tech_info.get("label") or "")
+                if ctx.tech_id and ctx.tech_profile:
+                    self.memory_store.save_tech_ingest(ctx.tech_id, ctx.tech_profile)
 
                 fp = self.memory_store.record_layout_fingerprint(self.store.project_id, ctx.layout_path, live_info)
                 if fp and not self.memory_store.list_entries(scope=SCOPE_PROJECT, scope_id=self.store.project_id):
@@ -248,6 +279,7 @@ class AgentHarness:
             personalized_memory_block=personalized_block,
             tech_id=ctx.tech_id,
             tech_label=tech_label,
+            tech_ingest_summary=tech_ingest_summary,
             canvas_delta_summary=canvas_delta_summary,
         )
         active_turn_start = len(messages) - 1
@@ -465,7 +497,7 @@ class AgentHarness:
                     res = ToolResult.failure("工具执行异常：%s" % exc)
                 elapsed_ms = int((time.monotonic() - t0) * 1000)
 
-                if tool_def.name in ("drc_run", "layout_verify") and res.ok:
+                if tool_def.name in ("drc_run", "layout_verify", "drc_apply_fix") and res.ok:
                     drc_events.append(
                         {
                             "tool": tool_def.name,
@@ -659,6 +691,13 @@ class AgentHarness:
         eff_risk = tool_def.effective_risk(args)
         if eff_risk == RISK_META:
             return {"decision": "allow"}
+        # Local loopback Ollama Vision Critic never leaves the host even in `secure` mode
+        if (
+            tool_def.name == "visual_inspect"
+            and access_mode == "secure"
+            and getattr(ctx.vision_critic_fn, "_local_only", False)
+        ):
+            eff_risk = RISK_VIEW
 
         policy = decide(access_mode, eff_risk)
         if policy == DECISION_DENY:

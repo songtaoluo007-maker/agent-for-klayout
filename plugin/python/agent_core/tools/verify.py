@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import os
+from pathlib import Path
+import re
+import tempfile
 from typing import Any, Optional
 
 from ..events import RISK_MUTATE, RISK_PERSIST, RISK_READ, RISK_VIEW
-from .registry import ToolContext, ToolDef, ToolRegistry, ToolResult, parse_layer_spec, union_bboxes
+from .rdb_parser import parse_klink_rdb_summary, parse_lyrdb_file
+from .registry import ToolContext, ToolDef, ToolRegistry, ToolResult, parse_layer_spec, resolve_layer_spec, union_bboxes
 
 
 def _bboxes_intersect(a: list[float], b: list[float]) -> bool:
@@ -132,11 +137,44 @@ def _handle_layout_verify(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     )
 
 
-def _build_quick_drc_code(rules: list[dict[str, Any]]) -> str:
-    lines = ['report("Agent Quick DRC")']
+_REPORT_ONE_ARG_RE = re.compile(r'report\s*\(\s*(["\'][^"\']*["\'])\s*\)')
+_REPORT_ANY_RE = re.compile(r"\breport\s*\(")
+_CLIP_ANY_RE = re.compile(r"\bclip\s*\(")
+
+
+def _ensure_report_output_rdb(code: str) -> str:
+    """Guarantee KLayout DRC scripts write to `$output_rdb` so `drc.run` never silently returns 0."""
+    text = (code or "").strip()
+    if not text:
+        return ""
+    if "$output_rdb" in text:
+        return text
+    if _REPORT_ONE_ARG_RE.search(text):
+        return _REPORT_ONE_ARG_RE.sub(r"report(\1, $output_rdb)", text, count=1)
+    if _REPORT_ANY_RE.search(text):
+        return text
+    return 'report("Agent DRC", $output_rdb)\n' + text
+
+
+def _inject_local_clip(code: str, bbox_um: list[float], pad_um: float = 20.0) -> str:
+    """Inject KLayout DRC `clip(l.um, b.um, r.um, t.um)` for millisecond regional verification on large layouts."""
+    text = (code or "").strip()
+    if not text or "source(" in text or _CLIP_ANY_RE.search(text):
+        return text
+    l, b, r, t = [float(v) for v in bbox_um]
+    clip_line = "clip(%.4f.um, %.4f.um, %.4f.um, %.4f.um)" % (l - pad_um, b - pad_um, r + pad_um, t + pad_um)
+    lines = text.splitlines()
+    for idx, ln in enumerate(lines):
+        if _REPORT_ANY_RE.search(ln):
+            return "\n".join(lines[: idx + 1] + [clip_line] + lines[idx + 1 :]) + "\n"
+    return clip_line + "\n" + text + "\n"
+
+
+def _build_quick_drc_code(rules: list[dict[str, Any]], ctx: Optional[ToolContext] = None) -> str:
+    lines = ['report("Agent Quick DRC", $output_rdb)']
     for idx, rule in enumerate(rules):
         kind = str(rule.get("kind") or "").strip().lower()
-        l_num, d_num = parse_layer_spec(rule.get("layer", "1/0"), default=(1, 0))
+        l_num, d_num = resolve_layer_spec(rule.get("layer", "1/0"), ctx=ctx, default=(1, 0))
         var = "ly_%d" % idx
         lines.append("%s = input(%d, %d)" % (var, l_num, d_num))
         if kind == "min_width":
@@ -147,17 +185,30 @@ def _build_quick_drc_code(rules: list[dict[str, Any]]) -> str:
             val = float(rule.get("value_um") or 0)
             if val > 0:
                 lines.append('%s.space(%.4f.um).output("S_%d_%d", "Space < %.4f um on %d/%d")' % (var, val, l_num, d_num, val, l_num, d_num))
+        elif kind == "separation":
+            other_l, other_d = resolve_layer_spec(rule.get("other_layer", rule.get("inner_layer", "2/0")), ctx=ctx, default=(2, 0))
+            val = float(rule.get("value_um") or 0)
+            ovar = "oth_%d" % idx
+            lines.append("%s = input(%d, %d)" % (ovar, other_l, other_d))
+            if val > 0:
+                lines.append(
+                    '%s.separation(%s, %.4f.um).output("SEP_%d_%d_%d_%d", "Separation < %.4f um between %d/%d and %d/%d")'
+                    % (var, ovar, val, l_num, d_num, other_l, other_d, val, l_num, d_num, other_l, other_d)
+                )
         elif kind == "enclosure":
-            inner_l, inner_d = parse_layer_spec(rule.get("inner_layer", "2/0"), default=(2, 0))
+            inner_l, inner_d = resolve_layer_spec(rule.get("inner_layer", "2/0"), ctx=ctx, default=(2, 0))
             val = float(rule.get("value_um") or 0)
             ivar = "in_%d" % idx
             lines.append("%s = input(%d, %d)" % (ivar, inner_l, inner_d))
             if val > 0:
-                lines.append('%s.enclosing(%s, %.4f.um).output("ENC_%d_%d", "Enclosure < %.4f um")' % (var, ivar, val, l_num, d_num, val))
+                lines.append(
+                    '%s.enclosing(%s, %.4f.um).output("ENC_%d_%d_%d_%d", "Enclosure < %.4f um on %d/%d over %d/%d")'
+                    % (var, ivar, val, l_num, d_num, inner_l, inner_d, val, l_num, d_num, inner_l, inner_d)
+                )
         elif kind == "min_area":
             val = float(rule.get("value_um2") or rule.get("value_um") or 0)
             if val > 0:
-                lines.append('%s.with_area(nil, %.4f.um2).output("AREA_%d_%d", "Area < %.4f um2")' % (var, val, l_num, d_num, val))
+                lines.append('%s.with_area(nil, %.4f.um2).output("AREA_%d_%d", "Area < %.4f um2 on %d/%d")' % (var, val, l_num, d_num, val, l_num, d_num))
     return "\n".join(lines) + "\n"
 
 
@@ -177,26 +228,128 @@ def _handle_drc_run(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
             return ToolResult.failure("无法读取 DRC 文件 %s：%s" % (drc_file, text))
         code = text
     elif not code and isinstance(rules, list) and rules:
-        code = _build_quick_drc_code(rules)
+        code = _build_quick_drc_code(rules, ctx=ctx)
 
     if not code:
         return ToolResult.failure("请提供 project_drc_file、quick_rules（基于用户明确规则）或 KLayout DRC DSL code。")
 
+    patched_code = _ensure_report_output_rdb(code)
+    clip_bb = args.get("clip_bbox_um")
+    is_clipped = isinstance(clip_bb, (list, tuple)) and len(clip_bb) == 4
+    exec_code = (
+        _inject_local_clip(patched_code, [float(v) for v in clip_bb], pad_um=float(args.get("clip_pad_um", 20.0)))
+        if is_clipped
+        else patched_code
+    )
+    explicit_rdb = str(args.get("save_rdb_path") or "").strip()
+    cleanup_tmp = False
+    if explicit_rdb:
+        rdb_path = explicit_rdb
+    else:
+        fd, rdb_path = tempfile.mkstemp(prefix="klayout_agent_drc_", suffix=".lyrdb")
+        os.close(fd)
+        try:
+            os.unlink(rdb_path)
+        except OSError:
+            pass
+        cleanup_tmp = True
+
     rpc_params: dict[str, Any] = {
-        "code": code,
+        "code": exec_code,
+        "output_rdb": rdb_path.replace("\\", "/"),
         "result_mode": str(args.get("result_mode") or "full"),
     }
-    res = ctx.call_klink("drc.run", rpc_params, timeout=60.0) or {}
-    rdb = res.get("rdb_summary") if isinstance(res, dict) else {}
-    total_v = 0
-    if isinstance(rdb, dict):
-        total_v = int(rdb.get("total_items") or rdb.get("total_violations") or 0)
-        if total_v == 0 and isinstance(rdb.get("categories"), list):
-            total_v = sum(int(c.get("count") or 0) for c in rdb["categories"] if isinstance(c, dict))
+    try:
+        res = ctx.call_klink("drc.run", rpc_params, timeout=60.0) or {}
+        if isinstance(res, dict) and res.get("exception"):
+            exc_msg = str(res.get("exception") or "")[:400]
+            return ToolResult.failure("DRC 脚本执行异常（非 0 违例通过）：%s" % exc_msg)
+
+        parsed: dict[str, Any] = {}
+        if Path(rdb_path).is_file() and Path(rdb_path).stat().st_size > 0:
+            parsed = parse_lyrdb_file(rdb_path)
+        elif isinstance(res, dict) and isinstance(res.get("rdb_summary"), dict):
+            parsed = parse_klink_rdb_summary(res.get("rdb_summary"))
+        else:
+            parsed = {"ok": True, "total_violations": 0, "categories": [], "items": [], "clusters": []}
+    finally:
+        if cleanup_tmp:
+            try:
+                Path(rdb_path).unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    total_v = int(parsed.get("total_violations") or 0)
+    clusters = parsed.get("clusters") or []
+    categories = parsed.get("categories") or []
+
+    # Cache latest structured DRC report & full unclipped code in ToolContext for closed-loop DRC repair
+    if not is_clipped:
+        ctx.last_drc_code = patched_code
+        ctx.last_drc_report = {
+            "total_violations": total_v,
+            "categories": categories,
+            "clusters": clusters,
+            "items": parsed.get("items") or [],
+        }
+    elif not ctx.last_drc_code:
+        ctx.last_drc_code = patched_code
+
+    # Highlight violation cluster bboxes on canvas (non-mutating view overlay)
+    if total_v > 0 and clusters and args.get("highlight_violations", True):
+        hl_boxes = [c["bbox_um"] for c in clusters[:20] if isinstance(c.get("bbox_um"), list) and len(c["bbox_um"]) == 4]
+        if hl_boxes:
+            try:
+                ctx.call_klink(
+                    "view.highlight",
+                    {"boxes_um": hl_boxes, "color": "#DC2626", "line_width": 3, "halo": True, "expire_s": 18},
+                )
+            except Exception:
+                pass
+
+    # Emit interactive DRC cluster card to KLayout Dock timeline when user-visible DRC finds violations
+    if total_v > 0 and clusters and args.get("emit_ui_card", True) and not is_clipped and ctx.emit_update is not None:
+        try:
+            from ..events import make_drc_clusters
+
+            ctx.emit_update(make_drc_clusters(total_v, clusters[:8]))
+        except Exception:
+            pass
+
     status = "passed" if total_v == 0 else "failed"
-    summary = "DRC 检查通过（0 违例）" if total_v == 0 else "DRC 检出 %d 项违例" % total_v
+    scope_tag = "（局部窗口）" if is_clipped else ""
+    if total_v == 0:
+        summary = "DRC%s 检查通过（0 违例）" % scope_tag
+    else:
+        summary = "DRC%s 检出 %d 项违例（聚为 %d 个违例簇）" % (scope_tag, total_v, len(clusters))
+    payload = {
+        "ok": total_v == 0,
+        "clipped": is_clipped,
+        "violations": total_v,
+        "categories": categories[:20],
+        "cluster_count": len(clusters),
+        "clusters": [
+            {
+                "cluster_id": c["cluster_id"],
+                "cell": c["cell"],
+                "count": c["count"],
+                "primary_kind": c["primary_kind"],
+                "categories": c["categories"],
+                "layers": c["layers"],
+                "bbox_um": c["bbox_um"],
+                "context_window_um": c["context_window_um"],
+                "worst_actual_um": c["worst_actual_um"],
+                "required_um": c["required_um"],
+                "max_deficit_um": c["max_deficit_um"],
+                "normal_vec": c["normal_vec"],
+            }
+            for c in clusters[:16]
+        ],
+        "truncated": bool(parsed.get("truncated")),
+        "stdout": str(res.get("stdout") or "")[:600] if isinstance(res, dict) else "",
+    }
     return ToolResult.success(
-        {"ok": total_v == 0, "violations": total_v, "result": res},
+        payload,
         summary,
         verify_status=status,
         verify_summary=summary,
@@ -312,6 +465,14 @@ def register_tools(registry: ToolRegistry) -> None:
                     },
                     "code": {"type": "string", "description": "原始 KLayout Ruby DRC 脚本"},
                     "result_mode": {"type": "string", "enum": ["summary", "full"], "default": "full"},
+                    "clip_bbox_um": {
+                        "type": "array",
+                        "items": {"type": "number"},
+                        "minItems": 4,
+                        "maxItems": 4,
+                        "description": "可选：仅在局部矩形窗口 [l,b,r,t]（微米）内执行极速 clip DRC 检查，大版图强烈推荐",
+                    },
+                    "clip_pad_um": {"type": "number", "default": 20.0},
                 },
             },
             risk=RISK_READ,

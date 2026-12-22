@@ -20,24 +20,28 @@ _SOFT_BREAK_RE = re.compile(r"([_/\\,;~|:\-])")
 
 
 def _soft_break_token(text: str) -> str:
-    """Insert Unicode zero-width space (U+200B) break points in long unbreakable tokens.
+    """Insert Unicode zero-width space (U+200B) break points in long unbreakable ASCII tokens.
 
-    Qt's QTextDocument does not break long ASCII identifiers/paths/layer lists
-    (e.g. `Test_Panel_20250603_AI.gds` or `31~37,40~46`) inside narrow docks or
-    table cells unless break opportunities are present.
+    Qt's QTextDocument wraps CJK text natively, but does not break long ASCII identifiers/paths
+    (e.g. `Test_Panel_20250603_AI.gds` or `31~37,40~46`) inside narrow docks or table cells.
+    Placeholders (`\\x00CODE0\\x00`) are never touched.
     """
     if not text:
         return ""
     out_parts: list[str] = []
-    for chunk in re.split(r"(\s+)", text):
-        if not chunk or chunk.isspace() or len(chunk) <= 10:
-            out_parts.append(chunk)
+    for seg in re.split(r"(\x00CODE\d+\x00)", text):
+        if not seg or seg.startswith("\x00CODE"):
+            out_parts.append(seg)
             continue
-        # Insert U+200B after path/identifier punctuation, and hard-chunk ultra-long runs
-        broken = _SOFT_BREAK_RE.sub("\\1\u200b", chunk)
-        if len(chunk) > 28 and "\u200b" not in broken:
-            broken = "\u200b".join(chunk[i : i + 18] for i in range(0, len(chunk), 18))
-        out_parts.append(broken)
+        for chunk in re.split(r"(\s+)", seg):
+            if not chunk or chunk.isspace() or len(chunk) <= 10:
+                out_parts.append(chunk)
+                continue
+            # Only insert soft breaks inside long ASCII runs; never chop CJK or placeholders
+            broken = _SOFT_BREAK_RE.sub("\\1\u200b", chunk)
+            if len(chunk) > 28 and "\u200b" not in broken and broken.isascii():
+                broken = "\u200b".join(chunk[i : i + 18] for i in range(0, len(chunk), 18))
+            out_parts.append(broken)
     return "".join(out_parts)
 
 

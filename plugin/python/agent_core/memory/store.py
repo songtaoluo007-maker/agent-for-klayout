@@ -45,6 +45,7 @@ DEFAULT_MEMORY_SETTINGS = {
     "require_confirmation": True,
     "auto_promote_after_3": False,
     "reflector_profile": "",
+    "vision_profile": "",
 }
 
 
@@ -122,6 +123,31 @@ class MemoryStore:
 
     def _tech_profile_path(self, tech_id: str) -> Path:
         return self.tech_dir / tech_id / "profile.json"
+
+    def _tech_ingest_path(self, tech_id: str) -> Path:
+        return self.tech_dir / tech_id / "tech_ingest.json"
+
+    def save_tech_ingest(self, tech_id: str, ingested: dict[str, Any]) -> None:
+        """Persist parsed .lyp/.lyt/.drc layer dictionary & rules under the isolated Tech domain."""
+        if not tech_id or not isinstance(ingested, dict):
+            return
+        with self._lock:
+            payload = dict(ingested)
+            payload["tech_id"] = tech_id
+            payload["updated"] = utc_now()
+            _atomic_write(self._tech_ingest_path(tech_id), json.dumps(payload, ensure_ascii=False, indent=2))
+
+    def load_tech_ingest(self, tech_id: str) -> dict[str, Any]:
+        if not tech_id:
+            return {}
+        p = self._tech_ingest_path(tech_id)
+        if not p.is_file():
+            return {}
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except Exception:
+            return {}
 
     def _read_bucket(self, path: Path) -> list[MemoryEntry]:
         if not path.exists():

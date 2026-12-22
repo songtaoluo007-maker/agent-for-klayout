@@ -535,3 +535,6 @@ class AcpClient:
         if kind == "moved_project_notice":
             self._emit("moved_project_notice", update)
             return
+        if kind == "drc_clusters":
+            self._emit("drc_clusters", update)
+            return

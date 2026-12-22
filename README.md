@@ -1,16 +1,34 @@
-# Agent Channel for KLayout (v4 · grain 0.4.0)
+# Agent Channel for KLayout (v5 · grain 0.5.0)
 
 [![CI](https://github.com/songtaoluo007-maker/agent-for-klayout/actions/workflows/ci.yml/badge.svg)](https://github.com/songtaoluo007-maker/agent-for-klayout/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB.svg)](https://www.python.org/)
 [![KLayout 0.28+](https://img.shields.io/badge/KLayout-0.28%2B-F59E0B.svg)](https://www.klayout.de/)
-[![Grain 0.4.0](https://img.shields.io/badge/Salt%20Grain-0.4.0-16A34A.svg)](plugin/grain.xml)
+[![Grain 0.5.0](https://img.shields.io/badge/Salt%20Grain-0.5.0-16A34A.svg)](plugin/grain.xml)
 
-嵌入 **KLayout** 侧栏的**垂直领域个性化自进化版图设计 Agent**。设计师留在画布上，用自然中文描述版图需求；Agent 遵循资深 IC / 光子 / MEMS 版图设计师工作流，自主完成**摸底 → 规划/澄清 → 层次化参数绘版 → 几何/视觉/DRC 闭环自检 → 一键定位与撤回**，并在日常使用中通过**玻璃盒三域记忆与后台反思机制**持续吸收设计师的习惯术语、工艺避坑经验与专属设计模板。
+嵌入 **KLayout** 侧栏的**垂直领域个性化自进化版图设计 Agent**。设计师留在画布上，用自然中文描述版图需求；Agent 遵循资深 IC / 光子 / MEMS / 显示面板版图设计师工作流，自主完成**真实工艺自动感知（`.lyp/.lyt/.drc`）→ 规划/澄清 → 层次化参数绘版与避障/等长自动布线 → `.lyrdb` 坐标级 DRC 自动修复与隔离层视觉巡检 → 一键定位与撤回**，并在日常使用中通过**玻璃盒三域记忆与后台反思机制**持续吸收设计师的习惯术语、工艺避坑经验与专属设计模板。
 
 ---
 
-## v4 核心升级亮点（玻璃盒 · 三域自进化个性化）
+## v5 核心升级亮点（真实工艺感知 · 意图路由 · DRC 自动修错 · 视觉批评闭环）
+
+1. **真实工艺文件自动感知（`.lyp` / `.lyt` / `.drc`）+ `drc_run` 假阳性根治与局部 `clip()` 加速**
+   - **修复 `drc_run` 暗坑 + 局部区域裁剪**：强制为每次 KLayout DRC 运行注入受控临时 `output_rdb` 路径与双参数 `report("...", $output_rdb)`，明确拦截 Ruby 执行异常（绝不静默返回 `0 违例`）；并支持 `clip_bbox_um` / `clip_pad_um` 注入原生 `clip(...)` 做高速局部窗口检查。
+   - **零依赖 `.lyrdb` XML 解析、空间聚簇与时间线交互卡（`rdb_parser.py`）**：同时支持对称（`|`）与非对称（`/`，如 `enclosing` / `separation`）`edge-pair`、`polygon`、`box`、`edge`，计算精确欧氏间距、缺失余量 `deficit_um` 与单位法向量 `normal_vec`，借鉴 `EvoDRC` 将邻近违例聚类为有界 `RepairCluster` 并在对话时间线渲染 **DRC 违例交互卡**（支持单簇一键「定位」画布与「一键尝试自动修复」）。
+   - **自动工艺解析（`tech_ingest.py` + `tech_inspect`）**：零依赖递归解析 KLayout `.lyp`（支持嵌套 `<group-members>`、`@1` 清洗与 `-1/-1` 分组头过滤）、`.lyt`（自动命名工艺档）、白名单工程工艺子目录（`tech/pdk/drc/rules/lyp` 等，严格排除 `Downloads`/`Desktop` 杂项）以及 `.drc` 显式字面量规则（动态 Ruby 循环诚实标注 `dynamic_unparsed_count`，绝不编造 PDK）；输出兼容 `klink.process_stack.StackSpec` 的 `TechStackProfile` 并持久化到 v4.0 `Tech` 域记忆，后续工具直接支持物理层名（如 `M1`、`VIA1`）。
+2. **零重复造轮子的意图驱动自动布线（`port_anchor_manage` & `route_auto`）**
+   - **`port_anchor_manage` 一体化端口/锚点/标尺管理**：整合批量原子端口打标（`port.mark_many`）、**从 KLayout 当前选区自动按朝向提取内侧端口（`mark_ports_from_selection`）**、走廊锚点（`anchor.mark`）、自动量距（`annotation.measure`）与标尺增删查（收口隐藏冗余旧工具 `port_anchor_mark`）。
+   - 深度编排本机已安装的 `klink.routing` 成熟路由引擎群：`obstacle_avoid`（`tapered_hybrid` / `damped` 软避让）、`fanout_bundle`（优先 `gdsfactory` 束线 + `path_length_match`；无 `gdsfactory` 时自动降级至**严格无交叉河道拓扑 + 独占半间距多折等长曼哈顿束线**，实测 4 线扇出 `max_skew = 0.002 µm`）、`steiner`（多端树）、`global_channel`（走廊均衡）以及 `multilayer_via`（强制要求显式或工艺栈声明 `route/bridge/via` 三层，拒绝猜层）。
+   - 每次布线自动执行障碍碰撞、同层重叠与未连通后验审计，绝不静默输出穿墙线。
+3. **DRC-Aid / EvoDRC 风格「有界合法修复菜单 + 原位净替换 + 失败自动回溯」（`drc_repair_plan` & `drc_apply_fix`）**
+   - 彻底告别让 LLM 盲猜坐标修 DRC：针对间距（`min_space`/`separation`）、线宽（`min_width`）、包边（`enclosure`）、最小面积（`min_area`）确定性生成 2–4 个网格吸附（`+1 dbu` 安全余量）的离散合法修复候选；`min_width` / `enclosure` 采用**原位单矩形净替换**（不堆叠双图形补丁），`min_space` 精确锁定最近邻图形，严格尊重冻结单元/图层并内置 **Cell-First 子单元层次保护**（拒绝在顶层硬补子单元内部违例）。
+   - 执行修复后默认通过 `local_clip="auto"` 做同口径局部窗口复跑 DRC：若违例未严格净减少则自动调用 `edit.undo` 回滚（完整恢复上轮 DRC 报告）并加入防重入黑名单；验证收敛的修复经验自动汇入 v4.0 后台 Reflector 沉淀至 `Tech` 域记忆。
+4. **混合神经符号双模型视觉批评家（`visual_inspect`）+ `display_panel` 技能包**
+   - 截图前临时独显关键 2–4 个图层（主动保活 `.lyp` `-1/-1` 分组头防黑屏，`try...finally` 保证异常时也 100% 恢复原可见性），由本地 Pillow 叠加 **Set-of-Mark `A1–D4` 网格、右下角微米视口坐标条（避让 KLayout 原生比例尺）、违例/编辑高亮框与自适应层色图例**（零 GDS 改动）。
+   - 支持在「记忆 → 硬盘与隐私治理」动态选择 `Vision Critic` 多模态路由（自动过滤纯文本模型，清晰区分 `本地离线 · 安全模式可用` 与 `需出网 · 安全模式禁用`）；**安全模式严格禁止外发截图，仅允许本机回环 Ollama/VLM 离线审查且不向云端主模型回传图片**。
+   - 新增显示面板垂直技能 `display_panel`（覆盖 GOA / Fanout / FPC Bonding / 像素阵列工作流）。
+
+## v4 既有升级亮点（玻璃盒 · 三域自进化个性化）
 
 1. **三域强隔离玻璃盒记忆引擎（Global / Tech-PDK / Project-GDS）**
    - **全局域（Global）**：跨工程保留设计师的习惯叫法、命名风格、个人偏好与通用技能。
@@ -60,27 +78,28 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
 > **快速阅读与图文文档**：
-> - **v4.0 图文更新说明（新功能实机截图详解）**：[docs/release-notes-v4.md](docs/release-notes-v4.md)
+> - **v5.0 图文更新说明（工艺感知 / 避障等长布线 / DRC 自动修错 / 视觉巡检实机截图）**：[docs/release-notes-v5.md](docs/release-notes-v5.md)
+> - **v4.0 图文更新说明（玻璃盒三域自进化记忆实机截图详解）**：[docs/release-notes-v4.md](docs/release-notes-v4.md)
 > - **新手零基础图文安装指南（红框箭头标注）**：[docs/install-guide.md](docs/install-guide.md)
 > - 可直接转发同事的 Word 安装指南：[docs/KLayout安装klink和Agent_v3使用指南.docx](docs/KLayout安装klink和Agent_v3使用指南.docx)
 > - v3 白盒 + 黑盒测试报告：[docs/test-report-v3-20261207.md](docs/test-report-v3-20261207.md)
 
 ---
 
-## 仓库目录结构（v4）
+## 仓库目录结构（v5）
 
 ```text
 plugin/
-├── grain.xml                       # Salt 插件清单 (0.4.0)
+├── grain.xml                       # Salt 插件清单 (0.5.0)
 ├── pymacros/agent_channel.lym      # KLayout autorun 入口与热重载
 └── python/
     ├── agent_core/                 # 垂直 Agent 运行时内核 (系统 Python 3.12)
-    │   ├── acp_server.py           # 多线程 ACP stdio 服务 + 后台反思线程 + memory/* RPC
-    │   ├── harness.py              # 单一自主 ReAct 主环 + 写前预览审批 + Checkpoint + 记忆挂钩
+    │   ├── acp_server.py           # 多线程 ACP stdio 服务 + 后台反思 + Vision Critic 路由 + memory/* RPC
+    │   ├── harness.py              # 单一自主 ReAct 主环 + 工艺自动解析 + 写前预览审批 + Checkpoint
     │   ├── context_engine.py       # 静态 L0 前缀缓存 + <workspace_context> + <personalized_memory>
     │   ├── events.py               # 强类型流式事件（含记忆溯源/学习提案/技能沉淀事件）
     │   ├── session_store.py        # 按 GDS 哈希隔离的会话日志
-    │   ├── memory/                 # v4 玻璃盒三域自进化记忆子系统
+    │   ├── memory/                 # v4 玻璃盒三域自进化记忆子系统 (含 Tech 域工艺快照持久化)
     │   │   ├── schema.py           # MemoryEntry / EpisodeRecord / SkillProposal 与脱敏契约
     │   │   ├── tech_fingerprint.py # 工艺指纹 (dbu + 图层 Jaccard) 与 GDS 结构指纹
     │   │   ├── index.py            # 零依赖 SQLite FTS5 + BM25 + RRF + SQL 硬域隔离索引
@@ -88,15 +107,15 @@ plugin/
     │   │   ├── diff_observer.py    # 轮间画布手改轻量 Diff 观察器（零顶点泄露）
     │   │   └── reflector.py        # 异步 Sleep-Time Reflector 与工作流技能自动蒸馏器
     │   ├── providers/              # 真 SSE 流式 Provider (DeepSeek/OpenAI-Compat, Ollama)
-    │   ├── knowledge/              # 资深版图师 8 条铁律 + 内置/全局/工艺/工程渐进式 Skill
-    │   └── tools/                  # 声明式工具注册表 (observe / build / parametric / compute / verify / meta)
+    │   ├── knowledge/              # 8 条铁律 + 4 套内置技能 (含 display_panel) + .lyp/.lyt/.drc 自动解析 (tech_ingest)
+    │   └── tools/                  # 35 个注册工具 (向 LLM 暴露 34 个: observe/build/parametric/compute/verify/rdb_parser/route/drc_repair/vision_critic/meta)
     ├── agent_channel/              # KLayout GUI 侧栏客户端 (KLayout Python 3.11)
     │   ├── acp_client.py           # 支持优雅取消、ask_user、checkpoint、memory/* RPC
-    │   ├── backends.py             # 模型后端管理
-    │   ├── dock.py                 # 精简主面板装配
+    │   ├── backends.py             # 模型后端管理 + 动态 Vision Critic 视觉模型列表
+    │   ├── dock.py                 # 精简主面板装配 (联动 DRC 违例簇卡片与定位/修复动作)
     │   └── ui/                     # 模块化 UI (theme / markdown / timeline / composer / memory_drawer)
     ├── klink_bridge.py             # klink TCP 客户端与多窗口端口绑定
-    ├── klink_mcp.py                # 动态导出的统一 KLayout MCP 服务
+    ├── klink_mcp.py                # 动态导出的统一 KLayout MCP 服务 (29 个垂直工具)
     ├── access_policy.py            # 完全本地 / 审批访问 / 安全访问三级策略
     └── project_files.py            # 当前工程只读文本沙箱
 ```
@@ -145,7 +164,7 @@ python -m pytest tests -v
 
 ## 参考资料与架构致谢
 
-v3 架构综合吸收了业界顶尖开源 AI Agent 工程实践、KLayout/EDA 垂直自动化项目，以及传统人类资深版图设计师的核心工作流心法：
+v3–v5 架构综合吸收了业界顶尖开源 AI Agent 工程实践、2024–2026 EDA/DRC 前沿研究、KLayout 生态项目，以及传统人类资深版图设计师的核心工作流心法：
 
 ### 1. 开源 Agent 架构、流式协议与推理规范
 
@@ -169,10 +188,15 @@ v3 架构综合吸收了业界顶尖开源 AI Agent 工程实践、KLayout/EDA �
 
 | 参考项目 | 链接 | 本项目实际借鉴与落地 |
 |---|---|---|
-| **klayout-klink** | https://github.com/klinkdev2026/klayout-klink | 本项目直接对接的 KLayout 实时 RPC 内核（Geometry-first 端口/锚点/占用查询、原子事务写入、PCell、布尔、DRC、视觉截图与撤销栈）。 |
-| **klayout-tools (`klt`)** | https://github.com/2AMLogic/klayout-tools | JSON-first 双通道工具返回（给模型的紧凑结构化 JSON + 给 UI 的简洁摘要）、将 DRC/几何检查作为一等闭环验证工具、统一工具表导出 MCP。 |
-| **KlayoutClaw** | https://github.com/caidish/KlayoutClaw | 面向微纳器件/版图的多模态 Agent 思路：将程序化几何生成与视口截图视觉核对结合，形成「绘制 → 缩放巡检 → 纠偏」闭环。 |
-| **gdsfactory** | https://github.com/gdsfactory/gdsfactory | 组件化与确定性参数化原语思想：LLM 负责设计规划与参数决策，Python 参数化引擎（`draw_parametric` + `geometry_compute`）负责网格对齐与高精度坐标生成。 |
+| **klayout-klink** | https://github.com/klinkdev2026/klayout-klink | 本项目直接对接的 KLayout 实时 RPC 与路由内核（v5 进一步接入 `klink.process_stack.StackSpec`、`klink.routing` 避障/Steiner/通道/多层/gdsfactory 路由群、`port.mark_many`、`anchor.mark`、`annotation.measure` 与 `layer.set_visible`）。 |
+| **klayout-tools (`klt`)** | https://github.com/2AMLogic/klayout-tools & https://klayout-tools.org/ | JSON-first 双通道工具返回、DRC/几何检查一等闭环工具、统一工具表导出 MCP 与分层渲染实践。 |
+| **KlayoutClaw** | https://github.com/caidish/KlayoutClaw | 面向微纳器件/版图的多模态 Agent 思路：将程序化几何生成与隔离层视觉核对结合，形成「绘制 → 缩放巡检 → 纠偏」闭环。 |
+| **gdsfactory / kfactory** | https://github.com/gdsfactory/gdsfactory & https://github.com/gdsfactory/kfactory | 组件化确定性参数原语与河道束线 / 等长绕线（`path_length_match`）架构参考，并支持无 `gdsfactory` 环境自动降级。 |
+| **DRC-Aid (Purdue, 2026)** | https://arxiv.org/abs/2607.22761 | v5 有界离散修复菜单（Bounded Edit Menu）与验证在环自动回溯搜索（`drc_repair_plan` / `drc_apply_fix` + `edit.undo` 防循环黑名单），根治 LLM 裸猜坐标修 DRC。 |
+| **EvoDRC (ASU & NVIDIA, 2026)** | https://arxiv.org/abs/2607.20019 | v5 `.lyrdb` 违例空间聚簇切片（`RepairCluster`）、冻结上下文（`frozen_cells` / `frozen_layers`）防误伤与验证通过修复经验的跨设计自演化沉淀。 |
+| **AgentDRC (2026)** | —（2026 空间感知多智能体 DRC 修正工作） | 局部空间窗口过滤无关噪声与结构化局部验证闭环设计参考。 |
+| **ChipVQA / ICLayout-Bench** | —（IC 版图多模态视觉基准研究） | 揭示 VLM 审版图的分辨率下采样盲、多层色盲与无欧氏量测精度坑点，驱动 v5 混合神经符号设计（精确量测归 KLayout C++，VLM 经隔离层 + A1–D4 网格与标尺预处理后仅审拓扑/视觉意图）。 |
+| **PathFinder Negotiated Congestion Routing** | McMurchie & Ebeling (FPGA 1995) | `klink.routing` 底层拥塞协商与拆线重布思想的理论基础。 |
 
 ### 3. 传统人类资深 KLayout / IC / 光子 / MEMS 版图设计师经验与官方文档
 

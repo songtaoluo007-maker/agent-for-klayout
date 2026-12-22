@@ -1,0 +1,485 @@
+"""Zero-dependency KLayout .lyrdb XML parser, edge-pair analytics, and spatial clustering.
+
+Design grounded in:
+- KLayout ReportDatabase XML specification (`edge-pair`, `polygon`, `box`, `edge` values)
+- EvoDRC (arXiv:2607.20019): spatial layout decomposition into bounded repair clusters
+- AgentDRC (2026): structured violation localization instead of raw polygon dumps
+"""
+
+from __future__ import annotations
+
+import math
+from pathlib import Path
+import re
+from typing import Any, Optional
+import xml.etree.ElementTree as ET
+
+_NUM = r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?"
+_PT_RE = re.compile(r"\(\s*(%s)\s*,\s*(%s)\s*\)" % (_NUM, _NUM))
+_EDGE_PAIR_RE = re.compile(
+    r"edge-pair\s*:\s*\(\s*(%s)\s*,\s*(%s)\s*;\s*(%s)\s*,\s*(%s)\s*\)\s*[|/]\s*"
+    r"\(\s*(%s)\s*,\s*(%s)\s*;\s*(%s)\s*,\s*(%s)\s*\)"
+    % (_NUM, _NUM, _NUM, _NUM, _NUM, _NUM, _NUM, _NUM),
+    re.I,
+)
+_BOX_RE = re.compile(
+    r"box\s*:\s*\(\s*(%s)\s*,\s*(%s)\s*;\s*(%s)\s*,\s*(%s)\s*\)"
+    % (_NUM, _NUM, _NUM, _NUM),
+    re.I,
+)
+_EDGE_RE = re.compile(
+    r"edge\s*:\s*\(\s*(%s)\s*,\s*(%s)\s*;\s*(%s)\s*,\s*(%s)\s*\)"
+    % (_NUM, _NUM, _NUM, _NUM),
+    re.I,
+)
+_POLY_RE = re.compile(r"polygon\s*:\s*\(([^)]+)\)", re.I)
+_PAIR_RE = re.compile(r"(%s)\s*,\s*(%s)" % (_NUM, _NUM))
+_REQUIRED_UM_RE = re.compile(r"(?:<=?|min(?:imum)?\s*[:=]?)\s*(%s)\s*(?:um|µm|μm)" % _NUM, re.I)
+_REQUIRED_UM2_RE = re.compile(r"(?:<=?|min(?:imum)?\s*[:=]?)\s*(%s)\s*(?:um2|µm2|um\^2)" % _NUM, re.I)
+_LAYER_LD_RE = re.compile(r"\b(\d{1,4})\s*/\s*(\d{1,4})\b")
+
+
+def _pt_to_seg_closest(px: float, py: float, x1: float, y1: float, x2: float, y2: float) -> tuple[float, float, float]:
+    """Return (dist, closest_x, closest_y) from point P to segment AB."""
+    dx, dy = x2 - x1, y2 - y1
+    l2 = dx * dx + dy * dy
+    if l2 <= 1e-18:
+        return math.hypot(px - x1, py - y1), x1, y1
+    t = max(0.0, min(1.0, ((px - x1) * dx + (py - y1) * dy) / l2))
+    cx, cy = x1 + t * dx, y1 + t * dy
+    return math.hypot(px - cx, py - cy), cx, cy
+
+
+def _segments_intersect(a1: tuple[float, float], a2: tuple[float, float], b1: tuple[float, float], b2: tuple[float, float]) -> bool:
+    def orient(p: tuple[float, float], q: tuple[float, float], r: tuple[float, float]) -> float:
+        return (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+
+    def on_seg(p: tuple[float, float], q: tuple[float, float], r: tuple[float, float]) -> bool:
+        return (
+            min(p[0], r[0]) - 1e-12 <= q[0] <= max(p[0], r[0]) + 1e-12
+            and min(p[1], r[1]) - 1e-12 <= q[1] <= max(p[1], r[1]) + 1e-12
+        )
+
+    o1, o2 = orient(a1, a2, b1), orient(a1, a2, b2)
+    o3, o4 = orient(b1, b2, a1), orient(b1, b2, a2)
+    if (o1 > 0) != (o2 > 0) and (o3 > 0) != (o4 > 0):
+        return True
+    if abs(o1) <= 1e-12 and on_seg(a1, b1, a2):
+        return True
+    if abs(o2) <= 1e-12 and on_seg(a1, b2, a2):
+        return True
+    if abs(o3) <= 1e-12 and on_seg(b1, a1, b2):
+        return True
+    if abs(o4) <= 1e-12 and on_seg(b1, a2, b2):
+        return True
+    return False
+
+
+def segment_to_segment_vector(
+    e1: tuple[tuple[float, float], tuple[float, float]],
+    e2: tuple[tuple[float, float], tuple[float, float]],
+) -> tuple[float, list[float]]:
+    """Exact minimum Euclidean distance and unit vector from edge1 -> edge2."""
+    if _segments_intersect(e1[0], e1[1], e2[0], e2[1]):
+        m1 = ((e1[0][0] + e1[1][0]) * 0.5, (e1[0][1] + e1[1][1]) * 0.5)
+        m2 = ((e2[0][0] + e2[1][0]) * 0.5, (e2[0][1] + e2[1][1]) * 0.5)
+        vx, vy = m2[0] - m1[0], m2[1] - m1[1]
+        norm = math.hypot(vx, vy)
+        return 0.0, ([round(vx / norm, 4), round(vy / norm, 4)] if norm > 1e-9 else [1.0, 0.0])
+
+    candidates: list[tuple[float, float, float]] = []
+    for p in e1:
+        d, cx, cy = _pt_to_seg_closest(p[0], p[1], e2[0][0], e2[0][1], e2[1][0], e2[1][1])
+        candidates.append((d, cx - p[0], cy - p[1]))
+    for q in e2:
+        d, cx, cy = _pt_to_seg_closest(q[0], q[1], e1[0][0], e1[0][1], e1[1][0], e1[1][1])
+        candidates.append((d, q[0] - cx, q[1] - cy))
+
+    best_d, vx, vy = min(candidates, key=lambda c: c[0])
+    norm = math.hypot(vx, vy)
+    unit = [round(vx / norm, 4), round(vy / norm, 4)] if norm > 1e-9 else [1.0, 0.0]
+    return round(best_d, 6), unit
+
+
+def _polygon_area(pts: list[list[float]]) -> float:
+    if len(pts) < 3:
+        return 0.0
+    acc = 0.0
+    n = len(pts)
+    for i in range(n):
+        x1, y1 = pts[i]
+        x2, y2 = pts[(i + 1) % n]
+        acc += x1 * y2 - x2 * y1
+    return round(abs(acc) * 0.5, 6)
+
+
+def parse_rdb_value(raw_text: str) -> Optional[dict[str, Any]]:
+    """Parse a single KLayout RDB `<value>` string into structured micron geometry."""
+    text = str(raw_text or "").strip()
+    if not text:
+        return None
+
+    m = _EDGE_PAIR_RE.search(text)
+    if m:
+        nums = [float(m.group(i)) for i in range(1, 9)]
+        e1 = ((nums[0], nums[1]), (nums[2], nums[3]))
+        e2 = ((nums[4], nums[5]), (nums[6], nums[7]))
+        xs = [nums[0], nums[2], nums[4], nums[6]]
+        ys = [nums[1], nums[3], nums[5], nums[7]]
+        dist, normal = segment_to_segment_vector(e1, e2)
+        bb = [round(min(xs), 6), round(min(ys), 6), round(max(xs), 6), round(max(ys), 6)]
+        return {
+            "kind": "edge_pair",
+            "edge1_um": [[round(e1[0][0], 6), round(e1[0][1], 6)], [round(e1[1][0], 6), round(e1[1][1], 6)]],
+            "edge2_um": [[round(e2[0][0], 6), round(e2[0][1], 6)], [round(e2[1][0], 6), round(e2[1][1], 6)]],
+            "bbox_um": bb,
+            "center_um": [round((bb[0] + bb[2]) * 0.5, 6), round((bb[1] + bb[3]) * 0.5, 6)],
+            "actual_dist_um": dist,
+            "normal_vec": normal,
+        }
+
+    m = _BOX_RE.search(text)
+    if m:
+        x1, y1, x2, y2 = [float(m.group(i)) for i in range(1, 5)]
+        l, r = (x1, x2) if x1 <= x2 else (x2, x1)
+        b, t = (y1, y2) if y1 <= y2 else (y2, y1)
+        bb = [round(l, 6), round(b, 6), round(r, 6), round(t, 6)]
+        return {
+            "kind": "box",
+            "bbox_um": bb,
+            "center_um": [round((l + r) * 0.5, 6), round((b + t) * 0.5, 6)],
+            "area_um2": round((r - l) * (t - b), 6),
+        }
+
+    m = _POLY_RE.search(text)
+    if m:
+        body = m.group(1).split("/", 1)[0]  # outer hull before optional hole separator
+        pts = [[round(float(a), 6), round(float(b), 6)] for a, b in _PAIR_RE.findall(body)]
+        if pts:
+            xs = [p[0] for p in pts]
+            ys = [p[1] for p in pts]
+            bb = [min(xs), min(ys), max(xs), max(ys)]
+            return {
+                "kind": "polygon",
+                "bbox_um": bb,
+                "center_um": [round((bb[0] + bb[2]) * 0.5, 6), round((bb[1] + bb[3]) * 0.5, 6)],
+                "area_um2": _polygon_area(pts),
+                "vertex_count": len(pts),
+            }
+
+    m = _EDGE_RE.search(text)
+    if m:
+        x1, y1, x2, y2 = [float(m.group(i)) for i in range(1, 5)]
+        bb = [round(min(x1, x2), 6), round(min(y1, y2), 6), round(max(x1, x2), 6), round(max(y1, y2), 6)]
+        return {
+            "kind": "edge",
+            "bbox_um": bb,
+            "center_um": [round((bb[0] + bb[2]) * 0.5, 6), round((bb[1] + bb[3]) * 0.5, 6)],
+            "length_um": round(math.hypot(x2 - x1, y2 - y1), 6),
+        }
+
+    return None
+
+
+def infer_rule_semantics(category: str, description: str = "", comment: str = "") -> dict[str, Any]:
+    """Infer rule kind and explicitly stated threshold from category/description (never invents)."""
+    blob = " ".join(x for x in (category, description, comment) if x).strip()
+    low = blob.lower()
+    kind = "unknown"
+    if any(k in low for k in ("enclos", "enc_", "包边", "overlap")):
+        kind = "enclosure"
+    elif any(k in low for k in ("separat", "sep_", "异层间距")):
+        kind = "separation"
+    elif any(k in low for k in ("space", "spacing", "s_", "间距", "notch")):
+        kind = "min_space"
+    elif any(k in low for k in ("width", "w_", "线宽")):
+        kind = "min_width"
+    elif any(k in low for k in ("area", "面积")):
+        kind = "min_area"
+
+    req_um: Optional[float] = None
+    req_um2: Optional[float] = None
+    m2 = _REQUIRED_UM2_RE.search(blob)
+    if m2:
+        try:
+            req_um2 = float(m2.group(1))
+        except ValueError:
+            req_um2 = None
+    m1 = _REQUIRED_UM_RE.search(blob)
+    if m1 and req_um2 is None:
+        try:
+            req_um = float(m1.group(1))
+        except ValueError:
+            req_um = None
+
+    layers = list(dict.fromkeys("%s/%s" % (a, b) for a, b in _LAYER_LD_RE.findall(blob)))
+    return {
+        "rule_kind": kind,
+        "required_um": req_um,
+        "required_um2": req_um2,
+        "layers": layers,
+    }
+
+
+def _collect_categories(parent: ET.Element, prefix: str, out: dict[str, dict[str, Any]]) -> None:
+    cats_node = parent.find("categories")
+    if cats_node is None:
+        return
+    for cat in cats_node.findall("category"):
+        raw_name = (cat.findtext("name") or "").strip()
+        desc = (cat.findtext("description") or "").strip()
+        full_name = ("%s.%s" % (prefix, raw_name)) if (prefix and raw_name) else (raw_name or prefix)
+        if full_name:
+            out[full_name] = {"name": full_name, "description": desc, "count": 0}
+        _collect_categories(cat, full_name, out)
+
+
+def parse_lyrdb_xml(xml_text: str, *, max_items: int = 500) -> dict[str, Any]:
+    """Parse KLayout .lyrdb XML string into structured categories, items, and spatial clusters."""
+    text = (xml_text or "").strip()
+    if not text:
+        return {"ok": False, "error": "empty lyrdb xml", "total_violations": 0, "categories": [], "items": [], "clusters": []}
+    try:
+        root = ET.fromstring(text)
+    except ET.ParseError as exc:
+        return {"ok": False, "error": "lyrdb XML 解析失败: %s" % exc, "total_violations": 0, "categories": [], "items": [], "clusters": []}
+
+    cat_map: dict[str, dict[str, Any]] = {}
+    _collect_categories(root, "", cat_map)
+
+    items: list[dict[str, Any]] = []
+    total_count = 0
+    items_node = root.find("items")
+    if items_node is not None:
+        for idx, it in enumerate(items_node.findall("item")):
+            cat_name = (it.findtext("category") or "").strip().strip("'\"")
+            cell_name = (it.findtext("cell") or "").strip().strip("'\"")
+            comment = (it.findtext("comment") or "").strip()
+            try:
+                mult = int(it.findtext("multiplicity") or 1)
+            except ValueError:
+                mult = 1
+            total_count += 1
+            if cat_name not in cat_map:
+                cat_map[cat_name] = {"name": cat_name, "description": "", "count": 0}
+            cat_map[cat_name]["count"] = int(cat_map[cat_name]["count"]) + 1
+
+            if len(items) >= max_items:
+                continue
+
+            desc = str(cat_map[cat_name].get("description") or "")
+            sem = infer_rule_semantics(cat_name, desc, comment)
+
+            values_node = it.find("values")
+            parsed_vals: list[dict[str, Any]] = []
+            raw_vals: list[str] = []
+            if values_node is not None:
+                for vn in values_node.findall("value"):
+                    vt = (vn.text or "").strip()
+                    if vt:
+                        raw_vals.append(vt)
+                        pv = parse_rdb_value(vt)
+                        if pv is not None:
+                            parsed_vals.append(pv)
+
+            primary = parsed_vals[0] if parsed_vals else {}
+            item_rec: dict[str, Any] = {
+                "id": "V%03d" % (idx + 1),
+                "category": cat_name,
+                "description": desc,
+                "cell": cell_name,
+                "multiplicity": mult,
+                "comment": comment,
+                "rule_kind": sem["rule_kind"],
+                "required_um": sem["required_um"],
+                "required_um2": sem["required_um2"],
+                "layers": sem["layers"],
+                "geometry": primary,
+                "bbox_um": primary.get("bbox_um"),
+                "center_um": primary.get("center_um"),
+                "actual_dist_um": primary.get("actual_dist_um"),
+                "normal_vec": primary.get("normal_vec"),
+                "area_um2": primary.get("area_um2"),
+                "raw_value": raw_vals[0] if raw_vals else "",
+            }
+            if item_rec["required_um"] is not None and item_rec["actual_dist_um"] is not None:
+                item_rec["deficit_um"] = round(max(0.0, float(item_rec["required_um"]) - float(item_rec["actual_dist_um"])), 6)
+            else:
+                item_rec["deficit_um"] = None
+            items.append(item_rec)
+
+    categories_out = [c for c in cat_map.values() if int(c.get("count") or 0) > 0]
+    categories_out.sort(key=lambda c: (-int(c["count"]), c["name"]))
+    clusters = cluster_violations(items)
+    return {
+        "ok": True,
+        "description": (root.findtext("description") or "").strip(),
+        "top_cell": (root.findtext("top-cell") or "").strip(),
+        "total_violations": total_count,
+        "truncated": total_count > len(items),
+        "categories": categories_out,
+        "items": items,
+        "clusters": clusters,
+    }
+
+
+def parse_lyrdb_file(path: str | Path, *, max_items: int = 500) -> dict[str, Any]:
+    p = Path(path)
+    if not p.is_file():
+        return {"ok": False, "error": "RDB 文件不存在: %s" % p, "total_violations": 0, "categories": [], "items": [], "clusters": []}
+    try:
+        text = p.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        return {"ok": False, "error": "读取 RDB 失败: %s" % exc, "total_violations": 0, "categories": [], "items": [], "clusters": []}
+    return parse_lyrdb_xml(text, max_items=max_items)
+
+
+def parse_klink_rdb_summary(rdb_summary: Any, *, max_items: int = 200) -> dict[str, Any]:
+    """Fallback parser when only klink's JSON rdb_summary is available (e.g. unit tests)."""
+    if not isinstance(rdb_summary, dict):
+        return {"ok": False, "error": "rdb_summary 为空", "total_violations": 0, "categories": [], "items": [], "clusters": []}
+    cats_raw = rdb_summary.get("categories") or []
+    cat_desc_map: dict[str, str] = {}
+    categories_out: list[dict[str, Any]] = []
+    for c in cats_raw:
+        if isinstance(c, dict):
+            name = str(c.get("name") or "")
+            desc = str(c.get("description") or "")
+            cnt = int(c.get("count") or 0)
+            cat_desc_map[name] = desc
+            if cnt > 0:
+                categories_out.append({"name": name, "description": desc, "count": cnt})
+
+    total = int(rdb_summary.get("total_items") or rdb_summary.get("total_violations") or 0)
+    if total == 0 and categories_out:
+        total = sum(int(c["count"]) for c in categories_out)
+
+    items: list[dict[str, Any]] = []
+    for idx, raw in enumerate((rdb_summary.get("items") or [])[:max_items]):
+        if not isinstance(raw, dict):
+            continue
+        cat_name = str(raw.get("category") or "")
+        desc = cat_desc_map.get(cat_name, "")
+        txt = str(raw.get("text") or raw.get("value") or "")
+        sem = infer_rule_semantics(cat_name, desc, "")
+        pv = parse_rdb_value(txt) or {}
+        rec: dict[str, Any] = {
+            "id": "V%03d" % (idx + 1),
+            "category": cat_name,
+            "description": desc,
+            "cell": str(raw.get("cell") or ""),
+            "multiplicity": int(raw.get("multiplicity") or 1),
+            "comment": "",
+            "rule_kind": sem["rule_kind"],
+            "required_um": sem["required_um"],
+            "required_um2": sem["required_um2"],
+            "layers": sem["layers"],
+            "geometry": pv,
+            "bbox_um": pv.get("bbox_um"),
+            "center_um": pv.get("center_um"),
+            "actual_dist_um": pv.get("actual_dist_um"),
+            "normal_vec": pv.get("normal_vec"),
+            "area_um2": pv.get("area_um2"),
+            "raw_value": txt,
+        }
+        if rec["required_um"] is not None and rec["actual_dist_um"] is not None:
+            rec["deficit_um"] = round(max(0.0, float(rec["required_um"]) - float(rec["actual_dist_um"])), 6)
+        else:
+            rec["deficit_um"] = None
+        items.append(rec)
+
+    clusters = cluster_violations(items)
+    return {
+        "ok": True,
+        "description": "",
+        "top_cell": "",
+        "total_violations": total,
+        "truncated": bool(rdb_summary.get("items_truncated")),
+        "categories": categories_out,
+        "items": items,
+        "clusters": clusters,
+    }
+
+
+def _boxes_within(a: list[float], b: list[float], pad: float) -> bool:
+    return (
+        a[0] - pad <= b[2]
+        and b[0] - pad <= a[2]
+        and a[1] - pad <= b[3]
+        and b[1] - pad <= a[3]
+    )
+
+
+def _merge_box(a: list[float], b: list[float]) -> list[float]:
+    return [min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3])]
+
+
+def cluster_violations(
+    items: list[dict[str, Any]],
+    *,
+    cluster_radius_um: float = 5.0,
+    context_pad_um: float = 8.0,
+    max_clusters: int = 24,
+) -> list[dict[str, Any]]:
+    """Group nearby DRC items in the same cell into bounded repair clusters (EvoDRC-style)."""
+    geo_items = [it for it in items if isinstance(it.get("bbox_um"), list) and len(it["bbox_um"]) == 4]
+    if not geo_items:
+        return []
+
+    raw_clusters: list[dict[str, Any]] = []
+    for it in geo_items:
+        bb = [float(v) for v in it["bbox_um"]]
+        cell = str(it.get("cell") or "")
+        matched_indices = [
+            i
+            for i, cl in enumerate(raw_clusters)
+            if cl["cell"] == cell and _boxes_within(cl["bbox_um"], bb, cluster_radius_um)
+        ]
+        if not matched_indices:
+            raw_clusters.append({"cell": cell, "bbox_um": list(bb), "items": [it]})
+        else:
+            primary = raw_clusters[matched_indices[0]]
+            primary["bbox_um"] = _merge_box(primary["bbox_um"], bb)
+            primary["items"].append(it)
+            for idx in reversed(matched_indices[1:]):
+                other = raw_clusters.pop(idx)
+                primary["bbox_um"] = _merge_box(primary["bbox_um"], other["bbox_um"])
+                primary["items"].extend(other["items"])
+
+    raw_clusters.sort(key=lambda c: (-len(c["items"]), c["cell"], c["bbox_um"][0], c["bbox_um"][1]))
+    out: list[dict[str, Any]] = []
+    for cidx, cl in enumerate(raw_clusters[:max_clusters], start=1):
+        c_items = cl["items"]
+        bb = [round(v, 4) for v in cl["bbox_um"]]
+        win = [
+            round(bb[0] - context_pad_um, 4),
+            round(bb[1] - context_pad_um, 4),
+            round(bb[2] + context_pad_um, 4),
+            round(bb[3] + context_pad_um, 4),
+        ]
+        cats = list(dict.fromkeys(str(x.get("category") or "") for x in c_items if x.get("category")))
+        kinds = [str(x.get("rule_kind") or "unknown") for x in c_items]
+        primary_kind = next((k for k in kinds if k != "unknown"), "unknown")
+        layers = list(dict.fromkeys(ly for x in c_items for ly in (x.get("layers") or [])))
+        deficits = [float(x["deficit_um"]) for x in c_items if x.get("deficit_um") is not None]
+        actuals = [float(x["actual_dist_um"]) for x in c_items if x.get("actual_dist_um") is not None]
+        reqs = [float(x["required_um"]) for x in c_items if x.get("required_um") is not None]
+        first_normal = next((x["normal_vec"] for x in c_items if x.get("normal_vec")), None)
+        out.append(
+            {
+                "cluster_id": "C%02d" % cidx,
+                "cell": cl["cell"],
+                "count": len(c_items),
+                "categories": cats[:6],
+                "primary_kind": primary_kind,
+                "layers": layers[:6],
+                "bbox_um": bb,
+                "context_window_um": win,
+                "worst_actual_um": round(min(actuals), 4) if actuals else None,
+                "required_um": round(max(reqs), 4) if reqs else None,
+                "max_deficit_um": round(max(deficits), 4) if deficits else None,
+                "normal_vec": first_normal,
+                "sample_items": c_items[:5],
+            }
+        )
+    return out

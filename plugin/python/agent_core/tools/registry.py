@@ -94,6 +94,11 @@ class ToolContext:
     dbu: float = 0.001
     active_cell: str = ""
     tech_id: str = ""
+    tech_profile: dict[str, Any] = field(default_factory=dict)
+    last_drc_report: Optional[dict[str, Any]] = None
+    last_drc_code: str = ""
+    drc_repair_history: list[str] = field(default_factory=list)
+    vision_critic_fn: Optional[Callable[[str, str], dict[str, Any]]] = None
     max_writes: int = 2000
 
     def call_klink(self, method: str, params: Optional[dict] = None, timeout: float = 25.0) -> Any:
@@ -142,6 +147,7 @@ class ToolDef:
     preview: Optional[PreviewBuilder] = None
     risk_resolver: Optional[RiskResolver] = None
     mcp_exposed: bool = True
+    llm_exposed: bool = True
 
     def effective_risk(self, args: Optional[dict[str, Any]] = None) -> str:
         if self.risk_resolver is not None:
@@ -169,6 +175,25 @@ class ToolDef:
             "description": self.description,
             "inputSchema": self.parameters,
         }
+
+
+def resolve_layer_spec(
+    raw_layer: Any = None,
+    raw_datatype: Any = None,
+    *,
+    ctx: Optional[ToolContext] = None,
+    default: tuple[int, int] = (1, 0),
+) -> tuple[int, int]:
+    """Parse numeric 'L/D' OR physical layer name ('M1', 'VIA1') via ctx.tech_profile."""
+    if isinstance(raw_layer, str) and ctx is not None and isinstance(ctx.tech_profile, dict):
+        s = raw_layer.strip()
+        if s and not s.isdigit() and "/" not in s and ":" not in s and "," not in s:
+            from ..knowledge.tech_ingest import resolve_layer_name
+
+            mapped = resolve_layer_name(s, ctx.tech_profile)
+            if mapped:
+                return parse_layer_spec(mapped, None, default=default)
+    return parse_layer_spec(raw_layer, raw_datatype, default=default)
 
 
 def parse_layer_spec(
@@ -254,6 +279,8 @@ class ToolRegistry:
         out = []
         for name in self._order:
             t = self._tools[name]
+            if not t.llm_exposed:
+                continue
             if not include_meta and t.risk == RISK_META:
                 continue
             out.append(t.to_openai_schema())
@@ -269,9 +296,9 @@ class ToolRegistry:
 
 
 def build_default_registry() -> ToolRegistry:
-    from . import build, compute, meta, observe, parametric, verify
+    from . import build, compute, drc_repair, meta, observe, parametric, route, verify, vision_critic
 
     reg = ToolRegistry()
-    for mod in (observe, build, parametric, compute, verify, meta):
+    for mod in (observe, build, parametric, compute, route, verify, drc_repair, vision_critic, meta):
         mod.register_tools(reg)
     return reg

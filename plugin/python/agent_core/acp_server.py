@@ -87,6 +87,49 @@ class AcpAgentServer:
         cfg = self.memory.load_settings()
         return self._build_provider(override_profile=str(cfg.get("reflector_profile") or ""))
 
+    def _build_vision_critic_fn(self):
+        """Build an optional dedicated Vision Critic callable respecting `secure` privacy boundaries."""
+        cfg = self.memory.load_settings()
+        vp = str(cfg.get("vision_profile") or os.environ.get("AGENT_CHANNEL_VISION_PROFILE") or "").strip()
+        if not vp or vp in ("none", "off", "follow"):
+            return None
+        is_ollama = vp.lower() in ("ollama", "qwen", "local")
+        is_local_only = is_ollama
+        if not is_ollama:
+            try:
+                settings = load_provider_settings(vp)
+                burl = str(settings.get("base_url") or "").strip().lower()
+                is_local_only = any(
+                    burl.startswith(p)
+                    for p in ("http://127.0.0.1", "http://localhost", "http://[::1]", "https://127.0.0.1", "https://localhost")
+                )
+            except Exception:
+                is_local_only = False
+        if self.access_mode == "secure" and not is_local_only:
+            return None
+
+        from agent_core.tools.vision_critic import VISION_CRITIC_SYSTEM_PROMPT, parse_critic_json
+
+        def _critic(image_data_url: str, question: str) -> dict[str, Any]:
+            if self.access_mode == "secure" and not is_local_only:
+                return {"ok": False, "pass": True, "summary": "安全模式下已禁止向外网视觉模型发送截图", "findings": []}
+            prov = OllamaProvider() if is_ollama else self._build_provider(override_profile=vp)
+            msgs = [
+                {"role": "system", "content": VISION_CRITIC_SYSTEM_PROMPT},
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": question},
+                        {"type": "image_url", "image_url": {"url": image_data_url}},
+                    ],
+                },
+            ]
+            turn = prov.stream_turn(msgs, tools=None, effort="none")
+            return parse_critic_json(turn.content)
+
+        _critic._local_only = is_local_only  # type: ignore[attr-defined]
+        return _critic
+
     def _write_json(self, obj: dict[str, Any]) -> None:
         line = json.dumps(obj, ensure_ascii=False) + "\n"
         with self._write_lock:
@@ -193,7 +236,7 @@ class AcpAgentServer:
                     },
                     "agentInfo": {
                         "name": "klayout-vertical-agent",
-                        "title": "KLayout Vertical Agent v4",
+                        "title": "KLayout Vertical Agent v5",
                         "version": __version__,
                     },
                     "authMethods": [],
@@ -275,6 +318,7 @@ class AcpAgentServer:
                         "ok": True,
                         "entries": entries,
                         "techProfiles": self.memory.list_tech_profiles(),
+                        "techIngest": self.memory.load_tech_ingest(tech_id),
                         "currentTechId": self.current_tech_id,
                         "currentTechLabel": self.current_tech_label,
                         "projectId": self.store.project_id,
@@ -403,6 +447,39 @@ class AcpAgentServer:
             if method == "memory/rebuild_index":
                 n = self.memory.rebuild_index()
                 self._send_result(req_id, {"ok": True, "indexed": n})
+                return
+
+            if method == "memory/rescan_tech":
+                from agent_core.knowledge.tech_ingest import discover_and_ingest_tech
+
+                live_dl = None
+                if not os.environ.get("AGENT_CHANNEL_SKIP_KLINK"):
+                    try:
+                        dl = call_klink("layer.display_list", {}, timeout=2.0) or {}
+                        live_dl = dl.get("layers") if isinstance(dl, dict) else (dl if isinstance(dl, list) else None)
+                    except Exception:
+                        live_dl = None
+                ingested = discover_and_ingest_tech(layout_path=self.store.layout_path, live_display_list=live_dl)
+                tid = str(params.get("techId") or self.current_tech_id or "")
+                if not tid and ingested.get("layers"):
+                    synth_info = {
+                        "dbu": float((ingested.get("tech_meta") or {}).get("dbu") or 0.001),
+                        "layers": list((ingested.get("layers") or {}).keys()),
+                    }
+                    tinfo = self.memory.register_tech_context(synth_info, layout_path=self.store.layout_path)
+                    tid = str(tinfo.get("tech_id") or "")
+                    if tid:
+                        self.current_tech_id = tid
+                        tname = str((ingested.get("tech_meta") or {}).get("name") or "").strip()
+                        cur_lbl = str(tinfo.get("label") or "")
+                        if tname and (tinfo.get("created") or cur_lbl.startswith("自动工艺")):
+                            self.memory.rename_tech_label(tid, tname)
+                            self.current_tech_label = tname
+                        else:
+                            self.current_tech_label = cur_lbl or tid
+                if tid and (ingested.get("layers") or ingested.get("rules")):
+                    self.memory.save_tech_ingest(tid, ingested)
+                self._send_result(req_id, {"ok": True, "techId": tid, "techIngest": ingested})
                 return
 
             if method == "memory/migrate_project":
@@ -546,6 +623,7 @@ class AcpAgentServer:
                     request_permission=lambda p: self._request_permission(p, cancel_ev),
                     ask_user=lambda p: self._ask_user(p, cancel_ev),
                     memory_store=self.memory,
+                    vision_critic_fn=self._build_vision_critic_fn(),
                 )
                 out = harness.run_turn(
                     user_text,

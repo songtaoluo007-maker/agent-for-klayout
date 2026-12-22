@@ -1,0 +1,851 @@
+"""Bounded-Menu Closed-Loop DRC Violation Repair Engine (DRC-Aid + EvoDRC architecture).
+
+Core principles:
+1. Never let the LLM invent arbitrary coordinates to patch DRC violations.
+2. `drc_repair_plan` deterministically maps a parsed `.lyrdb` violation cluster (edge-pair
+   normal vector + deficit + local shape context) into a bounded menu of 2-4 physically valid
+   grid-snapped geometric edits while respecting frozen cells/layers.
+3. `drc_apply_fix` executes the chosen edit (single or batch-approved), immediately re-runs
+   DRC verification, and automatically calls `edit.undo` + blacklists the branch in
+   `ctx.drc_repair_history` if violations do not strictly decrease (zero regression).
+"""
+
+from __future__ import annotations
+
+import copy
+import math
+from typing import Any, Optional
+
+from ..events import RISK_MUTATE, RISK_READ
+from .registry import (
+    ToolContext,
+    ToolDef,
+    ToolRegistry,
+    ToolResult,
+    parse_layer_spec,
+    resolve_layer_spec,
+    snap_bbox,
+    snap_um,
+)
+
+
+def _ceil_grid(val: float, dbu: float) -> float:
+    """Snap strictly UP to manufacturing grid (+1 dbu safety margin) so rounding never leaves a violation."""
+    step = float(dbu) if dbu and float(dbu) > 0 else 0.001
+    steps = math.ceil((float(val) / step) - 1e-9)
+    return round(max(1, steps + 1) * step, 6)
+
+
+def _dominant_axis(normal: Optional[list[float]]) -> tuple[float, float]:
+    """Snap near-orthogonal normal vector cleanly to Manhattan axis when appropriate."""
+    if not isinstance(normal, (list, tuple)) or len(normal) < 2:
+        return (1.0, 0.0)
+    nx, ny = float(normal[0]), float(normal[1])
+    if abs(nx) >= abs(ny):
+        return (1.0 if nx >= 0 else -1.0, 0.0)
+    return (0.0, 1.0 if ny >= 0 else -1.0)
+
+
+def _shape_bbox_um(sh: dict[str, Any], dbu: float) -> Optional[list[float]]:
+    bb = sh.get("bbox_um")
+    if isinstance(bb, (list, tuple)) and len(bb) == 4:
+        return [float(v) for v in bb]
+    bb_d = sh.get("bbox_dbu")
+    if isinstance(bb_d, (list, tuple)) and len(bb_d) == 4:
+        return [round(float(v) * float(dbu or 0.001), 6) for v in bb_d]
+    return None
+
+
+def _boxes_overlap(a: list[float], b: list[float], pad: float = 0.0) -> bool:
+    return (
+        a[0] - pad < b[2]
+        and b[0] - pad < a[2]
+        and a[1] - pad < b[3]
+        and b[1] - pad < a[3]
+    )
+
+
+def _bbox_distance(a: list[float], b: list[float]) -> float:
+    """Exact minimum Euclidean distance between two axis-aligned boxes (0.0 if touching/overlapping)."""
+    dx = max(0.0, max(a[0] - b[2], b[0] - a[2]))
+    dy = max(0.0, max(a[1] - b[3], b[1] - a[3]))
+    return math.hypot(dx, dy)
+
+
+def _bbox_overlap_area(a: list[float], b: list[float]) -> float:
+    ox = max(0.0, min(a[2], b[2]) - max(a[0], b[0]))
+    oy = max(0.0, min(a[3], b[3]) - max(a[1], b[1]))
+    return ox * oy
+
+
+def _bbox_area(b: list[float]) -> float:
+    return max(0.0, (b[2] - b[0]) * (b[3] - b[1]))
+
+
+def _bbox_contains(outer: list[float], inner: list[float], tol: float = 1e-6) -> bool:
+    return (
+        outer[0] <= inner[0] + tol
+        and outer[1] <= inner[1] + tol
+        and outer[2] >= inner[2] - tol
+        and outer[3] >= inner[3] - tol
+    )
+
+
+def _find_cluster(args: dict[str, Any], ctx: ToolContext) -> Optional[dict[str, Any]]:
+    explicit = args.get("cluster")
+    if isinstance(explicit, dict) and explicit.get("bbox_um"):
+        return explicit
+    report = ctx.last_drc_report
+    if not isinstance(report, dict):
+        return None
+    clusters = report.get("clusters") or []
+    if not clusters:
+        return None
+    cid = str(args.get("cluster_id") or "").strip()
+    if cid:
+        for c in clusters:
+            if str(c.get("cluster_id") or "").upper() == cid.upper():
+                return c
+        return None
+    return clusters[0]
+
+
+def generate_bounded_repair_menu(
+    cluster: dict[str, Any],
+    *,
+    local_shapes: list[dict[str, Any]],
+    dbu: float = 0.001,
+    required_um: Optional[float] = None,
+    required_um2: Optional[float] = None,
+    frozen_layers: Optional[list[str]] = None,
+    tried_signatures: Optional[list[str]] = None,
+) -> list[dict[str, Any]]:
+    """Deterministic DRC-Aid rule engine: map a violation cluster into 2-4 bounded discrete actions."""
+    frozen_set = set(str(x) for x in (frozen_layers or []))
+    tried = set(tried_signatures or [])
+    cid = str(cluster.get("cluster_id") or "C01")
+    kind = str(cluster.get("primary_kind") or "unknown").lower()
+    bb = [float(v) for v in (cluster.get("bbox_um") or [0.0, 0.0, 0.0, 0.0])]
+    layers = [str(x) for x in (cluster.get("layers") or [])]
+    primary_layer = layers[0] if layers else ""
+    if not primary_layer and local_shapes:
+        for sh in local_shapes:
+            ly = sh.get("layer")
+            if ly is not None:
+                primary_layer = ("%s/%s" % (ly, sh.get("datatype", 0))) if not isinstance(ly, str) else ly
+                break
+    primary_layer = primary_layer or "1/0"
+
+    req = required_um if required_um is not None else cluster.get("required_um")
+    actual = cluster.get("worst_actual_um")
+    raw_deficit = cluster.get("max_deficit_um")
+    if raw_deficit is None and req is not None and actual is not None:
+        raw_deficit = max(0.0, float(req) - float(actual))
+    delta_um = _ceil_grid(float(raw_deficit if raw_deficit is not None and float(raw_deficit) > 0 else max(dbu * 5, 0.1)), dbu)
+    ax, ay = _dominant_axis(cluster.get("normal_vec"))
+
+    # Filter editable local shapes touching the violation bbox
+    editable_shapes: list[dict[str, Any]] = []
+    for sh in local_shapes:
+        if not isinstance(sh, dict):
+            continue
+        ly = sh.get("layer")
+        ld = ("%s/%s" % (ly, sh.get("datatype", 0))) if (ly is not None and not isinstance(ly, str)) else str(ly or "")
+        if ld in frozen_set:
+            continue
+        sbb = _shape_bbox_um(sh, dbu)
+        if sbb and _boxes_overlap(sbb, bb, pad=max(delta_um, 0.5)):
+            editable_shapes.append(
+                {
+                    "ld": ld or primary_layer,
+                    "bbox_um": sbb,
+                    "shape_type": str(sh.get("type") or sh.get("kind") or "box").lower(),
+                    "id": sh.get("id") or sh.get("shape_id"),
+                }
+            )
+
+    actions: list[dict[str, Any]] = []
+
+    def _add_action(
+        action_id: str,
+        label: str,
+        op_type: str,
+        edit_spec: dict[str, Any],
+        risk_level: str = "low",
+        rationale: str = "",
+    ) -> None:
+        sig = "%s:%s:%s" % (cid, action_id, round(delta_um, 4))
+        actions.append(
+            {
+                "action_id": action_id,
+                "cluster_id": cid,
+                "label": label,
+                "op_type": op_type,
+                "signature": sig,
+                "already_tried": sig in tried,
+                "delta_um": delta_um,
+                "risk_level": risk_level,
+                "rationale": rationale,
+                "edit_spec": edit_spec,
+            }
+        )
+
+    if kind in ("min_space", "separation"):
+        # Partition local shapes into nearest neighbor on `+normal` side vs `-normal` side
+        cx, cy = (bb[0] + bb[2]) * 0.5, (bb[1] + bb[3]) * 0.5
+        pos_box = [bb[0], bb[1], bb[2] + max(delta_um * 3, 1.0) * max(0.0, ax), bb[3] + max(delta_um * 3, 1.0) * max(0.0, ay)]
+        neg_box = [bb[0] + min(0.0, ax) * max(delta_um * 3, 1.0), bb[1] + min(0.0, ay) * max(delta_um * 3, 1.0), bb[2], bb[3]]
+        pos_cands: list[tuple[float, float, list[float]]] = []
+        neg_cands: list[tuple[float, float, list[float]]] = []
+        for es in editable_shapes:
+            sbb = es["bbox_um"]
+            scx = (sbb[0] + sbb[2]) * 0.5
+            scy = (sbb[1] + sbb[3]) * 0.5
+            proj = (scx - cx) * ax + (scy - cy) * ay
+            dist_to_v = _bbox_distance(sbb, bb)
+            area_s = _bbox_area(sbb)
+            if proj >= 0:
+                pos_cands.append((dist_to_v, area_s, sbb))
+            else:
+                neg_cands.append((dist_to_v, area_s, sbb))
+        if pos_cands:
+            pos_cands.sort(key=lambda t: (round(t[0], 5), t[1]))
+            pos_box = pos_cands[0][2]
+        if neg_cands:
+            neg_cands.sort(key=lambda t: (round(t[0], 5), t[1]))
+            neg_box = neg_cands[0][2]
+
+        if primary_layer not in frozen_set:
+            _add_action(
+                "SHIFT_POS",
+                "沿正向 (%.0f, %.0f) 平移右侧/上方图形 +%.4f µm" % (ax, ay, delta_um),
+                "transform_move",
+                {
+                    "layer": primary_layer,
+                    "bbox_um": snap_bbox(pos_box, dbu),
+                    "dx_um": snap_um(ax * delta_um, dbu),
+                    "dy_um": snap_um(ay * delta_um, dbu),
+                },
+                risk_level="low",
+                rationale="沿 edge-pair 法向最小扰动拉开间距至满足规则（含 +1 dbu 网格余量）",
+            )
+            _add_action(
+                "SHIFT_NEG",
+                "沿反向 (%.0f, %.0f) 平移左侧/下方图形 +%.4f µm" % (-ax, -ay, delta_um),
+                "transform_move",
+                {
+                    "layer": primary_layer,
+                    "bbox_um": snap_bbox(neg_box, dbu),
+                    "dx_um": snap_um(-ax * delta_um, dbu),
+                    "dy_um": snap_um(-ay * delta_um, dbu),
+                },
+                risk_level="low",
+                rationale="当正向紧邻冻结结构时，改为反向拉开另一侧图形",
+            )
+            half = _ceil_grid(delta_um * 0.5, dbu)
+            _add_action(
+                "SHIFT_SPLIT",
+                "双向对称各退 %.4f µm（总拉开 %.4f µm）" % (half, round(half * 2, 6)),
+                "transform_move_pair",
+                {
+                    "layer": primary_layer,
+                    "moves": [
+                        {"bbox_um": snap_bbox(pos_box, dbu), "dx_um": snap_um(ax * half, dbu), "dy_um": snap_um(ay * half, dbu)},
+                        {"bbox_um": snap_bbox(neg_box, dbu), "dx_um": snap_um(-ax * half, dbu), "dy_um": snap_um(-ay * half, dbu)},
+                    ],
+                },
+                risk_level="medium",
+                rationale="两侧空间均偏紧时对称分摊位移，保持整体中心对称",
+            )
+
+    elif kind == "min_width":
+        half = _ceil_grid(delta_um * 0.5, dbu)
+        if primary_layer not in frozen_set:
+            # Find the closest single box on primary_layer matching the narrow segment for clean in-place replace
+            narrow_boxes = [es for es in editable_shapes if es["ld"] == primary_layer and es["shape_type"] == "box"]
+            orig_box: Optional[list[float]] = None
+            if narrow_boxes:
+                narrow_boxes.sort(key=lambda es: (-_bbox_overlap_area(es["bbox_um"], bb), _bbox_distance(es["bbox_um"], bb)))
+                cand_bb = narrow_boxes[0]["bbox_um"]
+                if _bbox_overlap_area(cand_bb, bb) > 0:
+                    orig_box = cand_bb
+
+            sym_bb = snap_bbox(
+                [bb[0] - abs(ax) * half, bb[1] - abs(ay) * half, bb[2] + abs(ax) * half, bb[3] + abs(ay) * half],
+                dbu,
+            )
+            pos_bb = snap_bbox(
+                [bb[0], bb[1], bb[2] + abs(ax) * delta_um, bb[3] + abs(ay) * delta_um],
+                dbu,
+            )
+            neg_bb = snap_bbox(
+                [bb[0] - abs(ax) * delta_um, bb[1] - abs(ay) * delta_um, bb[2], bb[3]],
+                dbu,
+            )
+
+            def _widen_spec(pbb: list[float]) -> dict[str, Any]:
+                sp: dict[str, Any] = {"layer": primary_layer, "bbox_um": pbb, "merge": True}
+                if orig_box is not None and _bbox_contains(pbb, orig_box):
+                    sp["replace_orig_bbox_um"] = snap_bbox(orig_box, dbu)
+                return sp
+
+            _add_action(
+                "WIDEN_SYM",
+                "在层 %s 双向对称加宽局部窄段（单边 +%.4f µm）" % (primary_layer, half),
+                "patch_box",
+                _widen_spec(sym_bb),
+                risk_level="low",
+                rationale="不改变导线中心线，对称补齐线宽至最小规则以上（原矩形原地干净替换）",
+            )
+            _add_action(
+                "WIDEN_POS",
+                "在层 %s 仅向正向单边加宽 +%.4f µm" % (primary_layer, delta_um),
+                "patch_box",
+                _widen_spec(pos_bb),
+                risk_level="low",
+                rationale="当负侧紧贴相邻线网时仅向正向扩宽",
+            )
+            _add_action(
+                "WIDEN_NEG",
+                "在层 %s 仅向负向单边加宽 +%.4f µm" % (primary_layer, delta_um),
+                "patch_box",
+                _widen_spec(neg_bb),
+                risk_level="low",
+                rationale="当正侧紧贴相邻线网时仅向负向扩宽",
+            )
+
+    elif kind == "enclosure":
+        outer_layer = layers[0] if layers else primary_layer
+        margin = _ceil_grid(float(req) if req else delta_um, dbu)
+        if outer_layer not in frozen_set:
+            # Find the actual enclosing outer metal shape overlapping the violation most closely
+            outer_cands = [es for es in editable_shapes if es["ld"] == outer_layer]
+            base_bb = list(bb)
+            orig_outer_box: Optional[list[float]] = None
+            if outer_cands:
+                outer_cands.sort(key=lambda es: (-_bbox_overlap_area(es["bbox_um"], bb), _bbox_distance(es["bbox_um"], bb)))
+                base_bb = list(outer_cands[0]["bbox_um"])
+                if outer_cands[0]["shape_type"] == "box":
+                    orig_outer_box = list(base_bb)
+            ext_all = snap_bbox([base_bb[0] - margin, base_bb[1] - margin, base_bb[2] + margin, base_bb[3] + margin], dbu)
+            ext_dir = snap_bbox(
+                [
+                    min(base_bb[0], bb[0]) - (delta_um if ax > 0 else 0.0),
+                    min(base_bb[1], bb[1]) - (delta_um if ay > 0 else 0.0),
+                    max(base_bb[2], bb[2]) + (delta_um if ax < 0 else 0.0),
+                    max(base_bb[3], bb[3]) + (delta_um if ay < 0 else 0.0),
+                ],
+                dbu,
+            )
+
+            def _enc_spec(pbb: list[float]) -> dict[str, Any]:
+                sp: dict[str, Any] = {"layer": outer_layer, "bbox_um": pbb, "merge": True}
+                if orig_outer_box is not None and _bbox_contains(pbb, orig_outer_box):
+                    sp["replace_orig_bbox_um"] = snap_bbox(orig_outer_box, dbu)
+                return sp
+
+            _add_action(
+                "EXTEND_ENC_DIR",
+                "仅沿欠包边外侧在层 %s 齐平外扩金属包边 +%.4f µm" % (outer_layer, delta_um),
+                "patch_box",
+                _enc_spec(ext_dir),
+                risk_level="low",
+                rationale="沿 outer→inner 反方向与原金属焊盘齐平外扩补齐包边（原矩形原地干净替换，零散碎叠框）",
+            )
+            _add_action(
+                "EXTEND_ENC_ALL",
+                "在层 %s 围绕过孔/开窗四向补齐完整包边（裕量 %.4f µm）" % (outer_layer, margin),
+                "patch_box",
+                _enc_spec(ext_all),
+                risk_level="medium",
+                rationale="若四边均存在欠包风险，一次性补齐对称方形焊盘包边",
+            )
+
+    elif kind == "min_area":
+        req_a = float(required_um2 or cluster.get("required_um2") or 0.0)
+        cur_w = max(dbu, bb[2] - bb[0])
+        cur_h = max(dbu, bb[3] - bb[1])
+        cur_a = cur_w * cur_h
+        if primary_layer not in frozen_set:
+            if req_a > cur_a > 0:
+                scale = math.sqrt(req_a / cur_a)
+                pad_x = _ceil_grid(max(dbu, (cur_w * (scale - 1.0)) * 0.5), dbu)
+                pad_y = _ceil_grid(max(dbu, (cur_h * (scale - 1.0)) * 0.5), dbu)
+            else:
+                pad_x = pad_y = _ceil_grid(0.2, dbu)
+            exp_bb = snap_bbox([bb[0] - pad_x, bb[1] - pad_y, bb[2] + pad_x, bb[3] + pad_y], dbu)
+            _add_action(
+                "EXPAND_MIN_AREA",
+                "在层 %s 等比微扩该图形至满足最小面积要求" % primary_layer,
+                "patch_box",
+                {"layer": primary_layer, "bbox_um": exp_bb, "merge": True},
+                risk_level="low",
+                rationale="保留有效图形并补齐最小制造面积",
+            )
+            _add_action(
+                "REMOVE_SLIVER",
+                "删除层 %s 该处极小孤立碎屑图形（谨慎）" % primary_layer,
+                "delete_box",
+                {"layer": primary_layer, "bbox_um": snap_bbox(bb, dbu)},
+                risk_level="high",
+                rationale="仅当确认该极小图形属于布尔运算残留碎屑、非功能电路时使用",
+            )
+
+    else:
+        # Generic safe diagnostic action when rule kind is custom/complex
+        if primary_layer not in frozen_set:
+            _add_action(
+                "SHIFT_POS",
+                "沿法向 (%.0f, %.0f) 微调目标图形 +%.4f µm" % (ax, ay, delta_um),
+                "transform_move",
+                {
+                    "layer": primary_layer,
+                    "bbox_um": snap_bbox(bb, dbu),
+                    "dx_um": snap_um(ax * delta_um, dbu),
+                    "dy_um": snap_um(ay * delta_um, dbu),
+                },
+                risk_level="medium",
+                rationale="通用法向微调候选；建议结合局部截图确认设计意图后执行",
+            )
+
+    # Sort untried low-risk actions first
+    risk_order = {"low": 0, "medium": 1, "high": 2}
+    actions.sort(key=lambda a: (1 if a["already_tried"] else 0, risk_order.get(a["risk_level"], 1)))
+    return actions
+
+
+def _query_local_shapes(cluster: dict[str, Any], cell: str, ctx: ToolContext) -> list[dict[str, Any]]:
+    win = cluster.get("context_window_um") or cluster.get("bbox_um")
+    if not cell or not isinstance(win, list) or len(win) != 4:
+        return []
+    out: list[dict[str, Any]] = []
+    try:
+        dbu = ctx.dbu or 0.001
+        idx_to_ld: dict[int, str] = {}
+        try:
+            ll = ctx.call_klink("layer.list", {}) or {}
+            for it in (ll.get("layers") if isinstance(ll, dict) else []) or []:
+                if isinstance(it, dict) and it.get("layer_index") is not None and it.get("layer") is not None:
+                    idx_to_ld[int(it["layer_index"])] = "%d/%d" % (int(it["layer"]), int(it.get("datatype", 0)))
+        except Exception:
+            idx_to_ld = {}
+        q_params: dict[str, Any] = {
+            "cell": cell,
+            "bbox_dbu": [int(round(float(v) / dbu)) for v in win],
+            "limit": 80,
+        }
+        if cluster.get("layers"):
+            q_params["layers"] = list(cluster["layers"])
+        raw_q = ctx.call_klink("shape.query", q_params) or {}
+        if isinstance(raw_q, dict) and isinstance(raw_q.get("shapes"), list):
+            for sh in raw_q["shapes"]:
+                if not isinstance(sh, dict):
+                    continue
+                sh_copy = dict(sh)
+                if "layer" not in sh_copy and sh_copy.get("layer_index") is not None:
+                    mapped = idx_to_ld.get(int(sh_copy["layer_index"]))
+                    if mapped:
+                        sh_copy["layer"] = mapped
+                out.append(sh_copy)
+    except Exception:
+        return []
+    return out
+
+
+def _handle_drc_repair_plan(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    ctx.refresh_layout_meta()
+    cluster = _find_cluster(args, ctx)
+    if cluster is None:
+        return ToolResult.failure("当前会话没有缓存的 DRC 违例簇，请先运行 drc_run 或显式传入 cluster。")
+
+    cell = str(cluster.get("cell") or ctx.resolve_cell(args.get("cell")) or "")
+    frozen_cells = [str(c) for c in (args.get("frozen_cells") or [])]
+    if cell and cell in frozen_cells:
+        return ToolResult.failure("违例所在单元 %s 已被标记为冻结上下文（frozen_cells），禁止自动修改。" % cell)
+
+    local_shapes = _query_local_shapes(cluster, cell, ctx)
+
+    # Cell-First hierarchy guard: if no flat shapes exist in `cell`, check whether violation lives inside a child instance
+    if not local_shapes and cell and isinstance(cluster.get("bbox_um"), list) and len(cluster["bbox_um"]) == 4:
+        try:
+            iq = ctx.call_klink("instance.query", {"cell": cell, "limit": 100}) or {}
+            insts = iq.get("instances") if isinstance(iq, dict) else []
+            hit_children: list[str] = []
+            vbb = [float(v) for v in cluster["bbox_um"]]
+            for inst in insts or []:
+                if not isinstance(inst, dict):
+                    continue
+                ibb = _shape_bbox_um(inst, ctx.dbu)
+                child_name = str(inst.get("child") or inst.get("cell") or "")
+                if ibb and child_name and _boxes_overlap(ibb, vbb, pad=0.5) and child_name not in hit_children:
+                    hit_children.append(child_name)
+            if hit_children:
+                return ToolResult.failure(
+                    "违例簇 %s 位于子单元实例 %s 内部（顶层 %s 无扁平图形）；为守住 Cell-First 层次化原则，禁止在顶层糊补丁，请先切入对应子单元再执行修复。"
+                    % (cluster.get("cluster_id") or "C01", ", ".join(hit_children[:4]), cell)
+                )
+        except Exception:
+            pass
+
+    frozen_layers = []
+    for fl in args.get("frozen_layers") or []:
+        l_n, d_n = resolve_layer_spec(fl, ctx=ctx, default=(-1, -1))
+        if l_n >= 0:
+            frozen_layers.append("%d/%d" % (l_n, d_n))
+
+    menu = generate_bounded_repair_menu(
+        cluster,
+        local_shapes=local_shapes,
+        dbu=ctx.dbu,
+        required_um=float(args["required_um"]) if args.get("required_um") is not None else None,
+        required_um2=float(args["required_um2"]) if args.get("required_um2") is not None else None,
+        frozen_layers=frozen_layers,
+        tried_signatures=ctx.drc_repair_history,
+    )
+    if not menu:
+        return ToolResult.failure("该违例簇所在图层已冻结或无法生成安全候选修复动作。")
+
+    # Highlight cluster context on canvas in amber for clear designer inspection
+    try:
+        ctx.call_klink(
+            "view.highlight",
+            {"boxes_um": [cluster["bbox_um"]], "color": "#D97706", "line_width": 3, "halo": True, "expire_s": 15},
+        )
+    except Exception:
+        pass
+
+    data = {
+        "cluster_id": cluster.get("cluster_id"),
+        "cell": cell,
+        "primary_kind": cluster.get("primary_kind"),
+        "layers": cluster.get("layers"),
+        "bbox_um": cluster.get("bbox_um"),
+        "worst_actual_um": cluster.get("worst_actual_um"),
+        "required_um": args.get("required_um") or cluster.get("required_um"),
+        "local_shape_count": len(local_shapes),
+        "candidates": menu,
+    }
+    summary = "为违例簇 %s（%s）生成 %d 个有界合法修复候选" % (
+        cluster.get("cluster_id") or "C01",
+        cluster.get("primary_kind") or "DRC",
+        len(menu),
+    )
+    return ToolResult.success(data, summary)
+
+
+def _execute_single_edit(cell: str, op_type: str, spec: dict[str, Any], ctx: ToolContext) -> tuple[int, list[str], list[list[float]]]:
+    """Execute one deterministic bounded edit on KLayout and return (undo_steps, layers, bboxes)."""
+    layer_str = str(spec.get("layer") or "1/0")
+    l_num, d_num = resolve_layer_spec(layer_str, ctx=ctx, default=(1, 0))
+    ld = "%d/%d" % (l_num, d_num)
+    dbu = ctx.dbu or 0.001
+
+    if op_type == "transform_move":
+        bb = snap_bbox([float(v) for v in (spec.get("bbox_um") or [0, 0, 0, 0])], dbu)
+        params = {
+            "cell": cell,
+            "layers": [ld],
+            "bbox_um": bb,
+            "move_um": [snap_um(float(spec.get("dx_um") or 0.0), dbu), snap_um(float(spec.get("dy_um") or 0.0), dbu)],
+        }
+        ctx.call_klink("shape.transform", params)
+        return 1, [ld], [bb]
+
+    if op_type == "transform_move_pair":
+        moves = spec.get("moves") or []
+        steps = 0
+        bbs: list[list[float]] = []
+        for mv in moves:
+            bb = snap_bbox([float(v) for v in (mv.get("bbox_um") or [0, 0, 0, 0])], dbu)
+            ctx.call_klink(
+                "shape.transform",
+                {
+                    "cell": cell,
+                    "layers": [ld],
+                    "bbox_um": bb,
+                    "move_um": [snap_um(float(mv.get("dx_um") or 0.0), dbu), snap_um(float(mv.get("dy_um") or 0.0), dbu)],
+                },
+            )
+            steps += 1
+            bbs.append(bb)
+        return steps, [ld], bbs
+
+    if op_type == "patch_box":
+        bb = snap_bbox([float(v) for v in (spec.get("bbox_um") or [0, 0, 0, 0])], dbu)
+        ctx.call_klink("layer.ensure", {"layer": l_num, "datatype": d_num})
+        undo_steps = 0
+        # Clean in-place replacement when an isolated rectangular box is strictly contained in `bb`
+        # (prevents stacked duplicate overlapping boxes on the designer's canvas!)
+        orig_bb = spec.get("replace_orig_bbox_um")
+        if isinstance(orig_bb, (list, tuple)) and len(orig_bb) == 4 and _bbox_contains(bb, [float(v) for v in orig_bb]):
+            ol, ob, or_, ot = [float(v) for v in orig_bb]
+            eps = min(dbu * 2.0, max(dbu, (or_ - ol) * 0.1), max(dbu, (ot - ob) * 0.1))
+            if (or_ - ol) > eps * 2 and (ot - ob) > eps * 2:
+                inset = snap_bbox([ol + eps, ob + eps, or_ - eps, ot - eps], dbu)
+                try:
+                    probe = ctx.call_klink(
+                        "shape.delete",
+                        {"cell": cell, "layers": [ld], "bbox_um": inset, "kinds": ["boxes"], "dry_run": True},
+                    ) or {}
+                    if isinstance(probe, dict) and int(probe.get("matched") or 0) == 1:
+                        ctx.call_klink(
+                            "shape.delete",
+                            {"cell": cell, "layers": [ld], "bbox_um": inset, "kinds": ["boxes"]},
+                        )
+                        undo_steps += 1
+                except Exception:
+                    pass
+        ctx.call_klink(
+            "shape.insert_many",
+            {"cell": cell, "items": [{"kind": "box", "layer": l_num, "datatype": d_num, "bbox_um": bb}]},
+        )
+        undo_steps += 1
+        return undo_steps, [ld], [bb]
+
+    if op_type == "delete_box":
+        bb = snap_bbox([float(v) for v in (spec.get("bbox_um") or [0, 0, 0, 0])], dbu)
+        ctx.call_klink(
+            "shape.delete",
+            {"cell": cell, "layers": [ld], "bbox_um": bb},
+        )
+        return 1, [ld], [bb]
+
+    raise ValueError("不支持的修复算子类型: %s" % op_type)
+
+
+def _preview_drc_apply_fix(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
+    cell = str(args.get("cell") or ctx.active_cell or "当前单元")
+    cid = str(args.get("cluster_id") or "C01")
+    aid = str(args.get("action_id") or "自动最优候选")
+    return {
+        "summary": "对违例簇 %s 在 %s 执行有界修复 [%s] 并立即复跑 DRC 验证（回归自动撤回）" % (cid, cell, aid),
+        "affected_cell": cell,
+    }
+
+
+def _handle_drc_apply_fix(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    """Apply a bounded candidate repair action with immediate DRC verification & auto-backtracking."""
+    from .verify import _handle_drc_run
+
+    ctx.refresh_layout_meta()
+    cluster = _find_cluster(args, ctx)
+    if cluster is None and not isinstance(args.get("edit_spec"), dict):
+        return ToolResult.failure("缺少可修复的 DRC 违例簇，请先调用 drc_run + drc_repair_plan。")
+
+    cell = str((cluster or {}).get("cell") or ctx.resolve_cell(args.get("cell")) or "")
+    if not cell:
+        return ToolResult.failure("无法确定修复目标单元。")
+
+    before_total = int((ctx.last_drc_report or {}).get("total_violations") or (cluster or {}).get("count") or 0)
+
+    # Resolve candidate action either from explicit edit_spec or by generating menu and selecting action_id
+    op_type = str(args.get("op_type") or "").strip()
+    edit_spec = args.get("edit_spec") if isinstance(args.get("edit_spec"), dict) else None
+    action_id = str(args.get("action_id") or "").strip()
+    signature = str(args.get("signature") or "").strip()
+    label = str(args.get("label") or action_id or "DRC 有界修复")
+
+    if not edit_spec or not op_type:
+        local_shapes = _query_local_shapes(cluster or {}, cell, ctx) if cluster else []
+        menu = generate_bounded_repair_menu(
+            cluster or {},
+            local_shapes=local_shapes,
+            dbu=ctx.dbu,
+            required_um=float(args["required_um"]) if args.get("required_um") is not None else None,
+            tried_signatures=ctx.drc_repair_history,
+        )
+        chosen = None
+        if action_id:
+            chosen = next((m for m in menu if m["action_id"].upper() == action_id.upper()), None)
+        if chosen is None:
+            chosen = next((m for m in menu if not m["already_tried"]), menu[0] if menu else None)
+        if chosen is None:
+            return ToolResult.failure("未找到匹配的候选修复动作。")
+        op_type = str(chosen["op_type"])
+        edit_spec = dict(chosen["edit_spec"])
+        action_id = str(chosen["action_id"])
+        signature = str(chosen["signature"])
+        label = str(chosen["label"])
+
+    auto_verify = bool(args.get("auto_verify", True))
+    recheck_code = str(args.get("drc_code") or ctx.last_drc_code or "").strip()
+    local_clip_opt = args.get("local_clip", "auto")
+    cluster_win = (cluster or {}).get("context_window_um") or (cluster or {}).get("bbox_um")
+    use_local_clip = (
+        auto_verify
+        and bool(recheck_code)
+        and isinstance(cluster_win, list)
+        and len(cluster_win) == 4
+        and "source(" not in recheck_code
+        and (local_clip_opt is True or (str(local_clip_opt).lower() == "auto" and before_total > 8))
+    )
+
+    # For large layouts (local_clip), take an exact apples-to-apples pre-edit local baseline first
+    baseline_compare = before_total
+    if use_local_clip:
+        pre_res = _handle_drc_run(
+            {"code": recheck_code, "clip_bbox_um": cluster_win, "highlight_violations": False, "emit_ui_card": False},
+            ctx,
+        )
+        if pre_res.ok:
+            try:
+                import json
+
+                baseline_compare = int(json.loads(pre_res.model_text).get("violations") or 0)
+            except Exception:
+                baseline_compare = int((cluster or {}).get("count") or before_total)
+
+    try:
+        undo_steps, touched_layers, written_bboxes = _execute_single_edit(cell, op_type, edit_spec, ctx)
+    except Exception as exc:
+        return ToolResult.failure("执行 DRC 修复动作失败：%s" % exc)
+
+    rolled_back = False
+    after_total: Optional[int] = None
+
+    if auto_verify and recheck_code:
+        prev_report_snapshot = copy.deepcopy(ctx.last_drc_report)
+        recheck_args: dict[str, Any] = {
+            "code": recheck_code,
+            "highlight_violations": False,
+            "emit_ui_card": False,
+        }
+        if use_local_clip:
+            recheck_args["clip_bbox_um"] = cluster_win
+        re_res = _handle_drc_run(recheck_args, ctx)
+        if re_res.ok:
+            try:
+                import json
+
+                re_data = json.loads(re_res.model_text)
+                after_total = int(re_data.get("violations") or 0)
+            except Exception:
+                after_total = None
+
+        # Zero-regression backtracking guard (DRC-Aid): rollback if violations did NOT strictly drop
+        if after_total is not None and baseline_compare > 0 and after_total >= baseline_compare:
+            for _ in range(undo_steps):
+                try:
+                    ctx.call_klink("edit.undo", {})
+                except Exception:
+                    pass
+            rolled_back = True
+            if signature and signature not in ctx.drc_repair_history:
+                ctx.drc_repair_history.append(signature)
+            # Restore the EXACT pre-edit DRC report & clusters (not just total count!)
+            ctx.last_drc_report = prev_report_snapshot
+            payload = {
+                "ok": False,
+                "rolled_back": True,
+                "local_clip": use_local_clip,
+                "action_id": action_id,
+                "signature": signature,
+                "before_violations": baseline_compare,
+                "after_violations": after_total,
+                "hint": "该候选方案未能净减少违例（%d → %d），已自动回滚并加入防重试记录，请尝试菜单中的下一个候选动作。"
+                % (baseline_compare, after_total),
+            }
+            return ToolResult.success(
+                payload,
+                "修复尝试未收敛（%d → %d），已自动撤回" % (baseline_compare, after_total),
+                verify_status="failed",
+                verify_summary="已回滚未收敛的修复尝试",
+            )
+
+    if signature and signature not in ctx.drc_repair_history:
+        ctx.drc_repair_history.append(signature)
+
+    # Clear stale amber planning highlights once a repair converges cleanly
+    try:
+        ctx.call_klink("view.highlight_clear", {})
+    except Exception:
+        pass
+
+    clean_zero = after_total == 0
+    payload = {
+        "ok": True,
+        "rolled_back": rolled_back,
+        "local_clip": use_local_clip,
+        "cell": cell,
+        "cluster_id": (cluster or {}).get("cluster_id"),
+        "action_id": action_id,
+        "label": label,
+        "op_type": op_type,
+        "before_violations": baseline_compare,
+        "after_violations": after_total,
+        "resolved_to_zero": clean_zero and not use_local_clip,
+        "local_resolved_to_zero": clean_zero if use_local_clip else None,
+        "remaining_clusters": len((ctx.last_drc_report or {}).get("clusters") or []),
+    }
+    if use_local_clip and clean_zero:
+        payload["next_step_hint"] = "该违例簇局部窗口已清零；修完其余簇后请运行一次全片 drc_run 做最终回归。"
+    if after_total is not None:
+        scope_s = "（局部极速复核）" if use_local_clip else ""
+        summary = "DRC 修复生效%s [%s]：违例 %d → %d" % (scope_s, action_id, baseline_compare, after_total)
+    else:
+        summary = "已执行 DRC 修复 [%s]（待复跑 DRC 复核）" % action_id
+    return ToolResult.success(
+        payload,
+        summary,
+        writes=1,
+        undo_steps=undo_steps,
+        touched_layers=touched_layers,
+        written_bboxes=written_bboxes,
+        verify_status="passed" if clean_zero else ("warning" if after_total is not None else ""),
+        verify_summary=summary,
+    )
+
+
+def register_tools(registry: ToolRegistry) -> None:
+    registry.register(
+        ToolDef(
+            name="drc_repair_plan",
+            title="生成 DRC 有界修复候选菜单",
+            description=(
+                "基于最近一次 drc_run 解析出的 .lyrdb 违例簇（edge-pair 法向量、缺失余量与周边图形），"
+                "确定性生成 2~4 个物理合法且已吸附制造网格的离散修复候选（支持冻结无关单元/图层），"
+                "避免直接盲猜坐标修错。"
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "cluster_id": {"type": "string", "description": "违例簇 ID，如 'C01'（默认首个最大违例簇）"},
+                    "required_um": {"type": "number", "description": "可选：若 DRC 报告未明示阈值，可传入明确规则值 µm"},
+                    "required_um2": {"type": "number"},
+                    "frozen_cells": {"type": "array", "items": {"type": "string"}, "description": "禁止改动的冻结单元列表"},
+                    "frozen_layers": {"type": "array", "items": {"type": "string"}, "description": "禁止改动的冻结图层列表"},
+                },
+            },
+            risk=RISK_READ,
+            handler=_handle_drc_repair_plan,
+        )
+    )
+    registry.register(
+        ToolDef(
+            name="drc_apply_fix",
+            title="执行 DRC 修复并自动验证回溯",
+            description=(
+                "执行 drc_repair_plan 生成的有界修复动作，并默认立即复跑 DRC 检验："
+                "若违例严格减少则保留并沉淀经验；若未改善或引发新违例则自动 edit.undo 回滚并记录失败分支防循环。"
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "cluster_id": {"type": "string", "description": "目标违例簇 ID，如 'C01'"},
+                    "action_id": {"type": "string", "description": "候选动作 ID，如 SHIFT_POS / WIDEN_SYM / EXTEND_ENC_DIR"},
+                    "cell": {"type": "string"},
+                    "op_type": {"type": "string"},
+                    "edit_spec": {"type": "object"},
+                    "required_um": {"type": "number"},
+                    "auto_verify": {"type": "boolean", "default": True},
+                    "local_clip": {
+                        "description": "大版图局部 clip 极速复核策略：'auto'（违例 > 8 自动启用）| true | false",
+                        "default": "auto",
+                    },
+                },
+            },
+            risk=RISK_MUTATE,
+            handler=_handle_drc_apply_fix,
+            preview=_preview_drc_apply_fix,
+        )
+    )

@@ -98,6 +98,56 @@ def custom_backend_specs() -> list:
     return out
 
 
+_TEXT_ONLY_MODEL_HINTS = ("deepseek-chat", "deepseek-reasoner", "deepseek-r1", "deepseek-coder")
+
+
+def _is_loopback_url(url: str) -> bool:
+    u = str(url or "").strip().lower()
+    return any(u.startswith(p) for p in ("http://127.0.0.1", "http://localhost", "http://[::1]", "https://127.0.0.1", "https://localhost"))
+
+
+def _looks_text_only_model(model: str) -> bool:
+    m = str(model or "").strip().lower()
+    if not m:
+        return False
+    if any(k in m for k in ("vl", "vision", "gemini", "gpt-4o", "gpt-4.1", "claude-3", "claude-4", "omni", "pixtral")):
+        return False
+    return any(h in m for h in _TEXT_ONLY_MODEL_HINTS)
+
+
+def list_vision_critic_profiles() -> list:
+    """Dynamically list eligible Vision Critic profiles (local Ollama + user's OpenAI-compat vision APIs).
+
+    Excludes known text-only models (e.g. deepseek-chat/reasoner) so users never trigger 400 image errors.
+    """
+    out = [
+        {"id": "", "label": "跟随主模型（不单独路由）", "local_only": False},
+        {"id": "ollama", "label": "本地 Ollama 千问视觉（qwen2.5vl · 离线 · 安全模式可用）", "local_only": True},
+    ]
+    try:
+        from access_policy import load_custom_apis
+    except Exception:
+        return out
+    for item in load_custom_apis():
+        ident = str(item.get("id") or "").strip()
+        short = str(item.get("short") or ident).strip()
+        model = str(item.get("model") or "").strip()
+        base_url = str(item.get("base_url") or "").strip()
+        if not ident or _looks_text_only_model(model):
+            continue
+        is_local = _is_loopback_url(base_url)
+        tag = "本地离线 · 安全模式可用" if is_local else "需出网 · 安全模式禁用"
+        out.append(
+            {
+                "id": ident,
+                "label": "%s · %s（%s）" % (short, model or ident, tag),
+                "local_only": is_local,
+                "model": model,
+            }
+        )
+    return out
+
+
 def list_backends() -> list:
     builtin = [
         {

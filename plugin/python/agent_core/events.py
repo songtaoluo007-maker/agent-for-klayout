@@ -198,3 +198,29 @@ def make_moved_project_notice(from_meta: dict[str, Any], to_project_id: str) -> 
         "fromLayoutPath": str(from_meta.get("layout_path") or ""),
         "toProjectId": str(to_project_id or ""),
     }
+
+
+def make_drc_clusters(total_violations: int, clusters: list[dict[str, Any]]) -> dict:
+    compact = []
+    for c in (clusters or [])[:8]:
+        if not isinstance(c, dict):
+            continue
+        compact.append(
+            {
+                "cluster_id": str(c.get("cluster_id") or ""),
+                "cell": str(c.get("cell") or ""),
+                "count": int(c.get("count") or 1),
+                "primary_kind": str(c.get("primary_kind") or "unknown"),
+                "categories": list(c.get("categories") or [])[:3],
+                "layers": list(c.get("layers") or [])[:3],
+                "bbox_um": list(c["bbox_um"]) if isinstance(c.get("bbox_um"), list) and len(c["bbox_um"]) == 4 else None,
+                "worst_actual_um": c.get("worst_actual_um"),
+                "required_um": c.get("required_um"),
+                "max_deficit_um": c.get("max_deficit_um"),
+            }
+        )
+    return {
+        "sessionUpdate": "drc_clusters",
+        "totalViolations": int(total_violations or 0),
+        "clusters": compact,
+    }

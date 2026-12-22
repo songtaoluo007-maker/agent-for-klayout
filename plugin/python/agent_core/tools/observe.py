@@ -441,6 +441,61 @@ def _handle_web_search(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     return ToolResult.success(format_hits(q, hits), "已完成联网搜索「%s」（%d 条结果）" % (q, len(hits)))
 
 
+def _handle_tech_inspect(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    """Inspect live KLayout layer styles + project .lyt/.lyp/.drc files into a unified TechStackProfile."""
+    from ..knowledge.tech_ingest import discover_and_ingest_tech, resolve_layer_name
+
+    ctx.refresh_layout_meta()
+    live_dl = None
+    try:
+        dl = ctx.call_klink("layer.display_list", {}) or {}
+        if isinstance(dl, dict) and isinstance(dl.get("layers"), list):
+            live_dl = dl["layers"]
+        elif isinstance(dl, list):
+            live_dl = dl
+    except Exception:
+        live_dl = None
+
+    profile = discover_and_ingest_tech(
+        layout_path=ctx.layout_path,
+        live_display_list=live_dl,
+        explicit_lyp=str(args.get("lyp_file") or ""),
+        explicit_drc=str(args.get("drc_file") or ""),
+        explicit_lyt=str(args.get("lyt_file") or ""),
+    )
+    ctx.tech_profile = profile
+
+    # Optional: load explicit .lyp into active KLayout view when explicitly requested
+    load_lyp_path = str(args.get("load_into_view_lyp") or "").strip()
+    if load_lyp_path:
+        try:
+            ctx.call_klink("layer.load_lyp", {"path": load_lyp_path})
+        except Exception:
+            pass
+
+    lookup = str(args.get("lookup_name") or "").strip()
+    resolved_ld = resolve_layer_name(lookup, profile) if lookup else ""
+
+    data = {
+        "tech_id": ctx.tech_id,
+        "sources": profile.get("sources") or [],
+        "layer_count": profile.get("layer_count", 0),
+        "layers": list((profile.get("layers") or {}).values())[:64],
+        "rule_count": profile.get("rule_count", 0),
+        "rules": (profile.get("rules") or [])[:40],
+        "dynamic_unparsed_count": profile.get("dynamic_unparsed_count", 0),
+        "project_drc_files": profile.get("project_drc_files") or [],
+        "stack": profile.get("stack") or {},
+    }
+    if lookup:
+        data["lookup"] = {"query": lookup, "resolved_ld": resolved_ld}
+
+    summary = "已解析工艺配置：%d 个命名层、%d 条显式 DRC 规则" % (data["layer_count"], data["rule_count"])
+    if lookup:
+        summary += "（%s → %s）" % (lookup, resolved_ld or "未找到")
+    return ToolResult.success(data, summary)
+
+
 def register_tools(registry: ToolRegistry) -> None:
     registry.register(
         ToolDef(
@@ -565,8 +620,11 @@ def register_tools(registry: ToolRegistry) -> None:
     registry.register(
         ToolDef(
             name="view_screenshot",
-            title="截取视口视觉巡检",
-            description="截取当前 KLayout 视口图像供多模态视觉核对。画完复杂结构后配合 view_navigate(zoom_box) 巡检外观、对齐与比例。",
+            title="截取 KLayout 原始视口图",
+            description=(
+                "快速截取当前 KLayout 原始全层视口图（无图层隔离与网格标注）。"
+                "若需版图巡检、避免多层遮挡或调用 Vision Critic，请优先使用 visual_inspect。"
+            ),
             parameters={
                 "type": "object",
                 "properties": {
@@ -614,6 +672,28 @@ def register_tools(registry: ToolRegistry) -> None:
             },
             risk=RISK_READ,
             handler=_handle_project_read,
+        )
+    )
+    registry.register(
+        ToolDef(
+            name="tech_inspect",
+            title="自动解析工艺层表与 DRC 规则",
+            description=(
+                "自动读取 KLayout 当前显示层样式以及工程目录内的 .lyt / .lyp / .drc / klayout_tech.json，"
+                "建立「层号 ↔ 物理层名/颜色」词典、保守抽取显式 DRC 线宽/间距/包边规则与 StackSpec 工艺栈。"
+                "支持按物理层名（lookup_name，如 'M1'）反查层号。"
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "lookup_name": {"type": "string", "description": "可选：按物理层名反查 'L/D'，如 'M1'、'VIA1'"},
+                    "lyp_file": {"type": "string", "description": "可选：显式指定 .lyp 路径"},
+                    "drc_file": {"type": "string", "description": "可选：显式指定 .drc/.lydrc 路径"},
+                    "lyt_file": {"type": "string", "description": "可选：显式指定 .lyt 路径"},
+                },
+            },
+            risk=RISK_READ,
+            handler=_handle_tech_inspect,
         )
     )
     registry.register(

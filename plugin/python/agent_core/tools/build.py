@@ -814,5 +814,6 @@ def register_tools(registry: ToolRegistry) -> None:
             if str(a.get("action") or "").lower() in ("list_rulers", "list_ports")
             else (RISK_MUTATE if str(a.get("action") or "").lower() == "mark_port" else RISK_VIEW),
             handler=_handle_port_anchor_mark,
+            llm_exposed=False,  # Superseded by unified `port_anchor_manage` for LLM; kept for MCP/legacy compat
         )
     )

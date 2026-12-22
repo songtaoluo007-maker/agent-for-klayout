@@ -1029,8 +1029,26 @@ class AgentChannelWidget(pya.QWidget):
             "disable_memory": self._on_disable_memory,
             "focus_checkpoint": self._focus_checkpoint,
             "revert_checkpoint": self._revert_checkpoint,
+            "focus_bbox": self._focus_raw_bbox,
+            "drc_auto_fix": self._trigger_drc_auto_fix,
             "retry": self._retry_last,
         }
+
+    def _focus_raw_bbox(self, bbox_um: list[float]) -> None:
+        if isinstance(bbox_um, list) and len(bbox_um) == 4:
+            self.client.focus_bbox(bbox_um)
+
+    def _trigger_drc_auto_fix(self) -> None:
+        if self._working:
+            return
+        self._send_text_direct("请针对刚才检出的 DRC 违例簇，按 drc_repair_plan → drc_apply_fix 闭环逐个修复并验证至 0 违例。")
+
+    def _send_text_direct(self, text: str) -> None:
+        try:
+            self.input_edit.setPlainText(text)
+            self._send()
+        except Exception:
+            pass
 
     def _open_memory_drawer(self, *_args) -> None:
         self._hide_pickers()
@@ -1518,6 +1536,18 @@ class AgentChannelWidget(pya.QWidget):
             items = payload.get("items") or []
             if items:
                 self._append_block({"kind": "memory_used", "expanded": False, "items": items})
+            return
+
+        if kind == "drc_clusters" and isinstance(payload, dict):
+            clusters = payload.get("clusters") or []
+            if clusters:
+                self._append_block(
+                    {
+                        "kind": "drc_clusters",
+                        "totalViolations": int(payload.get("totalViolations") or len(clusters)),
+                        "clusters": clusters,
+                    }
+                )
             return
 
         if kind in ("memory_proposal", "skill_proposal", "moved_project_notice") and isinstance(payload, dict):

@@ -189,7 +189,7 @@ class MemoryDrawerDialog(pya.QDialog):
     def __init__(self, parent, client, *, current_layout_path: str = "") -> None:
         super().__init__(parent)
         self.setObjectName("memoryDrawer")
-        self.setWindowTitle("记忆与本地数据治理 — KLayout Vertical Agent v4")
+        self.setWindowTitle("记忆与本地数据治理 — KLayout Vertical Agent v5")
         self.setStyleSheet(DRAWER_QSS)
         try:
             self.setFont(chat_qfont(13))
@@ -212,6 +212,8 @@ class MemoryDrawerDialog(pya.QDialog):
             "storage": {},
         }
         self._selected_tech_id = ""
+        self._latest_rescan_ingest: Optional[dict[str, Any]] = None
+        self._vision_options: list[dict[str, Any]] = []
         self._syncing_controls = False
 
         self._build_ui()
@@ -246,6 +248,7 @@ class MemoryDrawerDialog(pya.QDialog):
                         "ok": True,
                         "entries": entries,
                         "techProfiles": mstore.list_tech_profiles(),
+                        "techIngest": mstore.load_tech_ingest(tid),
                         "currentTechId": tid,
                         "currentTechLabel": "",
                         "projectId": sstore.project_id,
@@ -312,6 +315,25 @@ class MemoryDrawerDialog(pya.QDialog):
                 on_done(mstore.export_memory_bundle(Path(str(req.get("path") or ""))))
             elif action == "import":
                 on_done(mstore.import_memory_bundle(Path(str(req.get("path") or ""))))
+            elif action == "rescan_tech":
+                from agent_core.knowledge.tech_ingest import discover_and_ingest_tech
+
+                tid = str(req.get("techId") or self._selected_tech_id or "")
+                ingested = discover_and_ingest_tech(layout_path=self._layout_path or "")
+                if not tid and ingested.get("layers"):
+                    synth_info = {
+                        "dbu": float((ingested.get("tech_meta") or {}).get("dbu") or 0.001),
+                        "layers": list((ingested.get("layers") or {}).keys()),
+                    }
+                    tinfo = mstore.register_tech_context(synth_info, layout_path=self._layout_path or "")
+                    tid = str(tinfo.get("tech_id") or "")
+                    tname = str((ingested.get("tech_meta") or {}).get("name") or "").strip()
+                    cur_lbl = str(tinfo.get("label") or "")
+                    if tid and tname and (tinfo.get("created") or cur_lbl.startswith("自动工艺")):
+                        mstore.rename_tech_label(tid, tname)
+                if tid and (ingested.get("layers") or ingested.get("rules")):
+                    mstore.save_tech_ingest(tid, ingested)
+                on_done({"ok": True, "techId": tid, "techIngest": ingested})
             elif action == "rebuild_index":
                 on_done({"ok": True, "indexed": mstore.rebuild_index()})
             else:
@@ -432,10 +454,20 @@ class MemoryDrawerDialog(pya.QDialog):
         btn_rename = pya.QPushButton("重命名工艺", w)
         btn_rename.setObjectName("memGhostBtn")
         btn_rename.clicked += self._rename_current_tech
+        btn_rescan = pya.QPushButton("扫描 .lyp/.drc", w)
+        btn_rescan.setObjectName("memGhostBtn")
+        btn_rescan.clicked += self._rescan_current_tech
         bar.addWidget(lbl)
         bar.addWidget(self.tech_combo, 1)
+        bar.addWidget(btn_rescan)
         bar.addWidget(btn_rename)
         lay.addLayout(bar)
+
+        self.tech_ingest_lbl = pya.QLabel("", w)
+        plain_label(self.tech_ingest_lbl, "QLabel { color:#3F3F46; background:#F3F1EB; border:1px solid #E2DFD6; border-radius:8px; padding:6px 10px; }", px=12)
+        self.tech_ingest_lbl.setWordWrap(True)
+        self.tech_ingest_lbl.hide()
+        lay.addWidget(self.tech_ingest_lbl)
 
         form = _make_card(w, "memFormBox", "QFrame#memFormBox { background:#F3F1EB; border:1px solid #E2DFD6; border-radius:10px; }")
         fl = pya.QHBoxLayout(form)
@@ -549,6 +581,19 @@ class MemoryDrawerDialog(pya.QDialog):
         self.chk_confirm.toggled += self._on_settings_toggled
         ol.addWidget(self.chk_learning)
         ol.addWidget(self.chk_confirm)
+
+        vrow = pya.QHBoxLayout()
+        vlbl = pya.QLabel("视觉巡检批评家（Vision Critic）：", opt_card)
+        _inline_label(vlbl, "QLabel { color:#3F3F46; background:transparent; }", px=12)
+        self.vision_combo = pya.QComboBox(opt_card)
+        self._populate_vision_combo()
+        try:
+            self.vision_combo.currentIndexChanged += self._on_settings_toggled
+        except Exception:
+            pass
+        vrow.addWidget(vlbl)
+        vrow.addWidget(self.vision_combo, 1)
+        ol.addLayout(vrow)
         lay.addWidget(opt_card)
 
         # Action buttons
@@ -751,6 +796,39 @@ class MemoryDrawerDialog(pya.QDialog):
         _clear_lay(self._tech_lay)
         tid = self._selected_tech_id
         pid = str(self._state.get("projectId") or "")
+
+        ing = self._state.get("techIngest") or self._latest_rescan_ingest or {}
+        if isinstance(ing, dict) and (ing.get("layer_count") or ing.get("rule_count")):
+            ly_map = ing.get("layers") or {}
+            sample_layers = [
+                "%s(%s)" % (ld, info.get("name"))
+                for ld, info in list(ly_map.items())[:8]
+                if isinstance(info, dict) and info.get("name") and info.get("name") != ld
+            ]
+            src_names = [str(s.get("file") or "") for s in (ing.get("sources") or []) if isinstance(s, dict)]
+            txt = "自动工艺解析（%s）：%d 个层、%d 条显式 DRC 规则" % (
+                "、".join(src_names[:3]) or "当前视图",
+                int(ing.get("layer_count") or 0),
+                int(ing.get("rule_count") or 0),
+            )
+            if sample_layers:
+                txt += "\n图层映射：" + "  ".join(sample_layers)
+            rules = ing.get("rules") or []
+            if rules:
+                r_parts = []
+                for r in rules[:6]:
+                    if not isinstance(r, dict):
+                        continue
+                    val = r.get("value_um") if r.get("value_um") is not None else r.get("value_um2")
+                    unit = "µm²" if r.get("kind") == "min_area" else "µm"
+                    r_parts.append("%s(%s %s %s%s)" % (r.get("rule_id"), r.get("layer"), r.get("kind"), val, unit))
+                if r_parts:
+                    txt += "\n规则摘要：" + "；".join(r_parts)
+            self.tech_ingest_lbl.setText(txt)
+            self.tech_ingest_lbl.show()
+        else:
+            self.tech_ingest_lbl.hide()
+
         entries = [
             e
             for e in (self._state.get("entries") or [])
@@ -796,6 +874,26 @@ class MemoryDrawerDialog(pya.QDialog):
                 self._skills_lay.addWidget(card)
         self._skills_lay.addStretch(1)
 
+    def _populate_vision_combo(self, selected_id: str = "") -> None:
+        try:
+            from ..backends import list_vision_critic_profiles
+
+            opts = list_vision_critic_profiles()
+        except Exception:
+            opts = [
+                {"id": "", "label": "跟随主模型（不单独路由）", "local_only": False},
+                {"id": "ollama", "label": "本地 Ollama 千问视觉（qwen2.5vl · 离线 · 安全模式可用）", "local_only": True},
+            ]
+        self._vision_options = list(opts)
+        self.vision_combo.clear()
+        pick = 0
+        for idx, opt in enumerate(self._vision_options):
+            oid = str(opt.get("id") or "")
+            self.vision_combo.addItem(str(opt.get("label") or oid), oid)
+            if oid == selected_id:
+                pick = idx
+        self.vision_combo.setCurrentIndex(pick)
+
     def _render_storage_tab(self) -> None:
         st = self._state.get("storage") or {}
         self.storage_root_lbl.setText(
@@ -816,6 +914,8 @@ class MemoryDrawerDialog(pya.QDialog):
         try:
             self.chk_learning.setChecked(bool(cfg.get("learning_enabled", True)))
             self.chk_confirm.setChecked(bool(cfg.get("require_confirmation", True)))
+            vp = str(cfg.get("vision_profile") or "")
+            self._populate_vision_combo(selected_id=vp)
         finally:
             self._syncing_controls = False
 
@@ -902,14 +1002,39 @@ class MemoryDrawerDialog(pya.QDialog):
         else:
             self._set_notice("保存失败：%s" % res.get("error", ""), ok=False)
 
+    def _rescan_current_tech(self, *_args) -> None:
+        def _after_rescan(r: dict[str, Any]) -> None:
+            if not r.get("ok"):
+                self._set_notice("工艺扫描失败：%s" % r.get("error", ""), ok=False)
+                return
+            if isinstance(r.get("techIngest"), dict):
+                self._latest_rescan_ingest = r["techIngest"]
+            if r.get("techId"):
+                self._selected_tech_id = str(r["techId"])
+            self._refresh_all(
+                "已刷新工艺解析（%d 层 / %d 条规则）"
+                % (
+                    int((r.get("techIngest") or {}).get("layer_count") or 0),
+                    int((r.get("techIngest") or {}).get("rule_count") or 0),
+                )
+            )
+
+        self._call_backend("rescan_tech", {"techId": self._selected_tech_id}, _after_rescan)
+
     def _on_settings_toggled(self, *_args) -> None:
         if self._syncing_controls:
             return
+        vidx = int(qt_get(self.vision_combo, "currentIndex", 0) or 0)
+        if 0 <= vidx < len(self._vision_options):
+            vp = str(self._vision_options[vidx].get("id") or "")
+        else:
+            vp = ""
         patch = {
             "learning_enabled": bool(qt_get(self.chk_learning, "isChecked", True)),
             "require_confirmation": bool(qt_get(self.chk_confirm, "isChecked", True)),
+            "vision_profile": vp,
         }
-        self._call_backend("settings", {"patch": patch}, lambda _r: self._set_notice("记忆学习设置已保存"))
+        self._call_backend("settings", {"patch": patch}, lambda _r: self._set_notice("记忆与视觉巡检设置已保存"))
 
     def _clear_paste(self, *_args) -> None:
         self._call_backend(
