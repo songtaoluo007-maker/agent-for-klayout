@@ -102,6 +102,7 @@ klayout -e
 ```
 
 > **快速阅读与图文文档**：
+> - **[V1–V5.1 红队复核报告](docs/red-team-review-v0.5.1.md)** · 多轮撤回、DRC、工艺记忆、自动布线及 100 个提交的测试结果
 > - **v5.0 图文更新说明（工艺感知 / 避障等长布线 / DRC 自动修错 / 视觉巡检实机截图）**：[docs/release-notes-v5.md](docs/release-notes-v5.md)
 > - **v4.0 图文更新说明（玻璃盒三域自进化记忆实机截图详解）**：[docs/release-notes-v4.md](docs/release-notes-v4.md)
 > - **新手零基础图文安装指南（红框箭头标注）**：[docs/install-guide.md](docs/install-guide.md)
