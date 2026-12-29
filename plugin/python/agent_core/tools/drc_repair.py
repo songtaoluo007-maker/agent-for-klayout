@@ -615,7 +615,14 @@ def _execute_single_edit(cell: str, op_type: str, spec: dict[str, Any], ctx: Too
 
 def _preview_drc_apply_fix(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
     cell = str(args.get("cell") or ctx.active_cell or "当前单元")
-    cid = str(args.get("cluster_id") or "C01")
+    cid = str(args.get("cluster_id") or "C01").strip()
+    if cid.upper() == "ALL":
+        max_c = max(1, min(10, int(args.get("max_clusters") or 5)))
+        return {
+            "summary": "在 %s 对最多 %d 个安全可修的 DRC 违例簇执行一键批量闭环修复（逐簇验证、回归自动回滚、末尾全片终检，整批可一键撤回）"
+            % (cell, max_c),
+            "affected_cell": cell,
+        }
     aid = str(args.get("action_id") or "自动最优候选")
     return {
         "summary": "对违例簇 %s 在 %s 执行有界修复 [%s] 并立即复跑 DRC 验证（回归自动撤回）" % (cid, cell, aid),
@@ -623,11 +630,216 @@ def _preview_drc_apply_fix(args: dict[str, Any], ctx: ToolContext) -> dict[str, 
     }
 
 
+def _handle_drc_batch_auto_fix(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    """Deterministic multi-cluster safe auto-fix loop (`cluster_id='ALL'`).
+
+    Repairs up to `max_clusters` low/medium-risk flat clusters in a single tool call
+    with per-cluster verification, automatic `edit.undo` backtracking, sub-cell &
+    frozen-context protection, and one final full-layout DRC confirmation.
+    """
+    import json
+    from .verify import _handle_drc_run
+
+    rep = ctx.last_drc_report
+    if not isinstance(rep, dict) or not (rep.get("clusters") or []):
+        return ToolResult.failure("当前没有待修复的 DRC 违例簇，请先运行 drc_run。")
+
+    recheck_code = str(args.get("drc_code") or ctx.last_drc_code or "").strip()
+    if not recheck_code:
+        return ToolResult.failure("缺少可复跑验证的 DRC 脚本（ctx.last_drc_code），为防误修拒绝批量自动修复。")
+
+    max_clusters = max(1, min(10, int(args.get("max_clusters") or 5)))
+    frozen_cells = [str(x) for x in (args.get("frozen_cells") or [])]
+    frozen_layers = [str(x) for x in (args.get("frozen_layers") or [])]
+    req_um = float(args["required_um"]) if args.get("required_um") is not None else None
+    local_clip_opt = args.get("local_clip", "auto")
+
+    initial_total = int(rep.get("total_violations") or 0)
+    total_undo = 0
+    total_writes = 0
+    all_touched: list[str] = []
+    all_bboxes: list[list[float]] = []
+    fixed_log: list[dict[str, Any]] = []
+    skipped_log: list[dict[str, Any]] = []
+    skipped_keys: set[str] = set()
+
+    for _step in range(max_clusters):
+        cur_rep = ctx.last_drc_report if isinstance(ctx.last_drc_report, dict) else {}
+        clusters = list(cur_rep.get("clusters") or [])
+        if not clusters:
+            break
+
+        # Pick first cluster not already skipped in this batch
+        target_cluster = None
+        target_key = ""
+        for c in clusters:
+            ck = "%s|%s|%s" % (
+                str(c.get("rule_id") or ""),
+                str(c.get("layer") or ""),
+                ",".join("%.2f" % float(v) for v in (c.get("bbox_um") or [0, 0, 0, 0])[:4]),
+            )
+            if ck not in skipped_keys:
+                target_cluster = c
+                target_key = ck
+                break
+        if target_cluster is None:
+            break
+
+        cid = str(target_cluster.get("cluster_id") or "C01")
+        cell = str(target_cluster.get("cell") or ctx.resolve_cell(args.get("cell")) or "")
+        cluster_layers = [str(x) for x in (target_cluster.get("layers") or []) if x]
+        if target_cluster.get("layer"):
+            cluster_layers.append(str(target_cluster["layer"]))
+
+        if cell in frozen_cells or (cluster_layers and any(ly in frozen_layers for ly in cluster_layers)):
+            skipped_keys.add(target_key)
+            skipped_log.append({"cluster_id": cid, "rule_id": target_cluster.get("rule_id"), "reason": "位于冻结单元或冻结图层"})
+            continue
+
+        local_shapes = _query_local_shapes(target_cluster, cell, ctx)
+        # Cell-First sub-cell hierarchy protection
+        if not local_shapes and cell:
+            try:
+                inst_res = ctx.call_klink(
+                    "instance.query",
+                    {"parent": cell, "bbox_um": target_cluster.get("context_window_um") or target_cluster.get("bbox_um"), "limit": 10},
+                ) or {}
+                if inst_res.get("instances"):
+                    skipped_keys.add(target_key)
+                    skipped_log.append(
+                        {"cluster_id": cid, "rule_id": target_cluster.get("rule_id"), "reason": "违例源自子单元实例内部（已按 Cell-First 原则跳过顶层硬补）"}
+                    )
+                    continue
+            except Exception:
+                pass
+
+        menu = generate_bounded_repair_menu(
+            target_cluster,
+            local_shapes=local_shapes,
+            dbu=ctx.dbu,
+            required_um=req_um,
+            frozen_layers=frozen_layers,
+            tried_signatures=ctx.drc_repair_history,
+        )
+        # Only auto-execute deterministic non-destructive candidates (skip delete_box / manual)
+        safe_cands = [
+            m
+            for m in menu
+            if not m.get("already_tried")
+            and m.get("op_type") in ("transform_move", "transform_move_pair", "patch_box")
+            and str(m.get("risk_level") or m.get("risk") or "low").lower() != "high"
+        ]
+        if not safe_cands:
+            skipped_keys.add(target_key)
+            skipped_log.append({"cluster_id": cid, "rule_id": target_cluster.get("rule_id"), "reason": "无低风险自动修复候选（需人工确认）"})
+            continue
+
+        cluster_fixed = False
+        for cand in safe_cands[:2]:
+            single_res = _handle_drc_apply_fix(
+                {
+                    "cluster_id": cid,
+                    "cell": cell,
+                    "action_id": cand["action_id"],
+                    "op_type": cand["op_type"],
+                    "edit_spec": cand["edit_spec"],
+                    "signature": cand["signature"],
+                    "label": cand["label"],
+                    "auto_verify": True,
+                    "drc_code": recheck_code,
+                    "local_clip": local_clip_opt,
+                },
+                ctx,
+            )
+            if single_res.ok:
+                try:
+                    sd = json.loads(single_res.model_text)
+                except Exception:
+                    sd = {}
+                if sd.get("ok") and not sd.get("rolled_back"):
+                    total_undo += int(single_res.undo_steps or 0)
+                    total_writes += int(single_res.writes or 0)
+                    for ly in single_res.touched_layers:
+                        if ly not in all_touched:
+                            all_touched.append(ly)
+                    all_bboxes.extend(single_res.written_bboxes)
+                    fixed_log.append(
+                        {
+                            "cluster_id": cid,
+                            "rule_id": target_cluster.get("rule_id"),
+                            "action_id": cand["action_id"],
+                            "label": cand["label"],
+                            "before": sd.get("before_violations"),
+                            "after": sd.get("after_violations"),
+                        }
+                    )
+                    cluster_fixed = True
+                    break
+
+        if not cluster_fixed:
+            skipped_keys.add(target_key)
+            skipped_log.append({"cluster_id": cid, "rule_id": target_cluster.get("rule_id"), "reason": "候选方案均未净减少违例（已自动回滚）"})
+        elif local_clip_opt is True or (str(local_clip_opt).lower() == "auto" and initial_total > 8):
+            # When individual steps used local clip, refresh full clusters once so next iteration targets live state
+            _handle_drc_run({"code": recheck_code, "highlight_violations": False, "emit_ui_card": False}, ctx)
+
+    # Final unclipped full-layout DRC confirmation
+    final_total = initial_total
+    final_clusters = 0
+    if total_writes > 0:
+        fin = _handle_drc_run({"code": recheck_code, "highlight_violations": True, "emit_ui_card": True}, ctx)
+        if fin.ok:
+            try:
+                fd = json.loads(fin.model_text)
+                final_total = int(fd.get("violations") or 0)
+                final_clusters = len((ctx.last_drc_report or {}).get("clusters") or [])
+            except Exception:
+                pass
+        if final_total == 0:
+            try:
+                ctx.call_klink("view.highlight_clear", {})
+            except Exception:
+                pass
+
+    resolved_zero = final_total == 0
+    payload = {
+        "ok": True,
+        "batch": True,
+        "before_violations": initial_total,
+        "after_violations": final_total,
+        "resolved_to_zero": resolved_zero,
+        "fixed_count": len(fixed_log),
+        "skipped_count": len(skipped_log),
+        "remaining_clusters": final_clusters,
+        "undo_steps": total_undo,
+        "fixed": fixed_log,
+        "skipped": skipped_log,
+    }
+    summary = "批量 DRC 自动修复完成：违例 %d → %d（成功修复 %d 簇%s）" % (
+        initial_total,
+        final_total,
+        len(fixed_log),
+        ("，跳过 %d 簇" % len(skipped_log)) if skipped_log else "",
+    )
+    return ToolResult.success(
+        payload,
+        summary,
+        writes=total_writes,
+        undo_steps=total_undo,
+        touched_layers=all_touched,
+        written_bboxes=all_bboxes,
+        verify_status="passed" if resolved_zero else ("warning" if final_total < initial_total else "failed"),
+        verify_summary=summary,
+    )
+
+
 def _handle_drc_apply_fix(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
-    """Apply a bounded candidate repair action with immediate DRC verification & auto-backtracking."""
+    """Apply a bounded candidate repair action (or batch `cluster_id='ALL'`) with DRC verification & backtracking."""
     from .verify import _handle_drc_run
 
     ctx.refresh_layout_meta()
+    if str(args.get("cluster_id") or "").strip().upper() == "ALL":
+        return _handle_drc_batch_auto_fix(args, ctx)
     cluster = _find_cluster(args, ctx)
     if cluster is None and not isinstance(args.get("edit_spec"), dict):
         return ToolResult.failure("缺少可修复的 DRC 违例簇，请先调用 drc_run + drc_repair_plan。")
@@ -827,16 +1039,20 @@ def register_tools(registry: ToolRegistry) -> None:
             description=(
                 "执行 drc_repair_plan 生成的有界修复动作，并默认立即复跑 DRC 检验："
                 "若违例严格减少则保留并沉淀经验；若未改善或引发新违例则自动 edit.undo 回滚并记录失败分支防循环。"
+                "传入 cluster_id='ALL' 可在单次调用内对最多 max_clusters 个低风险扁平违例簇执行确定性批量闭环修复并整批支持一键撤回。"
             ),
             parameters={
                 "type": "object",
                 "properties": {
-                    "cluster_id": {"type": "string", "description": "目标违例簇 ID，如 'C01'"},
+                    "cluster_id": {"type": "string", "description": "目标违例簇 ID（如 'C01'），或传 'ALL' 批量安全自动修复多簇"},
+                    "max_clusters": {"type": "integer", "description": "批量模式 (cluster_id='ALL') 最多处理的违例簇数（默认 5，上限 10）"},
                     "action_id": {"type": "string", "description": "候选动作 ID，如 SHIFT_POS / WIDEN_SYM / EXTEND_ENC_DIR"},
                     "cell": {"type": "string"},
                     "op_type": {"type": "string"},
                     "edit_spec": {"type": "object"},
                     "required_um": {"type": "number"},
+                    "frozen_cells": {"type": "array", "items": {"type": "string"}},
+                    "frozen_layers": {"type": "array", "items": {"type": "string"}},
                     "auto_verify": {"type": "boolean", "default": True},
                     "local_clip": {
                         "description": "大版图局部 clip 极速复核策略：'auto'（违例 > 8 自动启用）| true | false",

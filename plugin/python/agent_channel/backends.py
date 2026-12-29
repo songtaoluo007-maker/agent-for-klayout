@@ -22,17 +22,42 @@ REPO_CANDIDATE = GRAIN_ROOT.parent
 ACP_SERVER_SCRIPT = PLUGIN_PYTHON / "agent_core" / "acp_server.py"
 
 
+def _is_windows_store_stub(exe_path: str) -> bool:
+    p = str(exe_path or "").replace("/", "\\").lower()
+    return "\\microsoft\\windowsapps\\" in p
+
+
 def system_python() -> str:
-    override = os.environ.get("AGENT_CHANNEL_PYTHON")
-    if override:
+    """Find a real system Python 3.10+ across Windows, Linux, and macOS (skipping WindowsApps stubs)."""
+    override = (os.environ.get("AGENT_CHANNEL_PYTHON") or "").strip()
+    if override and Path(override).exists():
         return override
-    found = shutil.which("python")
-    if found:
-        return found
-    fallback = Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Python" / "Python312" / "python.exe"
-    if fallback.exists():
-        return str(fallback)
-    return "python"
+
+    if os.name == "nt":
+        for name in ("python", "python3"):
+            found = shutil.which(name)
+            if found and not _is_windows_store_stub(found):
+                return found
+        roots = [
+            Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Python",
+            Path("C:/"),
+            Path("C:/Program Files"),
+        ]
+        for root in roots:
+            if not str(root).strip() or not root.is_dir():
+                continue
+            for ver in ("Python313", "Python312", "Python311", "Python310"):
+                cand = root / ver / "python.exe"
+                if cand.is_file():
+                    return str(cand)
+        return "python"
+
+    # Linux / macOS: prefer python3 / versioned python3.x before bare python
+    for name in ("python3", "python3.12", "python3.11", "python3.10", "python"):
+        found = shutil.which(name)
+        if found:
+            return found
+    return "python3"
 
 
 def agy_path() -> str:

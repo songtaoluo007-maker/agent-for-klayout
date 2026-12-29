@@ -602,7 +602,7 @@ def discover_and_ingest_tech(
 
 
 def resolve_layer_name(raw_spec: str, tech_profile: Optional[dict[str, Any]]) -> str:
-    """Resolve physical layer name ('M1', 'VIA1') -> 'L/D' using discovered tech profile."""
+    """Resolve physical layer name ('M1', 'VIA1') -> 'L/D' using discovered or imported tech profile."""
     s = str(raw_spec or "").strip()
     if not s:
         return ""
@@ -611,11 +611,25 @@ def resolve_layer_name(raw_spec: str, tech_profile: Optional[dict[str, Any]]) ->
         return ld
     if not isinstance(tech_profile, dict):
         return ""
+    low = s.lower()
     n2l = tech_profile.get("name_to_ld")
     if isinstance(n2l, dict):
-        hit = n2l.get(s.lower())
+        hit = n2l.get(low)
         if hit:
             return str(hit)
+    layers = tech_profile.get("layers")
+    if isinstance(layers, dict):
+        for k_ld, info in layers.items():
+            if not isinstance(info, dict):
+                continue
+            nm = str(info.get("name") or "").strip()
+            if not nm:
+                continue
+            if nm.lower() == low:
+                return _clean_source_ld(str(info.get("ld") or k_ld)) or str(k_ld)
+            short_tok = re.split(r"[\s\-—:(（]+", nm)[0].strip().lower()
+            if short_tok and len(short_tok) >= 2 and short_tok == low:
+                return _clean_source_ld(str(info.get("ld") or k_ld)) or str(k_ld)
     return ""
 
 

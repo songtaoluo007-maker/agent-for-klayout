@@ -335,6 +335,38 @@ def save_custom_api(entry: dict, path: Optional[Path] = None) -> str:
     return ident
 
 
+def delete_custom_api(ident: str, path: Optional[Path] = None) -> bool:
+    """Remove a saved custom OpenAI-compatible API entry by id. Leave other keys untouched."""
+    target = str(ident or "").strip()
+    if not target:
+        return False
+    cfg = Path(path) if path is not None else _config_path()
+    data = _read_config(cfg)
+    rows = load_custom_apis(cfg)
+    kept = [r for r in rows if str(r.get("id") or "") != target]
+    if len(kept) == len(rows):
+        return False
+    data["custom_apis"] = kept
+    if str(data.get("selected_backend") or "") == target:
+        data["selected_backend"] = ""
+    _write_config(cfg, data)
+    return True
+
+
+def load_selected_backend(path: Optional[Path] = None) -> str:
+    """Return the user's last selected model backend id (empty string if unset)."""
+    data = _read_config(path)
+    return str(data.get("selected_backend") or "").strip()
+
+
+def save_selected_backend(backend_id: str, path: Optional[Path] = None) -> None:
+    """Persist the user's selected model backend across KLayout restarts."""
+    cfg = Path(path) if path is not None else _config_path()
+    data = _read_config(cfg)
+    data["selected_backend"] = str(backend_id or "").strip()
+    _write_config(cfg, data)
+
+
 LOOP_V1 = "v1"
 LOOP_V2 = "v2"
 

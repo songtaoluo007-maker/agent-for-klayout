@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import threading
 import time
 from typing import Any, Callable, Optional
@@ -61,17 +62,37 @@ def _args_preview(args: dict[str, Any], limit: int = 120) -> str:
     return joined if len(joined) <= limit else joined[: limit - 1] + "…"
 
 
+_FENCE_JSON_RE = re.compile(r"^```(?:json)?\s*(.*?)\s*```$", re.S | re.I)
+_TRAILING_COMMA_RE = re.compile(r",\s*([}\]])")
+
+
 def _parse_args(raw: Any) -> tuple[Optional[dict[str, Any]], str]:
+    """Parse tool-call JSON arguments with tolerant cleanup for open-source/local LLMs."""
     if isinstance(raw, dict):
         return raw, ""
     text = str(raw or "{}").strip() or "{}"
-    try:
-        parsed = json.loads(text)
-    except json.JSONDecodeError as exc:
-        return None, "JSON 参数解析失败：%s" % exc
-    if not isinstance(parsed, dict):
-        return None, "工具参数必须是 JSON 对象"
-    return parsed, ""
+    candidates = [text]
+    m = _FENCE_JSON_RE.match(text)
+    if m:
+        candidates.append(m.group(1).strip())
+    # Also try extracting outermost `{ ... }` if model emitted stray wrapper text
+    if "{" in text and "}" in text:
+        l_idx = text.find("{")
+        r_idx = text.rfind("}")
+        if r_idx > l_idx:
+            candidates.append(text[l_idx : r_idx + 1].strip())
+
+    last_err: Optional[Exception] = None
+    for cand in candidates:
+        for variant in (cand, _TRAILING_COMMA_RE.sub(r"\1", cand)):
+            try:
+                parsed = json.loads(variant)
+                if isinstance(parsed, dict):
+                    return parsed, ""
+                return None, "工具参数必须是 JSON 对象"
+            except json.JSONDecodeError as exc:
+                last_err = exc
+    return None, "JSON 参数解析失败：%s" % last_err
 
 
 class AgentHarness:
@@ -122,10 +143,11 @@ class AgentHarness:
         try:
             sel = self.klink_call("selection.get", {"limit": 20}, 3.0)
             if isinstance(sel, dict) and int(sel.get("count") or 0) > 0:
-                objs = sel.get("objects") or []
-                cells = list(dict.fromkeys(str(o.get("target_cell") or o.get("cell") or "") for o in objs if isinstance(o, dict)))
-                cells = [c for c in cells if c]
-                sel_summary = "%d 个对象（%s）" % (int(sel.get("count") or len(objs)), "、".join(cells[:4]) or "图形")
+                from .tools.observe import summarize_selection
+
+                dbu = float((live_info or {}).get("dbu") or 0.001)
+                sel_info = summarize_selection(sel, dbu=dbu, live_info=live_info, max_items=20)
+                sel_summary = sel_info.get("summary_text") or ("%d 个对象" % int(sel.get("count") or 0))
         except Exception:
             sel_summary = ""
         return live_info, sel_summary
@@ -190,6 +212,7 @@ class AgentHarness:
         tech_info: dict[str, Any] = {}
         tech_label = ""
         tech_ingest_summary = ""
+        team_baseline_summary = ""
         personalized_block = ""
         used_memory_ids: list[str] = []
         recent_episodes: list[dict[str, Any]] = []
@@ -221,6 +244,15 @@ class AgentHarness:
                 tech_ingest_summary = format_tech_summary_for_context(ingested)
         except Exception:
             tech_ingest_summary = ""
+
+        # Passive project-local `.klayout-agent/` team baseline (read-only, strictly genuine project roots)
+        try:
+            from .memory.store import load_project_team_baseline
+
+            tb = load_project_team_baseline(ctx.layout_path)
+            team_baseline_summary = str(tb.get("summary") or "")
+        except Exception:
+            team_baseline_summary = ""
 
         if self.memory_store is not None:
             try:
@@ -280,6 +312,7 @@ class AgentHarness:
             tech_id=ctx.tech_id,
             tech_label=tech_label,
             tech_ingest_summary=tech_ingest_summary,
+            team_baseline_summary=team_baseline_summary,
             canvas_delta_summary=canvas_delta_summary,
         )
         active_turn_start = len(messages) - 1
@@ -627,7 +660,10 @@ class AgentHarness:
             sig_parts = list(uniq_prims)
             if len(sig_parts) < 2:
                 for tn in tools_used:
-                    if tn in ("place_instance", "geometry_boolean", "draw_shapes", "place_pcell") and tn not in sig_parts:
+                    if (
+                        tn in ("place_instance", "geometry_boolean", "draw_shapes", "place_pcell", "fill_region", "layout_import", "route_auto", "drc_apply_fix", "net_trace", "lvs_run")
+                        and tn not in sig_parts
+                    ):
                         sig_parts.append(tn)
             workflow_sig = "+".join(sig_parts[:4]) if len(sig_parts) >= 2 else ""
 

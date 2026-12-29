@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <klayout-macro>
- <description>KLayout Vertical Agent Dock (v3)</description>
- <version>0.3.0</version>
+ <description>KLayout Vertical Agent Dock (v5.1)</description>
+ <version>0.5.1</version>
  <category>pymacros</category>
  <prolog/>
  <epilog/>
@@ -17,6 +17,7 @@
  <dsl-interpreter-name/>
  <text>
 import sys
+import traceback
 from pathlib import Path
 
 _here = Path(__file__).parent.parent / "python"
@@ -37,7 +38,22 @@ for _mod_name in [
     except KeyError:
         pass
 
-import agent_channel
-agent_channel.start()
+try:
+    import agent_channel
+    agent_channel.start()
+except Exception as _exc:
+    sys.stderr.write("[agent-for-klayout] startup failed:\n" + traceback.format_exc() + "\n")
+    try:
+        import pya
+        mw = pya.Application.instance().main_window()
+        if mw is not None:
+            pya.QMessageBox.warning(
+                mw,
+                "Agent Channel 启动异常",
+                "KLayout Agent 侧栏加载失败：%s\n\n请重新运行仓库根目录的 install.ps1 / install.sh 后以编辑模式 (-e) 重启 KLayout。"
+                % _exc,
+            )
+    except Exception:
+        pass
  </text>
 </klayout-macro>

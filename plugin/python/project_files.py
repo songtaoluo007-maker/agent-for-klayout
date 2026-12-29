@@ -16,7 +16,14 @@ TEXT_EXTS = {
     ".txt",
     ".py",
     ".drc",
+    ".lydrc",
+    ".lyp",
+    ".lyt",
     ".lym",
+    ".sp",
+    ".spice",
+    ".cir",
+    ".cdl",
     ".xml",
     ".json",
     ".yml",
@@ -564,7 +571,12 @@ def format_attachments_for_prompt(user_text: str, attachments: list) -> str:
         body = str(item.get("text") or "")
         if len(body) > remain:
             body = body[:remain] + "\n…（已截断）"
-        parts.append("### `%s`" % name)
+        p_str = str(item.get("path") or "").strip()
+        ext = Path(name).suffix.lower()
+        if p_str and ext in (".lyp", ".lyt", ".drc", ".lydrc", ".sp", ".spice", ".cir", ".cdl"):
+            parts.append("### `%s`（本地路径：`%s`）" % (name, p_str))
+        else:
+            parts.append("### `%s`" % name)
         parts.append(body)
         used += len(body)
     return "\n".join(parts)

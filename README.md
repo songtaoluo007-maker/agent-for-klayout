@@ -1,14 +1,31 @@
-# Agent Channel for KLayout (v5 · grain 0.5.0)
+# Agent Channel for KLayout (v5.1 · grain 0.5.1)
 
 [![CI](https://github.com/songtaoluo007-maker/agent-for-klayout/actions/workflows/ci.yml/badge.svg)](https://github.com/songtaoluo007-maker/agent-for-klayout/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB.svg)](https://www.python.org/)
 [![KLayout 0.28+](https://img.shields.io/badge/KLayout-0.28%2B-F59E0B.svg)](https://www.klayout.de/)
-[![Grain 0.5.0](https://img.shields.io/badge/Salt%20Grain-0.5.0-16A34A.svg)](plugin/grain.xml)
+[![Grain 0.5.1](https://img.shields.io/badge/Salt%20Grain-0.5.1-16A34A.svg)](plugin/grain.xml)
 
 嵌入 **KLayout** 侧栏的**垂直领域个性化自进化版图设计 Agent**。设计师留在画布上，用自然中文描述版图需求；Agent 遵循资深 IC / 光子 / MEMS / 显示面板版图设计师工作流，自主完成**真实工艺自动感知（`.lyp/.lyt/.drc`）→ 规划/澄清 → 层次化参数绘版与避障/等长自动布线 → `.lyrdb` 坐标级 DRC 自动修复与隔离层视觉巡检 → 一键定位与撤回**，并在日常使用中通过**玻璃盒三域记忆与后台反思机制**持续吸收设计师的习惯术语、工艺避坑经验与专属设计模板。
 
 ---
+
+## v5.1 外部团队落地增强（一键安装 · 环境体检 · 团队工艺包 · 跨层开短路追踪）
+
+1. **零门槛一键安装、跨平台与企业接口全兼容（`install.ps1` + `install.sh` + `openai_compat.py`）**
+   - `install.ps1` 升级为完整一键安装器：自动校验 Python 3.10+、自动安装 `klayout-klink` 与 `pillow`、自动注册 `klink plugin install`、默认采用**安全复制安装**（避免外部同事清理 `Downloads` 目录导致软链失效；开发者可加 `-DevLink`）、支持 `-CreateShortcut` 一键生成带 `-e` 编辑参数的桌面快捷方式，并自动执行安装后自检；同时新增 Linux / macOS 工作站脚本 `install.sh` 与跨平台 `system_python()`（自动跳过 WindowsApps 假桩、Linux/macOS 优先 `python3`）。
+   - **企业级接口与本地 Ollama 健壮性 & 完整接口管理**：彻底移除硬编码本地代理、支持内网无密钥 vLLM/LM Studio、尊重公有云 `deepseek-chat`/`deepseek-reasoner`、内置 HTTP `400` 严格兼容降级与 `429/5xx` 可中断重试；Ollama 释放原生 GPU 加速并支持 `404` 自动回退本机已装模型、宽容解析开源模型不规范 JSON；侧栏支持**跨重启记住上次所选模型**、弹窗内 **「测试连通」**、自定义接口 **「编辑 / 删除」**、多 GDS 切签对话自动隔离、覆写 GDS 自动安全备份（`.klayout_agent_backups/`）以及一键 **「导出本次对话报告 (.md)」**。
+2. **侧栏「诊断（Doctor）」+ 离线命令行体检器 + 脱敏故障排障包 + `/` 快捷命令面板**
+   - 顶部栏新增 **「诊断」** 入口（空对话页亦提供一键体检与配置接口入口），红绿灯即时检测 **KLayout `-e` 编辑模式 / `klink` 端口 / Python 与 Pillow / 主模型接口连通性与延迟 / 视觉巡检隐私策略 / 当前工艺文件**，附一键复制修复命令；安全模式下严格跳过外网探测。
+   - 同时提供**脱离 KLayout 的独立命令行体检器**（`python plugin/python/agent_core/diagnostics.py --export-bundle support.zip`），即便同事打不开 KLayout 也可在终端体检并导出严格脱敏的排障包（自动剔除 `config.json`、API Key/Token、对话/记忆原文、本机用户名路径与版图顶点坐标）。
+   - 输入框新增 **`↑`/`↓` 历史指令回溯**与输入 **`/` 实时弹出的工程快捷命令面板**（`/inspect`、`/audit`、`/drc`、`/lvs`、`/net`、`/fill`、`/diff`、`/25d`、`/doctor`、`/export`、`/new`），新同事零记忆门槛直达全套能力。
+3. **团队级「工艺与规范共享包（Team Tech Pack）」+ 一键初始化工程 `.klayout-agent/` 基线**
+   - 记忆抽屉 Tab 2 新增 **「导出团队工艺包 (.zip)」**、**「导入团队工艺包 (.zip)」** 与 **「初始化工程规范目录」**（亦支持终端 `--init-team-dir <工程根目录>`）：一键在 Git 仓库生成 `.klayout-agent/`（含 `team_rules.md`、`team_pack.json` 与示例技能，绝不含密钥与个人记录），全组同事打开版图即自动只读加载（严格跳过 `Downloads` / `Desktop` 杂项）。
+4. **流片前 6 项体检（`tapeout_audit`）、ECO 差异对比（`layout_diff`）、外部库合并、Dummy Fill、原生 LVS、批量 DRC 与开短路追踪**
+   - **流片前全面体检 & ECO 差异对比**：新增只读 **`tapeout_audit`**（一次完成 klink 保留标记层泄露、动态 PCell 代理、空/多顶层单元卫生、整数 DBU 制造网格、逐层真实密度计分板与可选 Golden XOR 检查）与只读 **`layout_diff`**（同版图双单元精确 `cell_xor` + 洋红高亮差异区，或无污染对比外部 Golden `.gds/.oas` 的层/单元/图形数量结构差异）。
+   - **全工具物理层名 + 选区就地编辑 + `cell_flatten` + 多标签页切换**：包括 9 类 `draw_parametric` 参数化原语、`draw_shapes` / `place_pcell` / `geometry_boolean` / `edit_modify` / `fill_region` / `layout_import` / `layout_verify` / `tapeout_audit` / `layout_diff` / `save_layout(allowlist_layers)` / `lvs_run` 在内的全套工具全面支持直接使用工艺物理层名（如 `M1`、`VIA1`、`M2`、`PASSIV`）；`edit_modify` 支持 `use_selection=true` 就地改图与 `cell_flatten`；`view_navigate` 新增 `list_tabs` / `activate_tab`；侧栏支持 `.lyp/.lyt/.drc/.sp/.spice/.cir/.cdl` 直传。
+   - **外部 IP/焊盘库安全合并（`layout_import`）、原生虚拟金属填充（`fill_region`）与 2.5D 自动层叠**：`layout_import` 支持无污染检视外部 `.gds`/`.oas` 与单步可撤合并导入（含冲突策略与图层重映射）；`fill_region` 封装 KLayout 原生 Fill Utility（含 `auto_tile`、`exclude_layers` 自动避让与行列向量防呆纠偏）；`view_navigate(action="show_25d")` 自动推导示意 2.5D 层叠（绝不虚构膜厚）。
+   - **原生 LVS 网表对比（`lvs_run`）、批量安全 DRC 修复、开短路追踪 & 一键复制回复**：只读 **`lvs_run`** 接入 KLayout 原生 `lvs.run`（支持 SPICE/结构化网表与 LVS 浏览器交叉探针）；`drc_run` 自动选用单项目 `.drc` 文件，`drc_apply_fix(cluster_id="ALL")` 支持确定性批量修复（实机 `3 → 0`）；只读 **`net_trace`** 做精确 2D 跨层连通 BFS；每条 Agent 回复底部提供一键 **「复制」** 按钮。
 
 ## v5 核心升级亮点（真实工艺感知 · 意图路由 · DRC 自动修错 · 视觉批评闭环）
 
@@ -70,11 +87,18 @@
 - **系统 Python 3.12** + `klink` 客户端包
 - API 密钥（至少一项）：`DEEPSEEK_API_KEY`、本机 `%USERPROFILE%\KLayout\agent_channel\config.json`、Windows 凭据，或通过侧栏模型菜单 **「+ 添加 OpenAI 兼容接口」** 配置；亦支持本机 Ollama（`qwen2.5vl:3b`）或 `agy acp`。
 
-在仓库根目录执行安装联接：
+在仓库根目录执行一键安装（自动校验 Python、安装 `klayout-klink` 与 `pillow`、注册 `klink` 插件并安全复制安装，可加 `-CreateShortcut` 生成带 `-e` 编辑参数的桌面快捷方式）：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\install.ps1
+# Windows（默认安全复制安装，后续可放心清理原下载目录；开发者可用 -DevLink）
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -CreateShortcut
 & "$env:APPDATA\KLayout\klayout_app.exe" -e
+```
+
+```bash
+# Linux / macOS 工作站
+chmod +x ./install.sh && ./install.sh
+klayout -e
 ```
 
 > **快速阅读与图文文档**：
@@ -86,36 +110,38 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 
 ---
 
-## 仓库目录结构（v5）
+## 仓库目录结构（v5.1）
 
 ```text
+install.ps1 / install.sh            # Windows / Linux / macOS 一键安装与自检脚本
 plugin/
-├── grain.xml                       # Salt 插件清单 (0.5.0)
+├── grain.xml                       # Salt 插件清单 (0.5.1)
 ├── pymacros/agent_channel.lym      # KLayout autorun 入口与热重载
 └── python/
     ├── agent_core/                 # 垂直 Agent 运行时内核 (系统 Python 3.12)
-    │   ├── acp_server.py           # 多线程 ACP stdio 服务 + 后台反思 + Vision Critic 路由 + memory/* RPC
-    │   ├── harness.py              # 单一自主 ReAct 主环 + 工艺自动解析 + 写前预览审批 + Checkpoint
+    │   ├── acp_server.py           # 多线程 ACP stdio 服务 + 后台反思 + Vision Critic 路由 + memory/* & diagnostics/* RPC
+    │   ├── diagnostics.py          # 6 项环境体检 Doctor + 严格脱敏故障排障包导出
+    │   ├── harness.py              # 单一自主 ReAct 主环 + 工艺与团队基线感知 + 写前预览审批 + Checkpoint
     │   ├── context_engine.py       # 静态 L0 前缀缓存 + <workspace_context> + <personalized_memory>
-    │   ├── events.py               # 强类型流式事件（含记忆溯源/学习提案/技能沉淀事件）
+    │   ├── events.py               # 强类型流式事件（含 DRC 违例簇/记忆溯源/学习提案/技能沉淀事件）
     │   ├── session_store.py        # 按 GDS 哈希隔离的会话日志
-    │   ├── memory/                 # v4 玻璃盒三域自进化记忆子系统 (含 Tech 域工艺快照持久化)
+    │   ├── memory/                 # v4/v5 玻璃盒三域自进化记忆子系统 (含工艺快照 + 团队工艺包共享)
     │   │   ├── schema.py           # MemoryEntry / EpisodeRecord / SkillProposal 与脱敏契约
     │   │   ├── tech_fingerprint.py # 工艺指纹 (dbu + 图层 Jaccard) 与 GDS 结构指纹
     │   │   ├── index.py            # 零依赖 SQLite FTS5 + BM25 + RRF + SQL 硬域隔离索引
-    │   │   ├── store.py            # 三域明文存储、四态生命周期、无密钥导出/导入、一键清痕
+    │   │   ├── store.py            # 三域明文存储、四态生命周期、团队工艺包、无密钥导出/导入、一键清痕
     │   │   ├── diff_observer.py    # 轮间画布手改轻量 Diff 观察器（零顶点泄露）
     │   │   └── reflector.py        # 异步 Sleep-Time Reflector 与工作流技能自动蒸馏器
     │   ├── providers/              # 真 SSE 流式 Provider (DeepSeek/OpenAI-Compat, Ollama)
     │   ├── knowledge/              # 8 条铁律 + 4 套内置技能 (含 display_panel) + .lyp/.lyt/.drc 自动解析 (tech_ingest)
-    │   └── tools/                  # 35 个注册工具 (向 LLM 暴露 34 个: observe/build/parametric/compute/verify/rdb_parser/route/drc_repair/vision_critic/meta)
+    │   └── tools/                  # 41 个注册工具 (向 LLM 暴露 40 个: observe/build/fill_region/layout_import/parametric/compute/route/connectivity/verify/lvs_run/audit/rdb_parser/drc_repair/vision_critic/meta)
     ├── agent_channel/              # KLayout GUI 侧栏客户端 (KLayout Python 3.11)
-    │   ├── acp_client.py           # 支持优雅取消、ask_user、checkpoint、memory/* RPC
+    │   ├── acp_client.py           # 支持优雅取消、ask_user、checkpoint、memory/* & diagnostics/* RPC
     │   ├── backends.py             # 模型后端管理 + 动态 Vision Critic 视觉模型列表
-    │   ├── dock.py                 # 精简主面板装配 (联动 DRC 违例簇卡片与定位/修复动作)
-    │   └── ui/                     # 模块化 UI (theme / markdown / timeline / composer / memory_drawer)
+    │   ├── dock.py                 # 精简主面板装配 (含 / 快捷命令面板、环境体检、DRC 违例簇卡片与一键复制)
+    │   └── ui/                     # 模块化 UI (theme / markdown / timeline / composer / memory_drawer / doctor_dialog)
     ├── klink_bridge.py             # klink TCP 客户端与多窗口端口绑定
-    ├── klink_mcp.py                # 动态导出的统一 KLayout MCP 服务 (29 个垂直工具)
+    ├── klink_mcp.py                # 动态导出的统一 KLayout MCP 服务 (35 个垂直工具)
     ├── access_policy.py            # 完全本地 / 审批访问 / 安全访问三级策略
     └── project_files.py            # 当前工程只读文本沙箱
 ```

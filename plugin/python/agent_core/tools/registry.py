@@ -296,9 +296,9 @@ class ToolRegistry:
 
 
 def build_default_registry() -> ToolRegistry:
-    from . import build, compute, drc_repair, meta, observe, parametric, route, verify, vision_critic
+    from . import audit, build, compute, connectivity, drc_repair, meta, observe, parametric, route, verify, vision_critic
 
     reg = ToolRegistry()
-    for mod in (observe, build, parametric, compute, route, verify, drc_repair, vision_critic, meta):
+    for mod in (observe, build, parametric, compute, route, connectivity, verify, audit, drc_repair, vision_critic, meta):
         mod.register_tools(reg)
     return reg

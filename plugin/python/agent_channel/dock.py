@@ -27,6 +27,7 @@ from .ui.composer import (
     save_clipboard_image,
     show_add_custom_api_dialog,
 )
+from .ui.doctor_dialog import open_doctor_dialog
 from .ui.memory_drawer import open_memory_drawer
 from .ui.theme import ROOT_QSS, chat_qfont, enable_radius, qt_enum, qt_get, set_responsive_width
 from .ui.timeline import (
@@ -40,11 +41,37 @@ from .ui.timeline import (
 _HOLD: dict[str, Any] = {"dock": None, "timers": []}
 
 STARTER_PROMPTS = [
-    ("检查当前版图", "请帮我检查当前打开版图的图层、DBU、单元层次和可用空闲区域。"),
-    ("画 4 焊盘 + 护环", "请先查看当前版图的图层和空闲区，再帮我在空白区建一个新子单元，画一套 4 焊盘测试结构并加外围护环，最后做防撞和视觉自检。"),
-    ("分析选中对象", "请查看我当前在画布上选中的对象，给出尺寸和层次摘要。"),
-    ("读取工程文档", "请读取当前 GDS 工程目录里的说明和 DRC 规则文件，总结关键约束。"),
+    ("摸底版图与工艺", "请先摸底当前打开版图的图层、DBU、单元层次与配套工艺文件（.lyp/.lyt/.drc），总结关键设计约束与空闲区。"),
+    ("流片前全面体检", "请调用 tapeout_audit 对当前版图做一次流片前全面体检（标记层泄露、动态 PCell、空单元、制造网格与逐层密度），给出计分板与改进建议。"),
+    ("一键 DRC 体检", "请对当前版图运行一次 DRC 检查，把违例按空间聚簇标出并给出修复建议。"),
+    ("就地分析选区", "请查看我当前在画布上框选的对象，给出图层、类型和尺寸摘要，方便我后续就地修改或提取端口。"),
 ]
+
+SLASH_COMMANDS: list[tuple[str, str, str, str]] = [
+    ("/inspect", "摸底版图、工艺文件与空闲区", "prompt", "请先摸底当前打开版图的图层、DBU、单元层次与配套工艺文件（.lyp/.lyt/.drc），总结关键设计约束与空闲区。"),
+    ("/audit", "流片前 6 项全面体检 (tapeout_audit)", "prompt", "请调用 tapeout_audit 对当前版图做一次流片前全面体检（标记层泄露、动态 PCell、空单元、制造网格与逐层密度），给出清晰计分板与改进建议。"),
+    ("/drc", "一键 DRC 体检与聚簇修复", "prompt", "请对当前版图运行一次 DRC 检查，把违例按空间聚簇标出并给出有界修复建议。"),
+    ("/lvs", "原生 LVS 网表拓扑对比", "prompt", "请协助我运行 lvs_run 对当前版图做网表拓扑对比：先检查当前工艺导体/过孔栈与子单元结构，再确认参考 SPICE 或网表定义。"),
+    ("/net", "跨层开短路连通追踪 (net_trace)", "prompt", "请协助我用 net_trace 检查跨层网络连通性或开短路风险：先确认当前导体与过孔层，再按我给出的坐标或选区追踪。"),
+    ("/fill", "KLayout 原生虚拟金属填充", "prompt", "请先查看当前版图空闲区与图层，再帮我用 fill_region 规划并执行可撤销的虚拟金属填充（Dummy Fill，避让已有电路层）。"),
+    ("/diff", "ECO 版图差异对比 (layout_diff)", "prompt", "请使用 layout_diff 对比两个单元或外部参考 GDS 的几何/结构差异，并在画布高亮差异区域。"),
+    ("/25d", "打开 2.5D 立体层叠视图", "prompt", "请调用 view_navigate(action='show_25d') 按当前工艺或图层顺序打开 KLayout 2.5D 立体堆叠预览。"),
+    ("/doctor", "打开 6 项环境体检与脱敏排障包", "action", "doctor"),
+    ("/export", "导出本次对话工程报告 (.md)", "action", "export"),
+    ("/new", "清空界面开始新对话", "action", "new"),
+]
+
+
+def _pya_is_editable() -> Optional[bool]:
+    """Detect whether KLayout was launched in edit mode (`-e`)."""
+    try:
+        app = pya.Application.instance()
+        if app is not None and hasattr(app, "is_editable"):
+            val = app.is_editable
+            return bool(val() if callable(val) else val)
+    except Exception:
+        pass
+    return None
 
 
 def _host_klink_port() -> str:
@@ -190,7 +217,7 @@ class AgentChannelWidget(pya.QWidget):
         self.client.on_event = self._on_client_event
 
         self._backends = list_backends()
-        self._backend_id = str((self._backends[default_backend_index()] or {}).get("id") or "deepseek")
+        self._backend_id = self._load_saved_backend()
         self._access_mode = self._load_saved_access()
         self._effort_id = self._load_saved_effort()
 
@@ -226,6 +253,18 @@ class AgentChannelWidget(pya.QWidget):
     def _next_id(self, prefix: str) -> str:
         self._seq += 1
         return "%s_%d" % (prefix, self._seq)
+
+    def _load_saved_backend(self) -> str:
+        fallback = str((self._backends[default_backend_index()] or {}).get("id") or "deepseek")
+        try:
+            from access_policy import load_selected_backend
+
+            saved = load_selected_backend()
+            if saved and any(str(b.get("id") or "") == saved for b in self._backends):
+                return saved
+        except Exception:
+            pass
+        return fallback
 
     def _load_saved_access(self) -> str:
         try:
@@ -295,9 +334,13 @@ class AgentChannelWidget(pya.QWidget):
         except Exception:
             pass
         self.layout_badge.setVisible(False)
+        self.btn_doctor = pya.QPushButton("诊断", header)
+        self.btn_doctor.setObjectName("ghostBtn")
+        self.btn_doctor.setToolTip("一键体检 KLayout 编辑模式、klink 端口、依赖与 API 连通性，并支持导出脱敏排障包")
+        self.btn_doctor.clicked += self._open_doctor_dialog
         self.btn_memory = pya.QPushButton("记忆", header)
         self.btn_memory.setObjectName("ghostBtn")
-        self.btn_memory.setToolTip("查看/管理个人习惯、工艺经验、专属技能与本地存储治理")
+        self.btn_memory.setToolTip("查看/管理个人习惯、工艺经验、团队工艺包、专属技能与本地存储治理")
         self.btn_memory.clicked += self._open_memory_drawer
         self.btn_new = pya.QPushButton("新对话", header)
         self.btn_new.setObjectName("ghostBtn")
@@ -305,6 +348,7 @@ class AgentChannelWidget(pya.QWidget):
         hl.addWidget(self.status_btn)
         hl.addWidget(self.layout_badge)
         hl.addStretch(1)
+        hl.addWidget(self.btn_doctor)
         hl.addWidget(self.btn_memory)
         hl.addWidget(self.btn_new)
         root.addWidget(header)
@@ -344,7 +388,7 @@ class AgentChannelWidget(pya.QWidget):
         title = pya.QLabel("KLayout 垂直版图设计助手", self.empty)
         title.setObjectName("emptyTitle")
         title.setAlignment(align_c)
-        hint = pya.QLabel("自主摸底 · 层次建模 · 参数化精确绘版 · 视觉与 DRC 闭环自检", self.empty)
+        hint = pya.QLabel("工艺自动感知 · 避障与等长布线 · DRC 坐标级自动修复 · 隔离层视觉巡检", self.empty)
         hint.setObjectName("emptyHint")
         hint.setWordWrap(True)
         hint.setAlignment(align_c)
@@ -356,11 +400,27 @@ class AgentChannelWidget(pya.QWidget):
             btn.setToolTip(prompt)
             btn.clicked += lambda *_a, p=prompt: self._send_text(p)
             grid.addWidget(btn, i // 2, i % 2)
+        util_row = pya.QHBoxLayout()
+        util_row.setSpacing(8)
+        btn_quick_doc = pya.QPushButton("一键环境体检", self.empty)
+        btn_quick_doc.setObjectName("ghostBtn")
+        btn_quick_doc.setToolTip("首次使用推荐：检查编辑模式、klink、依赖与接口连通性")
+        btn_quick_doc.clicked += self._open_doctor_dialog
+        btn_quick_api = pya.QPushButton("配置大模型接口", self.empty)
+        btn_quick_api.setObjectName("ghostBtn")
+        btn_quick_api.setToolTip("填入或切换 OpenAI 兼容接口与 API Key")
+        btn_quick_api.clicked += self._open_add_api
+        util_row.addStretch(1)
+        util_row.addWidget(btn_quick_doc)
+        util_row.addWidget(btn_quick_api)
+        util_row.addStretch(1)
         el.addStretch(1)
         el.addWidget(title)
         el.addWidget(hint)
         el.addSpacing(6)
         el.addLayout(grid)
+        el.addSpacing(6)
+        el.addLayout(util_row)
         el.addStretch(2)
 
         self.stage = pya.QStackedWidget(self)
@@ -407,6 +467,20 @@ class AgentChannelWidget(pya.QWidget):
         self.ctx_strip.setVisible(False)
         bl.addWidget(self.ctx_strip)
 
+        # Inline non-focus-stealing '/' Slash-Command quick launcher panel
+        self.slash_box = pya.QFrame(bottom)
+        self.slash_box.setObjectName("slashMenu")
+        enable_radius(
+            self.slash_box,
+            "QFrame#slashMenu { background:#FFFFFF; border:1px solid #DDD9CE; border-radius:10px; }",
+        )
+        self.slash_lay = pya.QVBoxLayout(self.slash_box)
+        self.slash_lay.setContentsMargins(6, 5, 6, 5)
+        self.slash_lay.setSpacing(2)
+        self.slash_box.setVisible(False)
+        self._slash_matches: list[tuple[str, str, str, str]] = []
+        bl.addWidget(self.slash_box)
+
         composer = pya.QFrame(bottom)
         composer.setObjectName("composerBox")
         enable_radius(composer)
@@ -421,7 +495,11 @@ class AgentChannelWidget(pya.QWidget):
         self.attach_row.setVisible(False)
         c_lay.addWidget(self.attach_row)
 
-        self.input = ComposerInput(self._send, composer, self._on_paste)
+        self.input = ComposerInput(self._send, composer, self._on_paste, on_escape=self._dismiss_slash_or_pickers)
+        try:
+            self.input.textChanged += self._on_composer_text_changed
+        except Exception:
+            pass
         c_lay.addWidget(self.input)
 
         bar = pya.QHBoxLayout()
@@ -611,12 +689,43 @@ class AgentChannelWidget(pya.QWidget):
         for spec in self._backends:
             ident = str(spec.get("id") or "")
             mark = "✓ " if ident == cur else "   "
-            btn = pya.QPushButton(mark + model_display_name(spec), self._model_list_w)
-            btn.setObjectName("pickerRow")
-            btn.setCheckable(True)
-            btn.setChecked(ident == cur)
-            btn.clicked += lambda *_a, sid=ident: self._pick_backend(sid)
-            self._model_list_l.addWidget(btn)
+            if ident.startswith("custom_"):
+                row_w = pya.QWidget(self._model_list_w)
+                rl = pya.QHBoxLayout(row_w)
+                rl.setContentsMargins(0, 0, 0, 0)
+                rl.setSpacing(3)
+                btn = pya.QPushButton(mark + model_display_name(spec), row_w)
+                btn.setObjectName("pickerRow")
+                btn.setCheckable(True)
+                btn.setChecked(ident == cur)
+                btn.clicked += lambda *_a, sid=ident: self._pick_backend(sid)
+                btn_ed = pya.QPushButton("改", row_w)
+                btn_ed.setObjectName("ghostBtn")
+                btn_ed.setToolTip("编辑此自定义接口的 URL / 模型 / 密钥")
+                try:
+                    btn_ed.setMaximumWidth(32)
+                except Exception:
+                    pass
+                btn_ed.clicked += lambda *_a, sid=ident: self._edit_custom_api(sid)
+                btn_del = pya.QPushButton("×", row_w)
+                btn_del.setObjectName("ghostBtn")
+                btn_del.setToolTip("删除此自定义接口")
+                try:
+                    btn_del.setMaximumWidth(28)
+                except Exception:
+                    pass
+                btn_del.clicked += lambda *_a, sid=ident: self._delete_custom_api(sid)
+                rl.addWidget(btn, 1)
+                rl.addWidget(btn_ed, 0)
+                rl.addWidget(btn_del, 0)
+                self._model_list_l.addWidget(row_w)
+            else:
+                btn = pya.QPushButton(mark + model_display_name(spec), self._model_list_w)
+                btn.setObjectName("pickerRow")
+                btn.setCheckable(True)
+                btn.setChecked(ident == cur)
+                btn.clicked += lambda *_a, sid=ident: self._pick_backend(sid)
+                self._model_list_l.addWidget(btn)
         show_eff = backend_supports_thinking(cur_spec)
         self._model_picker_split.setVisible(show_eff)
         self._model_picker_right.setVisible(show_eff)
@@ -656,6 +765,12 @@ class AgentChannelWidget(pya.QWidget):
 
     def _pick_backend(self, ident: str) -> None:
         self._backend_id = ident
+        try:
+            from access_policy import save_selected_backend
+
+            save_selected_backend(ident)
+        except Exception:
+            pass
         self._refresh_pills()
         self._hide_pickers()
         if self.client.backend_id != ident:
@@ -695,7 +810,59 @@ class AgentChannelWidget(pya.QWidget):
             self._backends = list_backends()
             self._pick_backend(ident)
 
-        show_add_custom_api_dialog(self, _on_saved, lambda msg: self._append_block({"kind": "error", "text": msg}))
+        show_add_custom_api_dialog(
+            self,
+            _on_saved,
+            lambda msg: self._append_block({"kind": "error", "text": msg}),
+            access_mode=self._access_mode,
+        )
+
+    def _edit_custom_api(self, ident: str) -> None:
+        self._hide_pickers()
+        existing = None
+        try:
+            from access_policy import load_custom_apis
+
+            for item in load_custom_apis():
+                if str(item.get("id") or "") == ident:
+                    existing = item
+                    break
+        except Exception:
+            existing = None
+
+        def _on_saved(saved_id: str) -> None:
+            self._backends = list_backends()
+            if self._backend_id == saved_id:
+                self.client.stop()
+                self._refresh_pills()
+                self._connect()
+            else:
+                self._pick_backend(saved_id)
+
+        show_add_custom_api_dialog(
+            self,
+            _on_saved,
+            lambda msg: self._append_block({"kind": "error", "text": msg}),
+            existing=existing,
+            access_mode=self._access_mode,
+        )
+
+    def _delete_custom_api(self, ident: str) -> None:
+        self._hide_pickers()
+        try:
+            from access_policy import delete_custom_api
+
+            if not delete_custom_api(ident):
+                return
+        except Exception:
+            return
+        self._backends = list_backends()
+        if self._backend_id == ident:
+            fallback = str((self._backends[default_backend_index()] or {}).get("id") or "deepseek")
+            self._pick_backend(fallback)
+        else:
+            self._refresh_pills()
+        self._append_block({"kind": "sys", "text": "已删除自定义模型接口"})
 
     # --- Connection & Canvas Sync ---
 
@@ -711,6 +878,9 @@ class AgentChannelWidget(pya.QWidget):
         port = _host_klink_port() or "8765"
         info_act = menu.addAction("klink 端口: %s" % port)
         info_act.setEnabled(False)
+        menu.addSeparator()
+        act_exp = menu.addAction("导出本次对话报告 (.md)")
+        act_exp.triggered += self._export_markdown_report
         menu.addSeparator()
         if self.client.running():
             act_recon = menu.addAction("重新连接")
@@ -809,8 +979,26 @@ class AgentChannelWidget(pya.QWidget):
             except Exception:
                 pass
             self.client.sync_context(layout_path=path, active_cell=cell, klink_port=port)
-            # If user opened/switched to a different GDS mid-session while idle, show a subtle notice
-            if self._has_messages and not self._working and path and path != prev_path and (prev_path or prev_has_view):
+            # When designer switches to a different GDS while idle, isolate timelines cleanly per GDS
+            if not self._working and path and prev_path and path != prev_path:
+                self.perm_card.setVisible(False)
+                self.ask_card.setVisible(False)
+                self.memory_bar.clear_all()
+                self._blocks = []
+                self._clear_feed_rows()
+                self._has_messages = False
+                self._agent_open = False
+                self._restore_transcript()
+                if not self._blocks:
+                    self.stage.setCurrentWidget(self.empty)
+                else:
+                    self._append_block(
+                        {
+                            "kind": "sys",
+                            "text": "已切换至版图：%s%s" % (Path(path).name, (" [%s]" % cell) if cell else ""),
+                        }
+                    )
+            elif self._has_messages and not self._working and path and path != prev_path and prev_has_view:
                 self._append_block(
                     {
                         "kind": "sys",
@@ -839,7 +1027,7 @@ class AgentChannelWidget(pya.QWidget):
     # --- Attachments & Paste ---
 
     def _pick_files(self, *_args) -> None:
-        filt = "文件 (*.md *.txt *.py *.drc *.json *.xml *.lym *.csv *.yml *.yaml *.png *.jpg *.jpeg *.webp *.bmp);;所有文件 (*.*)"
+        filt = "文件 (*.md *.txt *.py *.drc *.lydrc *.lyp *.lyt *.sp *.spice *.cir *.cdl *.json *.xml *.lym *.csv *.yml *.yaml *.png *.jpg *.jpeg *.webp *.bmp);;所有文件 (*.*)"
         start = str(Path(self.client.layout_path).parent) if self.client.layout_path else str(Path.home())
         try:
             res = pya.QFileDialog.getOpenFileNames(self, "导入参考文件或图片", start, filt)
@@ -928,6 +1116,57 @@ class AgentChannelWidget(pya.QWidget):
         self.input.setPlainText(text)
         self._send()
 
+    def _dismiss_slash_or_pickers(self) -> bool:
+        dismissed = False
+        try:
+            if self._slash_matches or (not qt_get(self.slash_box, "isHidden", True)):
+                self.slash_box.setVisible(False)
+                self._slash_matches = []
+                dismissed = True
+        except Exception:
+            pass
+        self._hide_pickers()
+        return dismissed
+
+    def _on_composer_text_changed(self, *_args) -> None:
+        raw = str(qt_get(self.input, "toPlainText", "") or "")
+        if not raw.startswith("/") or "\n" in raw or " " in raw:
+            if self._slash_matches or (not qt_get(self.slash_box, "isHidden", True)):
+                self.slash_box.setVisible(False)
+                self._slash_matches = []
+            return
+        q = raw.strip().lower()
+        matches = [c for c in SLASH_COMMANDS if c[0].startswith(q) or (len(q) > 1 and q[1:] in c[1].lower())]
+        self._slash_matches = matches[:7]
+        self._clear_layout(self.slash_lay)
+        if not self._slash_matches:
+            self.slash_box.setVisible(False)
+            return
+        hdr = pya.QLabel("快捷工程命令（点击执行，Enter 确认首位，Esc 收起）", self.slash_box)
+        hdr.setObjectName("pickerHeading")
+        self.slash_lay.addWidget(hdr)
+        for cmd, desc, kind, val in self._slash_matches:
+            btn = pya.QPushButton("%s   %s" % (cmd, desc), self.slash_box)
+            btn.setObjectName("pickerRow")
+            btn.clicked += lambda *_a, c=cmd, k=kind, v=val: self._execute_slash_command(c, k, v)
+            self.slash_lay.addWidget(btn)
+        self.slash_box.setVisible(True)
+
+    def _execute_slash_command(self, cmd: str, kind: str, val: str) -> None:
+        self.slash_box.setVisible(False)
+        self._slash_matches = []
+        self.input.record_history(cmd)
+        self.input.setPlainText("")
+        if kind == "action":
+            if val == "doctor":
+                self._open_doctor_dialog()
+            elif val == "export":
+                self._export_markdown_report()
+            elif val == "new":
+                self._new_conversation()
+            return
+        self._send_text(val)
+
     def _send(self) -> None:
         if self._working or self.client.busy:
             return
@@ -935,6 +1174,27 @@ class AgentChannelWidget(pya.QWidget):
         atts = list(self._attachments)
         if not text and not atts:
             return
+        # Resolve exact /command (or unique filtered slash match) before sending
+        if text.startswith("/") and not atts:
+            parts = text.split(None, 1)
+            head = parts[0].lower()
+            extra = parts[1].strip() if len(parts) > 1 else ""
+            exact = [c for c in SLASH_COMMANDS if c[0] == head]
+            chosen = exact[0] if exact else (self._slash_matches[0] if len(self._slash_matches) == 1 and not extra else None)
+            if chosen is not None:
+                cmd, _desc, kind, val = chosen
+                if kind == "action":
+                    self._execute_slash_command(cmd, kind, val)
+                    return
+                self.slash_box.setVisible(False)
+                self._slash_matches = []
+                self.input.record_history(text)
+                text = (val + ("\n补充要求：" + extra if extra else ""))
+        else:
+            if text:
+                self.input.record_history(text)
+        self.slash_box.setVisible(False)
+        self._slash_matches = []
         payload = text
         if atts:
             try:
@@ -1031,22 +1291,97 @@ class AgentChannelWidget(pya.QWidget):
             "revert_checkpoint": self._revert_checkpoint,
             "focus_bbox": self._focus_raw_bbox,
             "drc_auto_fix": self._trigger_drc_auto_fix,
+            "copy_agent": self._copy_agent_block,
             "retry": self._retry_last,
         }
+
+    def _copy_agent_block(self, block_id: str) -> None:
+        for idx, blk in enumerate(self._blocks):
+            if str(blk.get("id") or "") == block_id:
+                txt = str(blk.get("text") or "").strip()
+                if not txt:
+                    return
+                try:
+                    cb = pya.QApplication.clipboard()
+                    if cb is not None:
+                        cb.setText(txt)
+                except Exception:
+                    return
+                blk["copied"] = True
+                if idx < len(self._row_widgets):
+                    update_timeline_row(self._row_widgets[idx], blk, self._feed_width())
+                t = pya.QTimer()
+                t.setSingleShot(True)
+
+                def _reset(*_a, b=blk, bid=block_id):
+                    b["copied"] = False
+                    for j, cur_b in enumerate(self._blocks):
+                        if str(cur_b.get("id") or "") == bid and j < len(self._row_widgets):
+                            update_timeline_row(self._row_widgets[j], cur_b, self._feed_width())
+                            break
+
+                t.timeout += _reset
+                _HOLD["timers"].append(t)
+                t.start(1500)
+                return
 
     def _focus_raw_bbox(self, bbox_um: list[float]) -> None:
         if isinstance(bbox_um, list) and len(bbox_um) == 4:
             self.client.focus_bbox(bbox_um)
 
     def _trigger_drc_auto_fix(self) -> None:
-        if self._working:
+        if self._working or self.client.busy:
             return
-        self._send_text_direct("请针对刚才检出的 DRC 违例簇，按 drc_repair_plan → drc_apply_fix 闭环逐个修复并验证至 0 违例。")
+        self._send_text(
+            "请针对刚才检出的 DRC 违例簇，优先调用 drc_apply_fix(cluster_id='ALL') 执行有界批量闭环修复并验证至 0 违例；对跳过或子单元内的违例请给出明确说明。"
+        )
 
     def _send_text_direct(self, text: str) -> None:
+        self._send_text(text)
+
+    def _export_markdown_report(self, *_args) -> None:
+        if not self._blocks:
+            self._append_block({"kind": "sys", "text": "当前对话为空，暂无可导出的分析报告。"})
+            return
+        lp = _pya_layout_path() or self.client.layout_path or ""
+        stem = Path(lp).stem if lp and lp not in ("unsaved", "(未保存)") else "layout"
+        default_name = str(Path.home() / ("klayout_agent_report_%s.md" % stem))
         try:
-            self.input_edit.setPlainText(text)
-            self._send()
+            res = pya.QFileDialog.getSaveFileName(self, "导出对话与版图巡检报告 (.md)", default_name, "Markdown 文档 (*.md)")
+            out_path = res[0] if isinstance(res, tuple) else str(res or "")
+        except Exception:
+            return
+        if not out_path:
+            return
+        if not str(out_path).lower().endswith(".md"):
+            out_path = str(out_path) + ".md"
+        try:
+            from agent_core.session_store import render_transcript_markdown
+
+            md = render_transcript_markdown(self._blocks, layout_path=lp)
+            Path(out_path).write_text(md, encoding="utf-8")
+            self._append_block({"kind": "sys", "text": "📄 已导出对话与版图报告至：%s" % out_path})
+        except Exception as exc:
+            self._append_block({"kind": "error", "text": "导出报告失败：%s" % exc, "retry": False})
+
+    def _open_doctor_dialog(self, *_args) -> None:
+        self._hide_pickers()
+        open_doctor_dialog(
+            self,
+            self.client,
+            edit_mode=_pya_is_editable(),
+            klink_port=_host_klink_port() or self.client.klink_port,
+            layout_path=_pya_layout_path() or self.client.layout_path,
+            backend_id=self._backend_id,
+            access_mode=self._access_mode,
+            on_open_api_config=self._open_add_api,
+            on_status_updated=self._update_doctor_badge,
+        )
+
+    def _update_doctor_badge(self, overall: str) -> None:
+        mark = {"ok": "● 诊断", "warn": "● 诊断", "fail": "! 诊断"}.get(overall, "诊断")
+        try:
+            self.btn_doctor.setText(mark)
         except Exception:
             pass
 

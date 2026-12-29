@@ -11,6 +11,7 @@ from .registry import (
     ToolRegistry,
     ToolResult,
     parse_layer_spec,
+    resolve_layer_spec,
     snap_bbox,
     snap_um,
     union_bboxes,
@@ -19,12 +20,42 @@ from .registry import (
 SAFE_BASIC_PCELLS = frozenset({"CIRCLE", "DONUT", "ARC", "PIE", "TEXT", "ROUND_PATH", "STROKED_BOX", "STROKED_POLYGON"})
 
 
-def _normalize_shape_items(args: dict[str, Any], dbu: float) -> tuple[list[dict[str, Any]], list[str], Optional[list[float]]]:
+def _resolve_ld_str(raw: Any, ctx: Optional[ToolContext], *, datatype: Any = None, default: tuple[int, int] = (1, 0)) -> str:
+    """Resolve either numeric 'L/D' or physical tech layer name ('M1', 'VIA1') into 'L/D'."""
+    l_num, d_num = resolve_layer_spec(raw, datatype, ctx=ctx, default=default)
+    return "%d/%d" % (l_num, d_num)
+
+
+def _resolve_selection_bounds(ctx: ToolContext) -> tuple[Optional[list[float]], list[str]]:
+    """Query current KLayout canvas selection and return (union_bbox_um, resolved_layers_ld)."""
+    from .observe import summarize_selection
+
+    info = ctx.refresh_layout_meta() or {}
+    try:
+        ll = ctx.call_klink("layer.list", {}, 2.0) or {}
+        if isinstance(ll, dict) and isinstance(ll.get("layers"), list):
+            info = dict(info, layers=ll["layers"])
+    except Exception:
+        pass
+    sel = ctx.call_klink("selection.get", {"limit": 120}, 3.0) or {}
+    summ = summarize_selection(sel, dbu=ctx.dbu, live_info=info, tech_profile=ctx.tech_profile, max_items=120)
+    bb = summ.get("union_bbox_um")
+    lds: list[str] = []
+    for it in summ.get("items") or []:
+        ly = str(it.get("layer") or "").strip()
+        if ly and "/" in ly and ly not in lds:
+            lds.append(ly)
+    return bb, lds
+
+
+def _normalize_shape_items(
+    args: dict[str, Any], dbu: float, ctx: Optional[ToolContext] = None
+) -> tuple[list[dict[str, Any]], list[str], Optional[list[float]]]:
     items_out: list[dict[str, Any]] = []
     layers: set[str] = set()
     bboxes: list[list[float]] = []
 
-    default_l, default_d = parse_layer_spec(args.get("layer"), args.get("datatype"), default=(1, 0))
+    default_l, default_d = resolve_layer_spec(args.get("layer"), args.get("datatype"), ctx=ctx, default=(1, 0))
     raw_items = args.get("items")
 
     # Shorthand support: boxes_um or points_um directly on top-level args
@@ -57,9 +88,10 @@ def _normalize_shape_items(args: dict[str, Any], dbu: float) -> tuple[list[dict[
             kind = "box"
         elif kind == "poly":
             kind = "polygon"
-        l_num, d_num = parse_layer_spec(
+        l_num, d_num = resolve_layer_spec(
             raw.get("layer", args.get("layer")),
             raw.get("datatype", args.get("datatype")),
+            ctx=ctx,
             default=(default_l, default_d),
         )
         layers.add("%d/%d" % (l_num, d_num))
@@ -132,7 +164,7 @@ def _normalize_shape_items(args: dict[str, Any], dbu: float) -> tuple[list[dict[
 def _preview_draw_shapes(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
     cell = str(args.get("cell") or ctx.active_cell or "当前单元")
     try:
-        items, layers, bb = _normalize_shape_items(args, ctx.dbu)
+        items, layers, bb = _normalize_shape_items(args, ctx.dbu, ctx=ctx)
     except Exception as exc:
         return {"summary": "绘制图形预检失败：%s" % exc, "affected_cell": cell}
     return {
@@ -150,7 +182,7 @@ def _handle_draw_shapes(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     if not cell:
         return ToolResult.failure("无法确定目标单元，请先打开版图或通过 cell_manage 创建单元。")
     try:
-        items, layers, bb = _normalize_shape_items(args, ctx.dbu)
+        items, layers, bb = _normalize_shape_items(args, ctx.dbu, ctx=ctx)
     except Exception as exc:
         return ToolResult.failure("图形参数无效：%s" % exc)
     if ctx.checkpoint.writes_count + len(items) > ctx.max_writes:
@@ -365,10 +397,11 @@ def _handle_place_pcell(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         return ToolResult.failure("place_pcell 需要指定 pcell（如 CIRCLE, DONUT, ARC, TEXT, ROUND_PATH）")
 
     pc_params = dict(args.get("params") or {})
-    # Normalize layer parameter if provided as 'L/D' string or top-level layer
+    # Normalize layer parameter if provided as 'L/D' string, physical layer name ('M1'), or top-level layer
     if "layer" not in pc_params and args.get("layer") is not None:
-        l_num, d_num = parse_layer_spec(args.get("layer"), args.get("datatype"), default=(1, 0))
-        pc_params["layer"] = "%d/%d" % (l_num, d_num)
+        pc_params["layer"] = _resolve_ld_str(args.get("layer"), ctx, datatype=args.get("datatype"), default=(1, 0))
+    elif isinstance(pc_params.get("layer"), str) and "/" not in pc_params["layer"]:
+        pc_params["layer"] = _resolve_ld_str(pc_params["layer"], ctx, default=(1, 0))
 
     pos = args.get("position_um") or [0.0, 0.0]
     rpc_params: dict[str, Any] = {
@@ -433,11 +466,14 @@ def _handle_geometry_boolean(args: dict[str, Any], ctx: ToolContext) -> ToolResu
     op = str(args.get("op") or "").strip().lower()
     if op not in ("and", "or", "xor", "not"):
         return ToolResult.failure("op 必须是 and / or / xor / not")
-    la = str(args.get("layer_a") or "").strip()
-    lb = str(args.get("layer_b") or "").strip()
-    out_l = str(args.get("out_layer") or "").strip()
-    if not la or not lb:
-        return ToolResult.failure("geometry_boolean 需要 layer_a 和 layer_b（格式 'L/D'）")
+    raw_la = str(args.get("layer_a") or "").strip()
+    raw_lb = str(args.get("layer_b") or "").strip()
+    raw_out = str(args.get("out_layer") or "").strip()
+    if not raw_la or not raw_lb:
+        return ToolResult.failure("geometry_boolean 需要 layer_a 和 layer_b（支持 'L/D' 或工艺物理层名如 'M1'）")
+    la = _resolve_ld_str(raw_la, ctx)
+    lb = _resolve_ld_str(raw_lb, ctx)
+    out_l = _resolve_ld_str(raw_out, ctx) if raw_out else ""
     rpc_params: dict[str, Any] = {
         "a": {"cell": cell, "layer": la},
         "b": {"cell": str(args.get("cell_b") or cell), "layer": lb},
@@ -459,8 +495,9 @@ def _preview_edit_modify(args: dict[str, Any], ctx: ToolContext) -> dict[str, An
     action = str(args.get("action") or "")
     cell = str(args.get("cell") or ctx.active_cell or "当前单元")
     bb = args.get("bbox_um")
+    sel_note = "（作用于当前画布选区）" if args.get("use_selection") else ""
     return {
-        "summary": "版图修改：%s（单元 %s）" % (action, cell),
+        "summary": "版图修改：%s%s（单元 %s）" % (action, sel_note, cell),
         "affected_cell": cell,
         "preview_bbox_um": bb if isinstance(bb, list) and len(bb) == 4 else None,
     }
@@ -473,6 +510,23 @@ def _handle_edit_modify(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     if not cell:
         return ToolResult.failure("无法确定目标单元 cell")
 
+    # Optional `use_selection=True`: auto-populate bbox_um (and layers when omitted) from KLayout canvas selection!
+    sel_bbox: Optional[list[float]] = None
+    sel_layers: list[str] = []
+    if args.get("use_selection"):
+        sel_bbox, sel_layers = _resolve_selection_bounds(ctx)
+        if sel_bbox is None:
+            return ToolResult.failure("当前 KLayout 画布没有选中对象，请先框选目标图形/实例或显式传入 bbox_um。")
+
+    eff_bbox = [float(v) for v in args["bbox_um"]] if isinstance(args.get("bbox_um"), (list, tuple)) and len(args["bbox_um"]) == 4 else sel_bbox
+    eff_layers: Optional[list[str]] = None
+    if isinstance(args.get("layers"), list) and args["layers"]:
+        eff_layers = [_resolve_ld_str(x, ctx) for x in args["layers"]]
+    elif args.get("layer") is not None:
+        eff_layers = [_resolve_ld_str(args.get("layer"), ctx, datatype=args.get("datatype"))]
+    elif sel_layers and action in ("transform_shapes", "delete_shapes"):
+        eff_layers = list(sel_layers)
+
     if action == "transform_shapes":
         params: dict[str, Any] = {"cell": cell}
         if args.get("move_um"):
@@ -481,14 +535,20 @@ def _handle_edit_modify(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
             params["rotation"] = float(args["rotation"])
         if args.get("mirror"):
             params["mirror"] = True
-        if args.get("layers"):
-            params["layers"] = [str(x) for x in args["layers"]]
-        if args.get("bbox_um"):
-            params["bbox_um"] = [float(v) for v in args["bbox_um"]]
+        if eff_layers:
+            params["layers"] = eff_layers
+        if eff_bbox:
+            params["bbox_um"] = eff_bbox
         if "layers" not in params and "bbox_um" not in params:
-            return ToolResult.failure("transform_shapes 必须指定 layers 或 bbox_um 以防误动整张单元。")
+            return ToolResult.failure("transform_shapes 必须指定 layers、bbox_um 或 use_selection=true 以防误动整张单元。")
         res = ctx.call_klink("shape.transform", params) or {}
-        return ToolResult.success(res, "已变换 %s 中的图形" % cell, writes=1, undo_steps=1)
+        return ToolResult.success(
+            res,
+            "已变换 %s 中的图形%s" % (cell, "（当前选区）" if args.get("use_selection") else ""),
+            writes=1,
+            undo_steps=1,
+            written_bboxes=[eff_bbox] if eff_bbox else [],
+        )
 
     if action == "transform_instances":
         params = {"parent": cell}
@@ -500,38 +560,51 @@ def _handle_edit_modify(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
             params["mirror"] = True
         if args.get("child"):
             params["child"] = str(args["child"])
-        if args.get("bbox_um"):
-            params["bbox_um"] = [float(v) for v in args["bbox_um"]]
+        if eff_bbox:
+            params["bbox_um"] = eff_bbox
         if "child" not in params and "bbox_um" not in params:
-            return ToolResult.failure("transform_instances 必须指定 child 或 bbox_um。")
+            return ToolResult.failure("transform_instances 必须指定 child、bbox_um 或 use_selection=true。")
         res = ctx.call_klink("instance.transform", params) or {}
-        return ToolResult.success(res, "已变换 %s 中的子实例" % cell, writes=1, undo_steps=1)
+        return ToolResult.success(
+            res,
+            "已变换 %s 中的子实例%s" % (cell, "（当前选区）" if args.get("use_selection") else ""),
+            writes=1,
+            undo_steps=1,
+            written_bboxes=[eff_bbox] if eff_bbox else [],
+        )
 
     if action == "change_layer":
-        fl = str(args.get("from_layer") or "").strip()
-        tl = str(args.get("to_layer") or "").strip()
-        if not fl or not tl:
-            return ToolResult.failure("change_layer 需要 from_layer 与 to_layer（格式 'L/D'）")
+        raw_fl = str(args.get("from_layer") or "").strip()
+        if not raw_fl and len(sel_layers) == 1:
+            raw_fl = sel_layers[0]
+        raw_tl = str(args.get("to_layer") or "").strip()
+        if not raw_fl or not raw_tl:
+            return ToolResult.failure("change_layer 需要 from_layer（或单层选区）与 to_layer（支持 'L/D' 或物理层名如 'M2'）")
+        fl = _resolve_ld_str(raw_fl, ctx)
+        tl = _resolve_ld_str(raw_tl, ctx)
         params = {"cell": cell, "from_layer": fl, "to_layer": tl}
-        if args.get("bbox_um"):
-            params["bbox_um"] = [float(v) for v in args["bbox_um"]]
+        if eff_bbox:
+            params["bbox_um"] = eff_bbox
         res = ctx.call_klink("shape.change_layer", params) or {}
-        return ToolResult.success(res, "已将 %s 从 %s 换层至 %s" % (cell, fl, tl), writes=1, undo_steps=1, touched_layers=[tl])
+        return ToolResult.success(
+            res,
+            "已将 %s 从 %s 换层至 %s%s" % (cell, fl, tl, "（当前选区）" if args.get("use_selection") else ""),
+            writes=1,
+            undo_steps=1,
+            touched_layers=[tl],
+            written_bboxes=[eff_bbox] if eff_bbox else [],
+        )
 
     if action == "delete_shapes":
         params = {"cell": cell, "dry_run": bool(args.get("dry_run", False))}
-        if args.get("layers"):
-            params["layers"] = [str(x) for x in args["layers"]]
-        elif args.get("layer") is not None:
-            l_num, d_num = parse_layer_spec(args.get("layer"), args.get("datatype"), default=(1, 0))
-            params["layer"] = l_num
-            params["datatype"] = d_num
+        if eff_layers:
+            params["layers"] = eff_layers
         elif args.get("all_layers"):
             params["all_layers"] = True
         else:
-            return ToolResult.failure("delete_shapes 需指定 layer/layers（或显式 all_layers=true）以防误删")
-        if args.get("bbox_um"):
-            params["bbox_um"] = [float(v) for v in args["bbox_um"]]
+            return ToolResult.failure("delete_shapes 需指定 layer/layers、use_selection=true（或显式 all_layers=true）以防误删")
+        if eff_bbox:
+            params["bbox_um"] = eff_bbox
         res = ctx.call_klink("shape.delete", params) or {}
         return ToolResult.success(
             res,
@@ -544,11 +617,11 @@ def _handle_edit_modify(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         params = {"parent": cell, "dry_run": bool(args.get("dry_run", False))}
         if args.get("child"):
             params["child"] = str(args["child"])
-        if args.get("bbox_um"):
-            params["bbox_um"] = [float(v) for v in args["bbox_um"]]
+        if eff_bbox:
+            params["bbox_um"] = eff_bbox
         if "child" not in params and "bbox_um" not in params:
             if not args.get("all"):
-                return ToolResult.failure("delete_instances 需指定 child 或 bbox_um（或显式 all=true）")
+                return ToolResult.failure("delete_instances 需指定 child、bbox_um、use_selection=true（或显式 all=true）")
             params["all"] = True
         res = ctx.call_klink("instance.delete", params) or {}
         return ToolResult.success(
@@ -558,7 +631,238 @@ def _handle_edit_modify(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
             undo_steps=0 if params["dry_run"] else 1,
         )
 
+    if action == "cell_flatten":
+        params = {
+            "cell": cell,
+            "levels": int(args.get("levels") if args.get("levels") is not None else -1),
+            "prune": bool(args.get("prune", False)),
+            "dry_run": bool(args.get("dry_run", False)),
+        }
+        res = ctx.call_klink("cell.flatten", params) or {}
+        return ToolResult.success(
+            res,
+            "已%s打平单元 %s（levels=%s）" % ("预检" if params["dry_run"] else "", cell, params["levels"]),
+            writes=0 if params["dry_run"] else 1,
+            undo_steps=0 if params["dry_run"] else 1,
+        )
+
     return ToolResult.failure("未知的 edit_modify action：%s" % action)
+
+
+def _preview_fill_region(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
+    cell = str(args.get("cell") or ctx.active_cell or "当前单元")
+    fc = str(args.get("fill_cell") or (args.get("auto_tile") or {}).get("cell_name") or "自动虚拟金属块")
+    bb = None
+    if isinstance(args.get("boxes_um"), list) and args["boxes_um"]:
+        bb = union_bboxes([list(b) for b in args["boxes_um"] if isinstance(b, (list, tuple)) and len(b) == 4])
+    return {
+        "summary": "在 %s 使用填充单元 `%s` 执行 KLayout 原生区域平铺/Dummy Fill（1 步可撤销）" % (cell, fc),
+        "affected_cell": cell,
+        "preview_bbox_um": bb,
+    }
+
+
+def _handle_fill_region(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    """Wrap KLayout's native `pya.Cell#fill_region` (via `klink` `cell.fill_region`) for dummy fill & tiling."""
+    ctx.refresh_layout_meta()
+    cell = ctx.resolve_cell(args.get("cell"))
+    if not cell:
+        return ToolResult.failure("无法确定目标单元 cell。")
+
+    fill_cell = str(args.get("fill_cell") or "").strip()
+    auto_tile = args.get("auto_tile") if isinstance(args.get("auto_tile"), dict) else None
+    created_cells: list[str] = []
+    touched_layers: list[str] = []
+    undo_steps = 0
+
+    if not fill_cell and auto_tile is not None:
+        w = snap_um(float(auto_tile.get("width_um") or 2.0), ctx.dbu)
+        h = snap_um(float(auto_tile.get("height_um") or w), ctx.dbu)
+        if w <= 0 or h <= 0:
+            return ToolResult.failure("auto_tile 的 width_um / height_um 必须大于 0。")
+        tile_ld = _resolve_ld_str(auto_tile.get("layer") or "1/0", ctx, datatype=auto_tile.get("datatype"))
+        l_num, d_num = parse_layer_spec(tile_ld)
+        cname = str(auto_tile.get("cell_name") or ("DUMMY_%d_%d_%.2gx%.2g" % (l_num, d_num, w, h))).strip()
+        cname = "".join(ch if (ch.isalnum() or ch in ("_", "-")) else "_" for ch in cname)
+        existing_cells: set[str] = set()
+        try:
+            cl = ctx.call_klink("cell.list", {"limit": 500}, 2.0) or {}
+            for c_item in cl.get("cells") or []:
+                if isinstance(c_item, dict) and c_item.get("name"):
+                    existing_cells.add(str(c_item["name"]))
+                elif isinstance(c_item, str):
+                    existing_cells.add(c_item)
+        except Exception:
+            pass
+        if cname in existing_cells and not auto_tile.get("cell_name"):
+            base_c = cname
+            n = 2
+            while ("%s_%d" % (base_c, n)) in existing_cells:
+                n += 1
+            cname = "%s_%d" % (base_c, n)
+        if cname not in existing_cells:
+            ctx.call_klink("cell.create", {"name": cname})
+            ctx.call_klink("layer.ensure", {"layer": l_num, "datatype": d_num})
+            ctx.call_klink(
+                "shape.insert_many",
+                {"cell": cname, "items": [{"kind": "box", "layer": l_num, "datatype": d_num, "bbox_um": [0.0, 0.0, w, h]}]},
+            )
+            created_cells.append(cname)
+            touched_layers.append(tile_ld)
+            undo_steps += 2
+        fill_cell = cname
+
+    if not fill_cell:
+        return ToolResult.failure("fill_region 需要指定已有 fill_cell，或提供 auto_tile={layer, width_um, height_um} 自动生成虚拟填充子单元。")
+
+    rpc_params: dict[str, Any] = {"cell": cell, "fill_cell": fill_cell}
+    boxes = list(args.get("boxes_um") or [])
+    if args.get("use_selection") and not boxes:
+        sel_bb, _ = _resolve_selection_bounds(ctx)
+        if sel_bb:
+            boxes.append(sel_bb)
+    if boxes:
+        rpc_params["boxes_um"] = [snap_bbox([float(v) for v in b], ctx.dbu) for b in boxes if isinstance(b, (list, tuple)) and len(b) == 4]
+    if isinstance(args.get("polygons_um"), list) and args["polygons_um"]:
+        rpc_params["polygons_um"] = args["polygons_um"]
+    if isinstance(args.get("circles_um"), list) and args["circles_um"]:
+        rpc_params["circles_um"] = args["circles_um"]
+    if isinstance(args.get("region_layers"), list) and args["region_layers"]:
+        rpc_params["region_layers"] = [_resolve_ld_str(x, ctx) for x in args["region_layers"]]
+    if not any(k in rpc_params for k in ("boxes_um", "polygons_um", "circles_um", "region_layers")):
+        return ToolResult.failure("fill_region 需要提供填充区域：boxes_um / polygons_um / circles_um / region_layers 或 use_selection=true。")
+
+    if isinstance(args.get("exclude_layers"), list) and args["exclude_layers"]:
+        rpc_params["exclude_layers"] = [_resolve_ld_str(x, ctx) for x in args["exclude_layers"]]
+    if args.get("exclude_margin_um") is not None:
+        rpc_params["exclude_margin_um"] = max(0.0, float(args["exclude_margin_um"]))
+    if isinstance(args.get("fc_bbox_um"), (list, tuple)) and len(args["fc_bbox_um"]) == 4:
+        rpc_params["fc_bbox_um"] = snap_bbox([float(v) for v in args["fc_bbox_um"]], ctx.dbu)
+    row_step: Optional[list[float]] = None
+    col_step: Optional[list[float]] = None
+    if isinstance(args.get("row_step_um"), (list, tuple)) and len(args["row_step_um"]) == 2:
+        row_step = [snap_um(float(args["row_step_um"][0]), ctx.dbu), snap_um(float(args["row_step_um"][1]), ctx.dbu)]
+    if isinstance(args.get("column_step_um"), (list, tuple)) and len(args["column_step_um"]) == 2:
+        col_step = [snap_um(float(args["column_step_um"][0]), ctx.dbu), snap_um(float(args["column_step_um"][1]), ctx.dbu)]
+    # Friendly shorthand: pitch_x_um / pitch_y_um -> KLayout row_step (+X) & column_step (+Y)
+    if row_step is None and args.get("pitch_x_um") is not None:
+        px = snap_um(float(args["pitch_x_um"]), ctx.dbu)
+        if px > 0:
+            row_step = [px, 0.0]
+    if col_step is None and args.get("pitch_y_um") is not None:
+        py = snap_um(float(args["pitch_y_um"]), ctx.dbu)
+        if py > 0:
+            col_step = [0.0, py]
+    # KLayout Cell.fill_region requires row_step.x > 0 and column_step.y > 0; auto-swap if caller inverted row/col axes
+    if row_step is not None and col_step is not None:
+        if row_step[0] <= 0 and row_step[1] > 0 and col_step[0] > 0 and col_step[1] <= 0:
+            row_step, col_step = col_step, row_step
+    if row_step is not None:
+        rpc_params["row_step_um"] = row_step
+    if col_step is not None:
+        rpc_params["column_step_um"] = col_step
+    if isinstance(args.get("origin_um"), (list, tuple)) and len(args["origin_um"]) == 2:
+        rpc_params["origin_um"] = [snap_um(float(args["origin_um"][0]), ctx.dbu), snap_um(float(args["origin_um"][1]), ctx.dbu)]
+
+    res = ctx.call_klink("cell.fill_region", rpc_params, timeout=45.0) or {}
+    undo_steps += 1
+    placed = int(res.get("placed") or 0)
+    rem_area = float(res.get("remaining_area_um2") or 0.0)
+    written_bbs = list(rpc_params.get("boxes_um") or [])
+    summary = "已在 %s 使用 `%s` 铺设 %d 颗填充单元（剩余未覆盖面积 %.1f µm²）" % (cell, fill_cell, placed, rem_area)
+    return ToolResult.success(
+        {"ok": True, "fill_cell": fill_cell, **res},
+        summary,
+        writes=max(1, placed),
+        undo_steps=undo_steps,
+        created_cells=created_cells,
+        touched_layers=touched_layers,
+        written_bboxes=written_bbs,
+    )
+
+
+def _preview_layout_import(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
+    path = str(args.get("path") or "").strip()
+    action = str(args.get("action") or "inspect").strip().lower()
+    conflict = str(args.get("on_conflict") or "rename").strip().lower()
+    from pathlib import Path
+
+    fname = Path(path).name if path else "目标文件"
+    if action == "inspect":
+        return {"summary": "只读检视外部版图文件 `%s`（不修改当前画布）" % fname}
+    return {
+        "summary": "将外部版图 `%s` 合并导入当前活动版图（冲突策略：%s，1 步可撤）" % (fname, conflict),
+        "affected_cell": ctx.active_cell or "当前版图",
+    }
+
+
+def _handle_layout_import(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    """Inspect (`layout.file_info`) or merge (`layout.import_file`) an external GDS/OASIS file."""
+    from pathlib import Path
+
+    action = str(args.get("action") or "inspect").strip().lower()
+    raw_path = str(args.get("path") or "").strip().strip('"')
+    if not raw_path:
+        return ToolResult.failure("layout_import 需要提供外部版图文件路径 path。")
+
+    p = Path(raw_path).expanduser()
+    if not p.is_absolute() and ctx.layout_path:
+        cand = Path(ctx.layout_path).parent / p
+        if cand.is_file():
+            p = cand
+    abs_path = str(p.resolve()) if p.exists() else str(p)
+
+    if action == "inspect":
+        detail = str(args.get("detail") or "summary").strip().lower()
+        if detail not in ("summary", "counts"):
+            detail = "summary"
+        res = ctx.call_klink("layout.file_info", {"path": abs_path, "detail": detail}, timeout=30.0) or {}
+        tops = res.get("top_cells") or []
+        layers = res.get("layers") or []
+        return ToolResult.success(
+            res,
+            "已无污染检视 `%s`（dbu=%s，%d 单元，%d 图层，顶层：%s）"
+            % (Path(abs_path).name, res.get("dbu"), int(res.get("cells_total") or 0), len(layers), ", ".join(tops[:4]) or "-"),
+        )
+
+    if action == "merge":
+        conflict = str(args.get("on_conflict") or "rename").strip().lower()
+        if conflict not in ("rename", "add", "overwrite", "skip"):
+            return ToolResult.failure("on_conflict 必须是 rename / add / overwrite / skip")
+        rpc_params: dict[str, Any] = {
+            "path": abs_path,
+            "on_conflict": conflict,
+            "create_other_layers": bool(args.get("create_other_layers", True)),
+        }
+        raw_map = args.get("layer_map")
+        if isinstance(raw_map, list) and raw_map:
+            norm_map = []
+            for idx, ent in enumerate(raw_map):
+                if not isinstance(ent, dict) or not ent.get("from") or not ent.get("to"):
+                    return ToolResult.failure("layer_map[%d] 需要 {from, to}" % idx)
+                norm_map.append(
+                    {
+                        "from": _resolve_ld_str(ent["from"], ctx),
+                        "to": _resolve_ld_str(ent["to"], ctx),
+                    }
+                )
+            rpc_params["layer_map"] = norm_map
+
+        res = ctx.call_klink("layout.import_file", rpc_params, timeout=45.0) or {}
+        added = int(res.get("cells_added") or 0)
+        new_cells = [str(c) for c in (res.get("new_cells") or [])]
+        new_layers = [str(ly) for ly in (res.get("layers_added") or [])]
+        return ToolResult.success(
+            {"ok": True, **res},
+            "已合并导入 `%s`：新增 %d 单元（%s），冲突策略=%s（1 步可撤）"
+            % (Path(abs_path).name, added, ", ".join(new_cells[:5]) or "无新增", conflict),
+            writes=max(1, added),
+            undo_steps=1,
+            created_cells=new_cells[:20],
+            touched_layers=new_layers,
+        )
+
+    return ToolResult.failure("未知的 layout_import action：%s（支持 inspect / merge）" % action)
 
 
 def _handle_port_anchor_mark(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
@@ -594,7 +898,7 @@ def _handle_port_anchor_mark(args: dict[str, Any], ctx: ToolContext) -> ToolResu
             "port_type": str(args.get("port_type") or "electrical"),
         }
         if args.get("target_layer"):
-            params["target_layer"] = str(args["target_layer"])
+            params["target_layer"] = _resolve_ld_str(args["target_layer"], ctx)
         res = ctx.call_klink("port.mark", params) or {}
         return ToolResult.success(res, "已在 %s 标记端口 `%s`" % (cell, params["name"]), writes=1, undo_steps=1)
     if action == "list_ports":
@@ -747,8 +1051,11 @@ def register_tools(registry: ToolRegistry) -> None:
     registry.register(
         ToolDef(
             name="edit_modify",
-            title="平移/换层/删除图形或实例",
-            description="修改已有版图对象：transform_shapes、transform_instances、change_layer、delete_shapes、delete_instances。所有操作可撤销。",
+            title="平移/换层/删除/打平图形或实例",
+            description=(
+                "修改已有版图对象：transform_shapes、transform_instances、change_layer、delete_shapes、"
+                "delete_instances、cell_flatten。支持工艺物理层名（如 'M1'）与 use_selection=true 直接就地修改画布当前选中对象，所有操作可撤销。"
+            ),
             parameters={
                 "type": "object",
                 "required": ["action"],
@@ -761,12 +1068,14 @@ def register_tools(registry: ToolRegistry) -> None:
                             "change_layer",
                             "delete_shapes",
                             "delete_instances",
+                            "cell_flatten",
                         ],
                     },
+                    "use_selection": {"type": "boolean", "description": "设为 true 直接作用于 KLayout 画布当前框选对象"},
                     "cell": {"type": "string"},
                     "child": {"type": "string"},
                     "layers": {"type": "array", "items": {"type": "string"}},
-                    "layer": {"description": "单层 'L/D'"},
+                    "layer": {"description": "单层 'L/D' 或物理层名"},
                     "datatype": {"type": "integer"},
                     "all_layers": {"type": "boolean"},
                     "all": {"type": "boolean"},
@@ -776,6 +1085,8 @@ def register_tools(registry: ToolRegistry) -> None:
                     "move_um": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
                     "rotation": {"type": "number"},
                     "mirror": {"type": "boolean"},
+                    "levels": {"type": "integer", "description": "cell_flatten 展开层级（-1 表示全部展开）"},
+                    "prune": {"type": "boolean", "description": "cell_flatten 后是否清理未引用子单元"},
                     "dry_run": {"type": "boolean"},
                 },
             },
@@ -785,6 +1096,93 @@ def register_tools(registry: ToolRegistry) -> None:
             else RISK_MUTATE,
             handler=_handle_edit_modify,
             preview=_preview_edit_modify,
+        )
+    )
+    registry.register(
+        ToolDef(
+            name="fill_region",
+            title="区域平铺与虚拟金属填充 (Dummy Fill)",
+            description=(
+                "调用 KLayout 原生 Fill Utility (`cell.fill_region`) 在指定区域（boxes_um/polygons_um/circles_um/region_layers 或当前选区）"
+                "按阵列铺设填充单元（支持 exclude_layers 与 exclude_margin_um 自动避让已有电路，支持 auto_tile 自动建虚拟金属子单元，单步可撤销）。"
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "cell": {"type": "string", "description": "目标父单元名（默认当前活动单元）"},
+                    "fill_cell": {"type": "string", "description": "已有填充子单元名"},
+                    "auto_tile": {
+                        "type": "object",
+                        "description": "若尚未建填充子单元，可传 {layer:'M1', width_um:2.0, height_um:2.0, cell_name:'DUMMY_M1'} 自动生成",
+                        "properties": {
+                            "layer": {"type": "string"},
+                            "width_um": {"type": "number"},
+                            "height_um": {"type": "number"},
+                            "cell_name": {"type": "string"},
+                        },
+                    },
+                    "use_selection": {"type": "boolean", "description": "设为 true 使用当前画布选区外框作为填充区域"},
+                    "boxes_um": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}},
+                    "polygons_um": {"type": "array"},
+                    "circles_um": {"type": "array"},
+                    "region_layers": {"type": "array", "items": {"type": "string"}},
+                    "exclude_layers": {"type": "array", "items": {"type": "string"}, "description": "自动避让的已有电路图层（支持物理层名）"},
+                    "exclude_margin_um": {"type": "number", "description": "相对避让层的安全隔离间隙 µm"},
+                    "pitch_x_um": {"type": "number", "description": "快捷水平步距 µm（自动映射为 row_step_um=[pitch_x, 0]）"},
+                    "pitch_y_um": {"type": "number", "description": "快捷垂直步距 µm（自动映射为 column_step_um=[0, pitch_y]）"},
+                    "row_step_um": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2, "description": "同行水平步进向量 [dx, dy]（KLayout 要求 dx > 0，如 [4, 0]）"},
+                    "column_step_um": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2, "description": "同列垂直步进向量 [dx, dy]（KLayout 要求 dy > 0，如 [0, 4]）"},
+                    "fc_bbox_um": {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4},
+                    "origin_um": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+                },
+            },
+            risk=RISK_MUTATE,
+            handler=_handle_fill_region,
+            preview=_preview_fill_region,
+        )
+    )
+    registry.register(
+        ToolDef(
+            name="layout_import",
+            title="检视或合并外部 IP/库版图 (GDS/OAS)",
+            description=(
+                "外部 GDS/OASIS 库文件导入工作流："
+                "action='inspect' 调用 `layout.file_info` 在不污染当前画布的前提下检视外部文件的单元列表、图层、DBU 与外框；"
+                "action='merge' 调用 `layout.import_file` 将外部 IP/焊盘库合并到当前活动版图（支持 on_conflict=rename|skip|overwrite|add、"
+                "layer_map 读入重映射及物理层名如 'M1'，1 步可撤销）。"
+            ),
+            parameters={
+                "type": "object",
+                "required": ["path"],
+                "properties": {
+                    "action": {"type": "string", "enum": ["inspect", "merge"], "default": "inspect"},
+                    "path": {"type": "string", "description": "外部 .gds / .oas 文件路径（支持绝对路径或相对当前版图目录的路径）"},
+                    "detail": {"type": "string", "enum": ["summary", "counts"], "default": "summary", "description": "仅 inspect：是否按层统计图形类型数量"},
+                    "on_conflict": {
+                        "type": "string",
+                        "enum": ["rename", "skip", "overwrite", "add"],
+                        "default": "rename",
+                        "description": "仅 merge：同名单元冲突策略（默认 rename 防覆盖）",
+                    },
+                    "layer_map": {
+                        "type": "array",
+                        "description": "仅 merge：读入图层映射 [{from: '1/0', to: 'M1'}, ...]",
+                        "items": {
+                            "type": "object",
+                            "required": ["from", "to"],
+                            "properties": {
+                                "from": {"type": "string"},
+                                "to": {"type": "string"},
+                            },
+                        },
+                    },
+                    "create_other_layers": {"type": "boolean", "default": True, "description": "仅 merge：是否保留未在 layer_map 中列出的其余图层"},
+                },
+            },
+            risk=RISK_MUTATE,
+            risk_resolver=lambda a: RISK_READ if str(a.get("action") or "inspect").strip().lower() == "inspect" else RISK_MUTATE,
+            handler=_handle_layout_import,
+            preview=_preview_layout_import,
         )
     )
     registry.register(

@@ -315,6 +315,33 @@ class MemoryDrawerDialog(pya.QDialog):
                 on_done(mstore.export_memory_bundle(Path(str(req.get("path") or ""))))
             elif action == "import":
                 on_done(mstore.import_memory_bundle(Path(str(req.get("path") or ""))))
+            elif action == "export_team_pack":
+                tid = str(req.get("techId") or self._selected_tech_id or "")
+                on_done(mstore.export_team_tech_pack(tid, Path(str(req.get("path") or ""))))
+            elif action == "import_team_pack":
+                on_done(
+                    mstore.import_team_tech_pack(
+                        Path(str(req.get("path") or "")),
+                        target_tech_id=str(req.get("targetTechId") or ""),
+                    )
+                )
+            elif action == "init_team_dir":
+                from agent_core.memory.store import scaffold_project_team_dir
+
+                tid = str(req.get("techId") or self._selected_tech_id or "")
+                entries_payload = [
+                    {"title": e.title, "content": e.content}
+                    for e in (mstore.list_entries(scope=SCOPE_TECH, scope_id=tid) if tid else [])
+                    if e.state == STATE_CONFIRMED
+                ]
+                on_done(
+                    scaffold_project_team_dir(
+                        Path(str(req.get("projectDir") or "")),
+                        label=str(req.get("label") or ""),
+                        tech_entries=entries_payload,
+                        overwrite=bool(req.get("overwrite", False)),
+                    )
+                )
             elif action == "rescan_tech":
                 from agent_core.knowledge.tech_ingest import discover_and_ingest_tech
 
@@ -462,6 +489,27 @@ class MemoryDrawerDialog(pya.QDialog):
         bar.addWidget(btn_rescan)
         bar.addWidget(btn_rename)
         lay.addLayout(bar)
+
+        team_bar = pya.QHBoxLayout()
+        team_bar.setSpacing(6)
+        team_hint = pya.QLabel("团队共享（仅含当前工艺层表、已确认避坑规则与工艺技能，绝不含密钥与个人记录）：", w)
+        plain_label(team_hint, "QLabel { color:#71717A; background:transparent; }", px=11)
+        team_hint.setWordWrap(True)
+        btn_exp_team = pya.QPushButton("导出团队工艺包 (.zip)", w)
+        btn_exp_team.setObjectName("memGhostBtn")
+        btn_exp_team.clicked += self._export_team_pack
+        btn_imp_team = pya.QPushButton("导入团队工艺包 (.zip)", w)
+        btn_imp_team.setObjectName("memGhostBtn")
+        btn_imp_team.clicked += self._import_team_pack
+        btn_init_dir = pya.QPushButton("初始化工程规范目录", w)
+        btn_init_dir.setObjectName("memGhostBtn")
+        btn_init_dir.setToolTip("在团队 Git 工程根目录生成 .klayout-agent/（含 team_rules.md、team_pack.json 与示例技能）")
+        btn_init_dir.clicked += self._init_team_project_dir
+        team_bar.addWidget(team_hint, 1)
+        team_bar.addWidget(btn_exp_team)
+        team_bar.addWidget(btn_imp_team)
+        team_bar.addWidget(btn_init_dir)
+        lay.addLayout(team_bar)
 
         self.tech_ingest_lbl = pya.QLabel("", w)
         plain_label(self.tech_ingest_lbl, "QLabel { color:#3F3F46; background:#F3F1EB; border:1px solid #E2DFD6; border-radius:8px; padding:6px 10px; }", px=12)
@@ -715,11 +763,13 @@ class MemoryDrawerDialog(pya.QDialog):
         st_lbl, st_color = state_map.get(st, (st, "#71717A"))
 
         hrow = pya.QHBoxLayout()
+        prov_tag = " · 团队规范" if str(entry.get("provenance") or "") == "team_pack" else ""
         head = pya.QLabel(
-            "[%s·%s]  %s"
+            "[%s·%s%s]  %s"
             % (
                 scope_map.get(str(entry.get("scope") or ""), ""),
                 kind_map.get(str(entry.get("kind") or ""), ""),
+                prov_tag,
                 str(entry.get("title") or ""),
             ),
             card,
@@ -1002,6 +1052,31 @@ class MemoryDrawerDialog(pya.QDialog):
         else:
             self._set_notice("保存失败：%s" % res.get("error", ""), ok=False)
 
+    def _init_team_project_dir(self, *_args) -> None:
+        start = str(Path(self._layout_path).parent) if self._layout_path else str(Path.home())
+        try:
+            chosen = pya.QFileDialog.getExistingDirectory(self, "选择要初始化 .klayout-agent/ 的团队工程根目录", start)
+            proj_dir = chosen[0] if isinstance(chosen, tuple) else str(chosen or "")
+        except Exception:
+            return
+        if not proj_dir:
+            return
+        lbl = ""
+        try:
+            lbl = str(qt_get(self.tech_combo, "currentText", "") or "").split(" (", 1)[0].strip()
+        except Exception:
+            lbl = ""
+        self._call_backend(
+            "init_team_dir",
+            {"projectDir": proj_dir, "techId": self._selected_tech_id, "label": lbl},
+            lambda r: self._set_notice(
+                "已初始化 %s（新建 %d 份规范模板，可直接提交至团队 Git）" % (r.get("dir"), len(r.get("created") or []))
+                if r.get("ok")
+                else ("初始化失败：%s" % r.get("error", "")),
+                ok=bool(r.get("ok")),
+            ),
+        )
+
     def _rescan_current_tech(self, *_args) -> None:
         def _after_rescan(r: dict[str, Any]) -> None:
             if not r.get("ok"):
@@ -1020,6 +1095,58 @@ class MemoryDrawerDialog(pya.QDialog):
             )
 
         self._call_backend("rescan_tech", {"techId": self._selected_tech_id}, _after_rescan)
+
+    def _export_team_pack(self, *_args) -> None:
+        if not self._selected_tech_id:
+            self._set_notice("请先打开 GDS 或扫描工艺文件以选定工艺域", ok=False)
+            return
+        default_name = str(Path.home() / ("klayout_team_tech_%s.zip" % self._selected_tech_id[:16]))
+        try:
+            res = pya.QFileDialog.getSaveFileName(self, "导出当前工艺团队分享包 (.zip，不含密钥)", default_name, "Zip 归档 (*.zip)")
+            path = res[0] if isinstance(res, tuple) else str(res or "")
+        except Exception:
+            return
+        if not path:
+            return
+        if not str(path).lower().endswith(".zip"):
+            path = str(path) + ".zip"
+        self._call_backend(
+            "export_team_pack",
+            {"techId": self._selected_tech_id, "path": path},
+            lambda r: self._set_notice(
+                "已导出团队工艺包「%s」（%d 条规范 / %d 个技能）"
+                % (str(r.get("label") or ""), int(r.get("entries", 0)), int(r.get("skills", 0)))
+                if r.get("ok")
+                else ("导出失败：%s" % r.get("error", "")),
+                ok=bool(r.get("ok")),
+            ),
+        )
+
+    def _import_team_pack(self, *_args) -> None:
+        try:
+            res = pya.QFileDialog.getOpenFileName(self, "导入团队工艺共享包 (.zip)", str(Path.home()), "Zip 归档 (*.zip)")
+            path = res[0] if isinstance(res, tuple) else str(res or "")
+        except Exception:
+            return
+        if not path:
+            return
+
+        def _after_imp(r: dict[str, Any]) -> None:
+            if not r.get("ok"):
+                self._set_notice("导入失败：%s" % r.get("error", ""), ok=False)
+                return
+            if r.get("tech_id"):
+                self._selected_tech_id = str(r["tech_id"])
+            self._refresh_all(
+                "已导入团队工艺包「%s」（%d 条规范 / %d 个技能）"
+                % (str(r.get("label") or ""), int(r.get("imported_entries", 0)), int(r.get("imported_skills", 0)))
+            )
+
+        self._call_backend(
+            "import_team_pack",
+            {"path": path, "targetTechId": ""},
+            _after_imp,
+        )
 
     def _on_settings_toggled(self, *_args) -> None:
         if self._syncing_controls:

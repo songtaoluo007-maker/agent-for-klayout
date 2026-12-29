@@ -64,7 +64,7 @@ def _convert_messages_for_ollama(messages: list[dict[str, Any]]) -> list[dict[st
 
 
 class OllamaProvider(BaseProvider):
-    """Streaming provider for local Ollama chat API."""
+    """Streaming provider for local Ollama chat API (auto GPU, auto model fallback, tool fallback)."""
 
     def __init__(
         self,
@@ -79,15 +79,64 @@ class OllamaProvider(BaseProvider):
         self.host = (host or DEFAULT_OLLAMA_HOST).rstrip("/")
         self.model = (model or DEFAULT_OLLAMA_MODEL).strip()
         self.timeout = float(timeout or DEFAULT_OLLAMA_TIMEOUT)
+        # Only pass explicit num_gpu when caller or OLLAMA_NUM_GPU env explicitly requests it;
+        # otherwise let Ollama use native CUDA / ROCm / Metal GPU acceleration automatically!
         if num_gpu is None:
-            env_gpu = os.environ.get("OLLAMA_NUM_GPU", "0")
-            try:
-                num_gpu = int(env_gpu)
-            except ValueError:
-                num_gpu = 0
-        self.num_gpu = int(num_gpu)
+            raw_gpu = (os.environ.get("OLLAMA_NUM_GPU") or "").strip()
+            if raw_gpu:
+                try:
+                    num_gpu = int(raw_gpu)
+                except ValueError:
+                    num_gpu = None
+        self.num_gpu: Optional[int] = int(num_gpu) if num_gpu is not None else None
         self.num_ctx = int(num_ctx)
         self.supports_thinking = False
+
+    def _list_installed_models(self) -> list[str]:
+        try:
+            req = urllib.request.Request(self.host + "/api/tags", method="GET")
+            with urllib.request.urlopen(req, timeout=2.5) as resp:
+                data = json.loads(resp.read().decode("utf-8", errors="replace"))
+            models = data.get("models") if isinstance(data, dict) else []
+            return [str(m.get("name") or "").strip() for m in (models or []) if isinstance(m, dict) and m.get("name")]
+        except Exception:
+            return []
+
+    def _pick_fallback_model(self, installed: list[str]) -> str:
+        if not installed:
+            return ""
+        # Prefer qwen / vl models first, then any installed chat model
+        for kw in ("qwen2.5vl", "qwen3", "qwen2.5", "qwen", "vl", "llama", "deepseek"):
+            for name in installed:
+                if kw in name.lower():
+                    return name
+        return installed[0]
+
+    def _build_body(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        model: str,
+        tools: Optional[list[dict[str, Any]]] = None,
+        max_tokens: Optional[int] = None,
+    ) -> dict[str, Any]:
+        opts: dict[str, Any] = {
+            "temperature": 0.2,
+            "num_ctx": self.num_ctx,
+            "num_predict": int(max_tokens or 4096),
+        }
+        if self.num_gpu is not None:
+            opts["num_gpu"] = self.num_gpu
+        body: dict[str, Any] = {
+            "model": model,
+            "stream": True,
+            "keep_alive": "10m",
+            "options": opts,
+            "messages": _convert_messages_for_ollama(messages),
+        }
+        if tools:
+            body["tools"] = tools
+        return body
 
     def stream_turn(
         self,
@@ -105,40 +154,55 @@ class OllamaProvider(BaseProvider):
                 on_chunk("text", fake)
             return ProviderTurn(content=fake, finish_reason="stop")
 
-        body: dict[str, Any] = {
-            "model": self.model,
-            "stream": True,
-            "keep_alive": "10m",
-            "options": {
-                "temperature": 0.2,
-                "num_gpu": self.num_gpu,
-                "num_ctx": self.num_ctx,
-                "num_predict": int(max_tokens or 1200),
-            },
-            "messages": _convert_messages_for_ollama(messages),
-        }
-        if tools:
-            body["tools"] = tools
+        active_model = self.model
+        use_tools = tools
+        tried_fallback_model = False
+        tried_without_tools = False
+        response = None
 
-        req = urllib.request.Request(
-            self.host + "/api/chat",
-            data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        try:
-            response = urllib.request.urlopen(req, timeout=self.timeout)
-        except urllib.error.HTTPError as exc:
-            detail = ""
+        while True:
+            body = self._build_body(messages, model=active_model, tools=use_tools, max_tokens=max_tokens)
+            req = urllib.request.Request(
+                self.host + "/api/chat",
+                data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
             try:
-                detail = exc.read().decode("utf-8", errors="replace")[:300]
-            except Exception:
-                detail = str(exc)
-            raise RuntimeError("Ollama HTTP %s：%s" % (exc.code, detail)) from exc
-        except urllib.error.URLError as exc:
-            raise RuntimeError("连不上本机 Ollama %s（%s）" % (self.host, getattr(exc, "reason", exc))) from exc
-        except TimeoutError as exc:
-            raise RuntimeError("本机 Ollama 超时（%ss）" % int(self.timeout)) from exc
+                response = urllib.request.urlopen(req, timeout=self.timeout)
+                break
+            except urllib.error.HTTPError as exc:
+                detail = ""
+                try:
+                    detail = exc.read().decode("utf-8", errors="replace")[:300]
+                except Exception:
+                    detail = str(exc)
+                low = detail.lower()
+                # Fallback 1: Model not pulled -> auto-pick installed local Ollama model if available
+                if exc.code == 404 and ("not found" in low or "pull" in low) and not tried_fallback_model:
+                    tried_fallback_model = True
+                    installed = self._list_installed_models()
+                    cand = self._pick_fallback_model(installed)
+                    if cand and cand != active_model:
+                        active_model = cand
+                        self.model = cand
+                        continue
+                    hint = (
+                        "当前已安装模型：%s。" % "、".join(installed[:6])
+                        if installed
+                        else "当前本机尚未拉取任何 Ollama 模型，请先执行：ollama pull %s" % self.model
+                    )
+                    raise RuntimeError("Ollama 未找到模型 `%s`。%s" % (self.model, hint)) from exc
+                # Fallback 2: Selected Ollama model does not support tool calling -> retry without tools
+                if exc.code == 400 and use_tools and ("does not support tools" in low or "tools" in low) and not tried_without_tools:
+                    tried_without_tools = True
+                    use_tools = None
+                    continue
+                raise RuntimeError("Ollama HTTP %s：%s" % (exc.code, detail)) from exc
+            except urllib.error.URLError as exc:
+                raise RuntimeError("连不上本机 Ollama %s（%s）。请确认已运行 `ollama serve`。" % (self.host, getattr(exc, "reason", exc))) from exc
+            except TimeoutError as exc:
+                raise RuntimeError("本机 Ollama 超时（%ss）" % int(self.timeout)) from exc
 
         content_parts: list[str] = []
         tool_calls: list[dict[str, Any]] = []

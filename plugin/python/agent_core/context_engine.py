@@ -34,6 +34,7 @@ def build_workspace_context_block(
     tech_id: str = "",
     tech_label: str = "",
     tech_ingest_summary: str = "",
+    team_baseline_summary: str = "",
     canvas_delta_summary: str = "",
 ) -> str:
     """Compact dynamic context injected into the user turn (never mutating L0 System)."""
@@ -65,6 +66,8 @@ def build_workspace_context_block(
         lines.append("tech_profile: %s" % (tech_label or tech_id))
     if tech_ingest_summary:
         lines.append(tech_ingest_summary)
+    if team_baseline_summary:
+        lines.append(team_baseline_summary)
 
     if selection_summary:
         lines.append("selection: %s" % selection_summary)
@@ -157,6 +160,7 @@ class ContextEngine:
         tech_id: str = "",
         tech_label: str = "",
         tech_ingest_summary: str = "",
+        team_baseline_summary: str = "",
         canvas_delta_summary: str = "",
     ) -> list[dict[str, Any]]:
         # L0: Byte-stable static system prompt for maximum prefix KV-cache reuse.
@@ -175,6 +179,7 @@ class ContextEngine:
             tech_id=tech_id,
             tech_label=tech_label,
             tech_ingest_summary=tech_ingest_summary,
+            team_baseline_summary=team_baseline_summary,
             canvas_delta_summary=canvas_delta_summary,
         )
         blocks = [b for b in (ctx_block, (personalized_memory_block or "").strip(), user_text) if b]

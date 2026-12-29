@@ -213,17 +213,38 @@ def build_timeline_row(parent, block: dict[str, Any], callbacks: dict[str, Calla
         plain_label(tag, "QLabel { color:#8A8578; background:transparent; }", px=11)
         body = pya.QLabel(bubble)
         plain_label(body, "QLabel { color:#18181B; background:transparent; }", px=14)
-        foot = pya.QLabel(bubble)
-        plain_label(foot, "QLabel { color:#A1A1AA; background:transparent; padding-top:4px; }", px=11)
-        foot.setVisible(False)
+        foot_wrap = pya.QWidget(bubble)
+        foot_lay = pya.QHBoxLayout(foot_wrap)
+        foot_lay.setContentsMargins(0, 4, 0, 0)
+        foot_lay.setSpacing(6)
+        foot = pya.QLabel(foot_wrap)
+        plain_label(foot, "QLabel { color:#A1A1AA; background:transparent; }", px=11)
+        copy_btn = pya.QPushButton("复制", foot_wrap)
+        copy_btn.setObjectName("agentCopyBtn")
+        copy_btn.setFlat(True)
+        _set_cursor(copy_btn)
+        copy_btn.setToolTip("复制本段回复原文（Markdown）到剪贴板")
+        copy_btn.setStyleSheet(
+            "QPushButton#agentCopyBtn { background:transparent; border:1px solid #E5E2D9; border-radius:5px; "
+            "color:#71717A; font-family:%s; font-size:11px; padding:1px 7px; min-height:18px; }"
+            " QPushButton#agentCopyBtn:hover { background:#F3F1EB; color:#18181B; }" % CHAT_FONT_QSS
+        )
+        foot_lay.addWidget(foot, 1)
+        foot_lay.addWidget(copy_btn, 0)
+        foot_wrap.setVisible(False)
         inner.addWidget(tag)
         inner.addWidget(body)
-        inner.addWidget(foot)
+        inner.addWidget(foot_wrap)
         v.addWidget(bubble)
         row["bubble"] = bubble
         row["tag"] = tag
         row["body"] = body
+        row["foot_wrap"] = foot_wrap
         row["foot"] = foot
+        row["copy_btn"] = copy_btn
+        ident = str(block.get("id") or "")
+        if callbacks.get("copy_agent"):
+            copy_btn.clicked += lambda *_a, i=ident: callbacks["copy_agent"](i)
 
     elif kind == "checkpoint":
         v = pya.QVBoxLayout(wrap)
@@ -561,10 +582,19 @@ def update_timeline_row(row: dict[str, Any], block: dict[str, Any], max_width: i
         set_rich_label(body, render_markdown_html(text, streaming=streaming, max_width=inner_w), wrap=True, px=14)
         row["tag"].setText(str(block.get("model") or "KLayout Agent"))
         foot = row["foot"]
-        show_foot = (not streaming) and bool(block.get("ended"))
+        foot_wrap = row.get("foot_wrap")
+        copy_btn = row.get("copy_btn")
+        show_foot = (not streaming) and (bool(block.get("ended")) or bool(text.strip()))
         line = format_turn_footer(block.get("ended"), block.get("elapsed"), tokens=block.get("tokens"))
         foot.setText(line)
-        foot.setVisible(show_foot and bool(line))
+        foot.setVisible(bool(line))
+        if copy_btn is not None:
+            copy_btn.setText("已复制 ✓" if block.get("copied") else "复制")
+            copy_btn.setVisible((not streaming) and bool(text.strip()))
+        if foot_wrap is not None:
+            foot_wrap.setVisible(show_foot)
+        else:
+            foot.setVisible(show_foot and bool(line))
 
     elif kind == "checkpoint":
         writes = int(block.get("writes_count") or 0)

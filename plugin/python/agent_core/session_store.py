@@ -384,6 +384,91 @@ def load_provider_settings(profile: Optional[str] = None) -> dict[str, Any]:
         settings["api_key"] = _read_windows_cred(
             ("DeepSeek API Key", "DEEPSEEK_API_KEY", "agent-for-klayout/deepseek")
         )
-    if settings["model"] in ("deepseek-chat", "deepseek-reasoner"):
-        settings["model"] = "deepseek-flash"
+    # Respect explicit user-configured models (e.g., public DeepSeek `deepseek-chat` / `deepseek-reasoner`);
+    # never silently overwrite them!
     return settings
+
+
+def render_transcript_markdown(
+    blocks: list[dict[str, Any]],
+    *,
+    layout_path: str = "",
+    exported_at: Optional[str] = None,
+) -> str:
+    """Format timeline blocks into a clean, shareable Markdown design/DRC audit report."""
+    from . import __version__
+
+    fname = Path(layout_path).name if layout_path and layout_path not in ("unsaved", "(未保存)") else "未保存版图"
+    ts = exported_at or _now()
+    lines: list[str] = [
+        "# KLayout 版图设计分析与修改记录",
+        "",
+        "- **版图文件**：`%s`" % sanitize_text(fname, 120),
+        "- **导出时间**：`%s`" % ts,
+        "- **工具版本**：`Agent Channel for KLayout v%s`" % __version__,
+        "",
+        "---",
+        "",
+    ]
+    turn_idx = 0
+    for blk in blocks or []:
+        if not isinstance(blk, dict):
+            continue
+        kind = str(blk.get("kind") or "")
+        if kind == "user":
+            turn_idx += 1
+            txt = sanitize_text(blk.get("text") or "", 4000).strip()
+            lines.append("## 第 %d 轮 · 设计师需求" % turn_idx)
+            lines.append("")
+            lines.append("> " + txt.replace("\n", "\n> "))
+            lines.append("")
+        elif kind == "tool_group":
+            items = blk.get("items") or []
+            if items:
+                lines.append("### 执行步骤与核验")
+                for it in items:
+                    if not isinstance(it, dict):
+                        continue
+                    st = "✓" if str(it.get("status") or "") == "completed" else "✕"
+                    title = sanitize_text(it.get("title") or "工具", 80)
+                    summ = sanitize_text(it.get("summary") or "", 300)
+                    lines.append("- %s **%s**：%s" % (st, title, summ) if summ else "- %s **%s**" % (st, title))
+                lines.append("")
+        elif kind == "drc_clusters":
+            clusters = blk.get("clusters") or []
+            tot = int(blk.get("totalViolations") or len(clusters))
+            lines.append("### DRC 违例聚簇摘要（共 %d 处）" % tot)
+            for c in clusters:
+                if not isinstance(c, dict):
+                    continue
+                lines.append(
+                    "- `%s` · 规则 `%s` · 层 `%s` · %d 处"
+                    % (
+                        str(c.get("cluster_id") or ""),
+                        str(c.get("rule_id") or ""),
+                        ",".join(str(x) for x in (c.get("layers") or [])),
+                        int(c.get("count") or 1),
+                    )
+                )
+            lines.append("")
+        elif kind == "agent":
+            txt = sanitize_text(blk.get("text") or "", 12000).strip()
+            if txt:
+                meta = " · ".join(x for x in (str(blk.get("model") or ""), str(blk.get("elapsed") or ""), str(blk.get("tokens") or "")) if x)
+                lines.append("### Agent 分析与回复" + (("（%s）" % meta) if meta else ""))
+                lines.append("")
+                lines.append(txt)
+                lines.append("")
+        elif kind == "checkpoint":
+            writes = int(blk.get("writes_count") or 0)
+            undo_n = int(blk.get("undo_steps") or 0)
+            vs = str(blk.get("verify_summary") or blk.get("verify_status") or "")
+            lines.append(
+                "- **改图交付快照**：写入 %d 项，可撤回 %d 步%s"
+                % (writes, undo_n, ("，校验：" + sanitize_text(vs, 180)) if vs else "")
+            )
+            lines.append("")
+
+    if turn_idx == 0:
+        lines.append("（当前对话暂无记录）")
+    return "\n".join(lines).rstrip() + "\n"

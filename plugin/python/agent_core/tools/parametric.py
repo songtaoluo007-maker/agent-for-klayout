@@ -18,6 +18,7 @@ from .registry import (
     ToolRegistry,
     ToolResult,
     parse_layer_spec,
+    resolve_layer_spec,
     snap_bbox,
     snap_um,
     union_bboxes,
@@ -75,7 +76,7 @@ def _bbox_of_points(pts: list[list[float]]) -> list[float]:
     return [min(xs), min(ys), max(xs), max(ys)]
 
 
-def gen_pad_array(params: dict[str, Any], dbu: float = 0.001) -> ParametricOutput:
+def gen_pad_array(params: dict[str, Any], dbu: float = 0.001, ctx: Optional[ToolContext] = None) -> ParametricOutput:
     rows = max(1, int(params.get("rows", 1)))
     cols = max(1, int(params.get("cols", 4)))
     pad_w = float(params.get("pad_w_um", params.get("pad_size_um", 80.0)))
@@ -96,12 +97,12 @@ def gen_pad_array(params: dict[str, Any], dbu: float = 0.001) -> ParametricOutpu
         ox -= ((cols - 1) * pitch_x) / 2.0
         oy -= ((rows - 1) * pitch_y) / 2.0
 
-    m_l, m_d = parse_layer_spec(params.get("layer", params.get("metal_layer", "1/0")), default=(1, 0))
+    m_l, m_d = resolve_layer_spec(params.get("layer", params.get("metal_layer", "1/0")), ctx=ctx, default=(1, 0))
     opening_raw = params.get("opening_layer")
     opening_inset = float(params.get("opening_inset_um", 5.0))
     has_opening = opening_raw is not None and str(opening_raw).strip() != ""
     if has_opening:
-        o_l, o_d = parse_layer_spec(opening_raw, default=(2, 0))
+        o_l, o_d = resolve_layer_spec(opening_raw, ctx=ctx, default=(2, 0))
         if pad_w - 2 * opening_inset <= 0 or pad_h - 2 * opening_inset <= 0:
             raise ValueError("opening_inset_um 过大，开窗尺寸 <= 0")
 
@@ -143,7 +144,7 @@ def gen_pad_array(params: dict[str, Any], dbu: float = 0.001) -> ParametricOutpu
     )
 
 
-def gen_guard_ring(params: dict[str, Any], dbu: float = 0.001) -> ParametricOutput:
+def gen_guard_ring(params: dict[str, Any], dbu: float = 0.001, ctx: Optional[ToolContext] = None) -> ParametricOutput:
     target = params.get("target_bbox_um")
     if not isinstance(target, (list, tuple)) or len(target) != 4:
         raise ValueError("guard_ring 需要 target_bbox_um=[left,bottom,right,top]")
@@ -153,7 +154,7 @@ def gen_guard_ring(params: dict[str, Any], dbu: float = 0.001) -> ParametricOutp
     if clearance < 0 or width <= 0:
         raise ValueError("clearance_um >= 0 且 ring_width_um > 0")
 
-    l_num, d_num = parse_layer_spec(params.get("layer", "1/0"), default=(1, 0))
+    l_num, d_num = resolve_layer_spec(params.get("layer", "1/0"), ctx=ctx, default=(1, 0))
     il = snap_um(tl - clearance, dbu)
     ib = snap_um(tb - clearance, dbu)
     ir = snap_um(tr + clearance, dbu)
@@ -213,7 +214,7 @@ def gen_guard_ring(params: dict[str, Any], dbu: float = 0.001) -> ParametricOutp
 
     # Optional extra stacked layers (e.g. Metal1 + Metal2 + Diffusion)
     for extra_ly in params.get("extra_layers") or []:
-        el, ed = parse_layer_spec(extra_ly, default=(l_num, d_num))
+        el, ed = resolve_layer_spec(extra_ly, ctx=ctx, default=(l_num, d_num))
         layers.add("%d/%d" % (el, ed))
         for sb in strips:
             if sb[2] > sb[0] and sb[3] > sb[1]:
@@ -222,7 +223,7 @@ def gen_guard_ring(params: dict[str, Any], dbu: float = 0.001) -> ParametricOutp
     # Optional via array stitched along the guard ring
     via_layer_raw = params.get("via_layer")
     if via_layer_raw is not None and str(via_layer_raw).strip() != "":
-        vl, vd = parse_layer_spec(via_layer_raw, default=(3, 0))
+        vl, vd = resolve_layer_spec(via_layer_raw, ctx=ctx, default=(3, 0))
         via_size = float(params.get("via_size_um", max(0.5, min(width * 0.4, 2.0))))
         via_pitch = float(params.get("via_pitch_um", via_size * 2.0))
         via_enc = float(params.get("via_enclosure_um", max(0.2, (width - via_size) / 2.0)))
@@ -273,7 +274,7 @@ def _fill_vias_in_box(
     return out
 
 
-def gen_via_array(params: dict[str, Any], dbu: float = 0.001) -> ParametricOutput:
+def gen_via_array(params: dict[str, Any], dbu: float = 0.001, ctx: Optional[ToolContext] = None) -> ParametricOutput:
     bbox = params.get("bbox_um")
     if not isinstance(bbox, (list, tuple)) or len(bbox) != 4:
         raise ValueError("via_array 需要 bbox_um=[left,bottom,right,top]")
@@ -289,14 +290,14 @@ def gen_via_array(params: dict[str, Any], dbu: float = 0.001) -> ParametricOutpu
     if via_size <= 0 or via_pitch < via_size:
         raise ValueError("via_size_um > 0 且 via_pitch_um >= via_size_um")
 
-    vl, vd = parse_layer_spec(params.get("via_layer", params.get("layer", "2/0")), default=(2, 0))
+    vl, vd = resolve_layer_spec(params.get("via_layer", params.get("layer", "2/0")), ctx=ctx, default=(2, 0))
     items: list[dict[str, Any]] = []
     layers = {"%d/%d" % (vl, vd)}
 
     for key in ("bottom_layer", "top_layer"):
         raw = params.get(key)
         if raw is not None and str(raw).strip() != "":
-            ml, md = parse_layer_spec(raw, default=(1, 0))
+            ml, md = resolve_layer_spec(raw, ctx=ctx, default=(1, 0))
             layers.add("%d/%d" % (ml, md))
             items.append(_box_item(ml, md, bb, dbu))
 
@@ -314,9 +315,9 @@ def gen_via_array(params: dict[str, Any], dbu: float = 0.001) -> ParametricOutpu
     )
 
 
-def gen_alignment_mark(params: dict[str, Any], dbu: float = 0.001) -> ParametricOutput:
+def gen_alignment_mark(params: dict[str, Any], dbu: float = 0.001, ctx: Optional[ToolContext] = None) -> ParametricOutput:
     style = str(params.get("style") or "cross").strip().lower()
-    l_num, d_num = parse_layer_spec(params.get("layer", "1/0"), default=(1, 0))
+    l_num, d_num = resolve_layer_spec(params.get("layer", "1/0"), ctx=ctx, default=(1, 0))
     size = float(params.get("size_um", 40.0))
     arm_w = float(params.get("arm_width_um", max(1.0, size * 0.15)))
     if size <= 0 or arm_w <= 0:
@@ -372,7 +373,7 @@ def gen_alignment_mark(params: dict[str, Any], dbu: float = 0.001) -> Parametric
     )
 
 
-def gen_meander(params: dict[str, Any], dbu: float = 0.001) -> ParametricOutput:
+def gen_meander(params: dict[str, Any], dbu: float = 0.001, ctx: Optional[ToolContext] = None) -> ParametricOutput:
     origin = params.get("origin_um") or [0.0, 0.0]
     ox, oy = float(origin[0]), float(origin[1])
     width = float(params.get("width_um", 2.0))
@@ -380,7 +381,7 @@ def gen_meander(params: dict[str, Any], dbu: float = 0.001) -> ParametricOutput:
     span = float(params.get("span_um", 50.0))
     turns = max(1, int(params.get("turns", 5)))
     orientation = str(params.get("orientation") or "horizontal").strip().lower()
-    l_num, d_num = parse_layer_spec(params.get("layer", "1/0"), default=(1, 0))
+    l_num, d_num = resolve_layer_spec(params.get("layer", "1/0"), ctx=ctx, default=(1, 0))
     if width <= 0 or pitch <= width or span <= 0:
         raise ValueError("要求 width_um > 0, pitch_um > width_um, span_um > 0")
 
@@ -418,14 +419,14 @@ def gen_meander(params: dict[str, Any], dbu: float = 0.001) -> ParametricOutput:
     )
 
 
-def gen_taper(params: dict[str, Any], dbu: float = 0.001) -> ParametricOutput:
+def gen_taper(params: dict[str, Any], dbu: float = 0.001, ctx: Optional[ToolContext] = None) -> ParametricOutput:
     start = params.get("start_um") or [0.0, 0.0]
     end = params.get("end_um") or [50.0, 0.0]
     x1, y1 = float(start[0]), float(start[1])
     x2, y2 = float(end[0]), float(end[1])
     w1 = float(params.get("start_width_um", 10.0))
     w2 = float(params.get("end_width_um", 2.0))
-    l_num, d_num = parse_layer_spec(params.get("layer", "1/0"), default=(1, 0))
+    l_num, d_num = resolve_layer_spec(params.get("layer", "1/0"), ctx=ctx, default=(1, 0))
     dx, dy = x2 - x1, y2 - y1
     length = math.hypot(dx, dy)
     if length <= 1e-9 or w1 <= 0 or w2 <= 0:
@@ -449,7 +450,7 @@ def gen_taper(params: dict[str, Any], dbu: float = 0.001) -> ParametricOutput:
     )
 
 
-def gen_interdigitated(params: dict[str, Any], dbu: float = 0.001) -> ParametricOutput:
+def gen_interdigitated(params: dict[str, Any], dbu: float = 0.001, ctx: Optional[ToolContext] = None) -> ParametricOutput:
     origin = params.get("origin_um") or [0.0, 0.0]
     ox, oy = float(origin[0]), float(origin[1])
     f_len = float(params.get("finger_length_um", 40.0))
@@ -458,7 +459,7 @@ def gen_interdigitated(params: dict[str, Any], dbu: float = 0.001) -> Parametric
     end_gap = float(params.get("end_gap_um", f_gap))
     n_fingers = max(2, int(params.get("num_fingers", 10)))
     bus_w = float(params.get("bus_width_um", max(4.0, f_w * 2.0)))
-    l_num, d_num = parse_layer_spec(params.get("layer", "1/0"), default=(1, 0))
+    l_num, d_num = resolve_layer_spec(params.get("layer", "1/0"), ctx=ctx, default=(1, 0))
     if f_len <= 0 or f_w <= 0 or f_gap <= 0 or bus_w <= 0:
         raise ValueError("叉指尺寸参数必须大于 0")
 
@@ -489,14 +490,14 @@ def gen_interdigitated(params: dict[str, Any], dbu: float = 0.001) -> Parametric
     )
 
 
-def gen_bus_route(params: dict[str, Any], dbu: float = 0.001) -> ParametricOutput:
+def gen_bus_route(params: dict[str, Any], dbu: float = 0.001, ctx: Optional[ToolContext] = None) -> ParametricOutput:
     waypoints = params.get("waypoints_um")
     if not isinstance(waypoints, list) or len(waypoints) < 2:
         raise ValueError("bus_route 需要至少 2 个 waypoints_um=[[x,y], ...]")
     n_traces = max(1, int(params.get("num_traces", 4)))
     w = float(params.get("trace_width_um", 2.0))
     space = float(params.get("trace_space_um", 2.0))
-    l_num, d_num = parse_layer_spec(params.get("layer", "1/0"), default=(1, 0))
+    l_num, d_num = resolve_layer_spec(params.get("layer", "1/0"), ctx=ctx, default=(1, 0))
     if w <= 0 or space <= 0:
         raise ValueError("trace_width_um 与 trace_space_um 必须大于 0")
     pitch = w + space
@@ -549,13 +550,13 @@ def gen_bus_route(params: dict[str, Any], dbu: float = 0.001) -> ParametricOutpu
     )
 
 
-def gen_regular_polygon(params: dict[str, Any], dbu: float = 0.001) -> ParametricOutput:
+def gen_regular_polygon(params: dict[str, Any], dbu: float = 0.001, ctx: Optional[ToolContext] = None) -> ParametricOutput:
     center = params.get("center_um") or params.get("origin_um") or [0.0, 0.0]
     cx, cy = float(center[0]), float(center[1])
     radius = float(params.get("radius_um", 20.0))
     sides = max(3, min(128, int(params.get("sides", 32))))
     rot_deg = float(params.get("rotation_deg", 0.0))
-    l_num, d_num = parse_layer_spec(params.get("layer", "1/0"), default=(1, 0))
+    l_num, d_num = resolve_layer_spec(params.get("layer", "1/0"), ctx=ctx, default=(1, 0))
     if radius <= 0:
         raise ValueError("radius_um 必须大于 0")
     rot_rad = math.radians(rot_deg)
@@ -596,7 +597,7 @@ def _preview_parametric(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
     if gen is None:
         return {"summary": "参数化绘制（未知原语 %s）" % kind}
     try:
-        out = gen(args.get("params") or {}, ctx.dbu)
+        out = gen(args.get("params") or {}, ctx.dbu, ctx=ctx)
     except Exception as exc:
         return {"summary": "参数化原语 %s 参数预检失败：%s" % (kind, exc)}
     target_cell = str(args.get("cell_name") or args.get("cell") or ctx.active_cell or "当前单元")
@@ -621,7 +622,7 @@ def _handle_draw_parametric(args: dict[str, Any], ctx: ToolContext) -> ToolResul
     dbu = ctx.dbu
     params = dict(args.get("params") or {})
     try:
-        out = gen(params, dbu)
+        out = gen(params, dbu, ctx=ctx)
     except Exception as exc:
         return ToolResult.failure("参数化原语 %s 生成失败：%s" % (kind, exc))
 

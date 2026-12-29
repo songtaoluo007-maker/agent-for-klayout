@@ -1,7 +1,11 @@
-# KLayout 安装 klink 和 Agent v3，并填上接口（图文指南）
+# KLayout 安装 klink 和 Agent v5.1，并填上接口（外部团队图文指南）
 
-> 这份指南给**还没装过的同事**，从一台没有 Agent 的干净 KLayout 开始。  
-> 红框标的是这一步**要看的地方**或**要点的地方**，红箭头和框旁边的红字会写明是看还是点。
+> 这份指南给**还没装过的同事与外部试用团队**，从一台干净的 KLayout 开始。  
+> **v5.1 快捷捷径**：Windows 用户解压仓库后可直接执行一条命令完成依赖（`klayout-klink` + `pillow`）、插件复制安装与编辑模式桌面快捷方式创建：
+> ```powershell
+> powershell -ExecutionPolicy Bypass -File .\install.ps1 -CreateShortcut
+> ```
+> Linux / macOS 工作站可执行 `./install.sh`。下面保留完整分步图文说明供核对界面与配置大模型接口。
 
 要让 Agent 看图、规划并修改版图，需要先装 **klink**。它是 KLayout 里的一个轻量控制插件：Agent 不直接篡改 GDS 文件，而是把每一步操作交给 klink，由 klink 在你当前打开的 KLayout 画布上以可撤销事务执行。没装 klink 的话，右侧 Agent 栏虽然能打开，但无法与画布联动。**装 klink 不需要密钥。**
 
@@ -88,17 +92,14 @@ klink plugin install
 在第 5 步打开的 PowerShell 窗口里输入下面这一行并回车：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\install.ps1
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -CreateShortcut
 ```
 
-![运行 install.ps1 看到 linked 即成功](install-guide/step06_run_install_ps1.png)
+> 说明：v5.1 起 `install.ps1` 会自动校验 Python 3.10+、自动补装 `klayout-klink` 与 `pillow`（供视觉巡检网格使用）、将 `plugin` **安全复制**到 `%USERPROFILE%\KLayout\salt\agent_for_klayout`（后续删掉原下载压缩包也不会掉插件；开发者如需软链模式可加 `-DevLink`，离线内网可加 `-SkipPip`），并自动在桌面生成带 `-e` 参数的 **「KLayout (编辑模式 - Agent)」** 快捷方式。
 
-看到下面两行就说明联接成功了（无需手动复制任何文件）：
+![运行 install.ps1 完成安装](install-guide/step06_run_install_ps1.png)
 
-```text
-linked C:\Users\你的用户名\KLayout\salt\agent_for_klayout -> 你的仓库路径\plugin
-Restart KLayout in edit mode (-e) to load Agent Channel.
-```
+看到绿色 **`================ 安装完成 ================`**（旧版为 `linked ...`）即安装成功。
 
 ---
 
@@ -151,14 +152,20 @@ Restart KLayout in edit mode (-e) to load Agent Channel.
 
 ---
 
-## 首次体验小贴士（v3 新能力）
+## 首次体验与团队协作小贴士（v5.1 新能力）
 
+- **第一步先点顶部「诊断」做 6 项一键体检**：
+  - 自动检查 KLayout `-e` 编辑模式、`klink` 端口、Python/Pillow 依赖、大模型接口连通性与延迟、视觉巡检隐私策略及当前工艺文件；任何红灯项都会直接给出中文原因和一键复制修复命令。
+  - 若试用中遇到异常，点诊断弹窗底部的 **「导出脱敏排障包 (.zip)」**（自动剔除 API Key、对话原文、用户名路径与版图坐标），发给维护团队即可快速定位。
+- **组长配好一次，全组导入「团队工艺包」**：
+  - 打开顶部 **「记忆」→「工艺与避坑」**，点击 **「扫描 .lyp/.drc」** 即可自动识别工程的工艺层表与规则；
+  - 点 **「导出团队工艺包 (.zip)」** 发给同事，同事点击 **「导入团队工艺包 (.zip)」** 即可一键获得全组共用的层定义、避坑规范与工艺技能（绝不泄露密钥与个人记录）。
 - **三种权限模式**（点击模型按钮右侧的权限胶囊切换，点空白处可收起）：
   - **`审批访问`（推荐首次使用）**：每次画图写入前，先在 KLayout 画布上用琥珀色框高亮预览拟写区域，弹出确认卡点击「允许本次 / 本轮同类均允许 / 拒绝」后才落笔。
-  - **`完全本地访问`**：整轮自主完成「摸底 → 规划 → 建子单元参数化绘制 → 几何/视觉/DRC 自检」，全程免中途弹窗。
-  - **`安全访问`**：禁止出网搜索与外发视口截图，所有操作严格留在本地。
+  - **`完全本地访问`**：整轮自主完成「工艺感知 → 规划 → 建子单元参数化绘制/避障布线 → DRC 修复/开短路追踪/隔离层视觉巡检」，全程免中途弹窗。
+  - **`安全访问`**：禁止出网搜索与外发视口截图，仅允许本机回环 Ollama 多模态离线审图，所有操作严格留在本地。
 - **可逆、不覆盘**：所有写图改动默认只发生在 KLayout 内存画布中，**绝不擅自覆盖磁盘原 GDS**；每轮改图完成后底部会自动生成交付卡，支持一键 **`定位查看`** 与 **`撤回本轮 (N步)`**。
-- **参考文档 / 截图导入**：点击输入框左下角 **`+`**，或直接拖入文档/图片、在输入框按 **`Ctrl+V`** 粘贴截图，Agent 即可结合你的规范与版图一起工作。
+- **框选就地微操 & 参考文档导入**：在 KLayout 画布用鼠标框选图形后可直接对 Agent 说「把选中的焊盘提取成端口」或「检查这段连线通不通」；也可点击输入框左下角 **`+`** 或按 **`Ctrl+V`** 粘贴参考图。
 
 ---
 

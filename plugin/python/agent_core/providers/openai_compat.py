@@ -15,8 +15,10 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import threading
+import time
 import urllib.error
 import urllib.request
 from typing import Any, Optional
@@ -24,6 +26,25 @@ from typing import Any, Optional
 from .base import BaseProvider, ProviderTurn, ProviderUsage, StreamCallback
 
 DEFAULT_TIMEOUT = float(os.environ.get("DEEPSEEK_TIMEOUT", "120"))
+_LOCAL_OR_LAN_RE = re.compile(
+    r"^https?://(127\.0\.0\.1|localhost|\[::1\]|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+)(?::\d+)?(?:/|$)",
+    re.I,
+)
+_RETRYABLE_HTTP_CODES = {429, 500, 502, 503, 504}
+_COMPAT_400_HINTS = (
+    "thinking",
+    "reasoning_effort",
+    "stream_options",
+    "user_id",
+    "extra_forbidden",
+    "unknown field",
+    "unrecognized",
+    "additional properties",
+)
+
+
+def _is_local_or_lan_url(url: str) -> bool:
+    return bool(_LOCAL_OR_LAN_RE.match(str(url or "").strip()))
 
 MAX_TOKENS_BY_EFFORT = {
     "none": 4096,
@@ -108,8 +129,10 @@ def build_request_body(
     stream: bool = True,
     max_tokens: Optional[int] = None,
     user_id: str = "",
+    strict_openai_compat: bool = False,
 ) -> dict[str, Any]:
     eff = normalize_effort(effort)
+    is_ds = _is_deepseek_endpoint(base_url, model)
     thinking_on = bool(supports_thinking and eff != "none")
     body: dict[str, Any] = {
         "model": model,
@@ -117,16 +140,19 @@ def build_request_body(
         "stream": bool(stream),
         "max_tokens": int(max_tokens or MAX_TOKENS_BY_EFFORT.get(eff, 4096)),
     }
-    if stream:
+    if stream and not strict_openai_compat:
         body["stream_options"] = {"include_usage": True}
-    if _is_deepseek_endpoint(base_url, model) or supports_thinking:
-        body["thinking"] = {"type": "enabled" if thinking_on else "disabled"}
-        if thinking_on:
+    if not strict_openai_compat:
+        if is_ds:
+            body["thinking"] = {"type": "enabled" if thinking_on else "disabled"}
+            if thinking_on:
+                body["reasoning_effort"] = eff
+        elif thinking_on:
             body["reasoning_effort"] = eff
     if tools:
         body["tools"] = tools
         body["tool_choice"] = "auto"
-    if user_id:
+    if user_id and is_ds and not strict_openai_compat:
         body["user_id"] = user_id
     return body
 
@@ -227,53 +253,92 @@ class OpenAICompatProvider(BaseProvider):
         if fake is not None and fake != "":
             return self._run_fake(messages, effort, on_chunk)
 
-        if not self.api_key:
+        if not self.api_key and not _is_local_or_lan_url(self.base_url):
             raise RuntimeError(
-                "未配置 API 密钥。请在侧栏模型菜单点「+ 添加接口」保存到本机 config.json，"
+                "未配置 API 密钥。请在侧栏模型菜单点「+ 添加 OpenAI 兼容接口」保存到本机 config.json，"
                 "或设置环境变量 DEEPSEEK_API_KEY。"
             )
 
-        body = build_request_body(
-            messages,
-            model=self.model,
-            base_url=self.base_url,
-            tools=tools,
-            effort=effort,
-            supports_thinking=self.supports_thinking,
-            stream=True,
-            max_tokens=max_tokens,
-            user_id=self.user_id,
-        )
-        req = urllib.request.Request(
-            chat_completions_url(self.base_url),
-            data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
-            headers={
+        def _make_request(strict_compat: bool = False) -> urllib.request.Request:
+            body = build_request_body(
+                messages,
+                model=self.model,
+                base_url=self.base_url,
+                tools=tools,
+                effort=effort,
+                supports_thinking=self.supports_thinking,
+                stream=True,
+                max_tokens=max_tokens,
+                user_id=self.user_id,
+                strict_openai_compat=strict_compat,
+            )
+            headers = {
                 "Content-Type": "application/json",
-                "Authorization": "Bearer " + self.api_key,
                 "Accept": "text/event-stream",
-            },
-            method="POST",
-        )
+            }
+            if self.api_key:
+                headers["Authorization"] = "Bearer " + self.api_key
+            return urllib.request.Request(
+                chat_completions_url(self.base_url),
+                data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+                headers=headers,
+                method="POST",
+            )
+
         _log(
             "stream model=%s effort=%s tools=%d msgs=%d"
             % (self.model, normalize_effort(effort), len(tools or []), len(messages))
         )
 
-        try:
-            response = urllib.request.urlopen(req, timeout=self.timeout)
-        except urllib.error.HTTPError as exc:
-            detail = ""
+        response = None
+        strict_compat = False
+        backoff_delays = (1.0, 2.5)
+        attempt = 0
+        while True:
+            if cancel_event is not None and cancel_event.is_set():
+                return ProviderTurn(content="", reasoning="", tool_calls=[], finish_reason="cancelled", cancelled=True)
+            req = _make_request(strict_compat=strict_compat)
             try:
-                detail = exc.read().decode("utf-8", errors="replace")[:400]
-            except Exception:
-                detail = str(exc)
-            if exc.code in (401, 403):
-                raise RuntimeError("API 密钥无效或无权限（HTTP %s）。" % exc.code) from exc
-            raise RuntimeError("模型接口 HTTP %s：%s" % (exc.code, detail)) from exc
-        except urllib.error.URLError as exc:
-            raise RuntimeError("无法连接模型接口（%s）" % getattr(exc, "reason", exc)) from exc
-        except TimeoutError as exc:
-            raise RuntimeError("模型接口超时（%ss）" % int(self.timeout)) from exc
+                response = urllib.request.urlopen(req, timeout=self.timeout)
+                break
+            except urllib.error.HTTPError as exc:
+                detail = ""
+                try:
+                    detail = exc.read().decode("utf-8", errors="replace")[:400]
+                except Exception:
+                    detail = str(exc)
+                if exc.code in (401, 403):
+                    raise RuntimeError("API 密钥无效或无权限（HTTP %s）。请点模型菜单编辑密钥或点顶部「诊断」检查。" % exc.code) from exc
+                # Automatic compatibility fallback for strict OpenAI/vLLM/LiteLLM proxies rejecting optional fields
+                if exc.code == 400 and not strict_compat and any(h in detail.lower() for h in _COMPAT_400_HINTS):
+                    _log("HTTP 400 optional-field rejection; retrying in strict OpenAI-compat mode")
+                    strict_compat = True
+                    continue
+                if exc.code in _RETRYABLE_HTTP_CODES and attempt < len(backoff_delays):
+                    delay = backoff_delays[attempt]
+                    attempt += 1
+                    _log("HTTP %s transient error; retrying in %.1fs (attempt %d)" % (exc.code, delay, attempt))
+                    if cancel_event is not None:
+                        if cancel_event.wait(delay):
+                            return ProviderTurn(content="", reasoning="", tool_calls=[], finish_reason="cancelled", cancelled=True)
+                    else:
+                        time.sleep(delay)
+                    continue
+                raise RuntimeError("模型接口 HTTP %s：%s" % (exc.code, detail)) from exc
+            except urllib.error.URLError as exc:
+                if attempt < len(backoff_delays):
+                    delay = backoff_delays[attempt]
+                    attempt += 1
+                    _log("URLError %s; retrying in %.1fs" % (getattr(exc, "reason", exc), delay))
+                    if cancel_event is not None:
+                        if cancel_event.wait(delay):
+                            return ProviderTurn(content="", reasoning="", tool_calls=[], finish_reason="cancelled", cancelled=True)
+                    else:
+                        time.sleep(delay)
+                    continue
+                raise RuntimeError("无法连接模型接口（%s）" % getattr(exc, "reason", exc)) from exc
+            except TimeoutError as exc:
+                raise RuntimeError("模型接口超时（%ss）" % int(self.timeout)) from exc
 
         reasoning_parts: list[str] = []
         content_parts: list[str] = []

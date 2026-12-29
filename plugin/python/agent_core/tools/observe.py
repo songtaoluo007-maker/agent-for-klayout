@@ -6,7 +6,12 @@ from pathlib import Path
 from typing import Any, Optional
 
 from ..events import RISK_EXTERNAL, RISK_READ, RISK_VIEW
-from .registry import ToolContext, ToolDef, ToolRegistry, ToolResult, parse_layer_spec, union_bboxes
+from .registry import ToolContext, ToolDef, ToolRegistry, ToolResult, parse_layer_spec, resolve_layer_spec, union_bboxes
+
+
+def _resolve_ld(raw: Any, ctx: Optional[ToolContext], *, datatype: Any = None, default: tuple[int, int] = (1, 0)) -> str:
+    l_num, d_num = resolve_layer_spec(raw, datatype, ctx=ctx, default=default)
+    return "%d/%d" % (l_num, d_num)
 
 
 def _as_bbox_um(obj: Any, dbu: float = 0.001) -> Optional[list[float]]:
@@ -170,7 +175,7 @@ def _handle_shape_summary(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         dbu = ctx.dbu or 0.001
         params["bbox_dbu"] = [int(round(float(v) / dbu)) for v in args["bbox_um"]]
     if isinstance(args.get("layers"), list) and args["layers"]:
-        params["layers"] = [str(x) for x in args["layers"]]
+        params["layers"] = [_resolve_ld(x, ctx) for x in args["layers"]]
     raw = ctx.call_klink("shape.query", params) or {}
     shapes = raw.get("shapes") or []
     by_layer: dict[str, int] = {}
@@ -200,34 +205,149 @@ def _handle_shape_summary(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     return ToolResult.success(data, "汇总 %s 图形：%d 个（不含原始顶点）" % (cell, data["total"]))
 
 
-def _handle_selection_get(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
-    raw = ctx.call_klink("selection.get", {"limit": int(args.get("limit") or 80)}) or {}
+def _build_layer_index_map(live_info: Optional[dict[str, Any]], tech_profile: Optional[dict[str, Any]] = None) -> tuple[dict[int, str], dict[str, str]]:
+    """Build (layer_index -> 'L/D', 'L/D' -> physical_name) maps for crisp selection summaries."""
+    idx_to_ld: dict[int, str] = {}
+    ld_to_name: dict[str, str] = {}
+    if isinstance(tech_profile, dict):
+        for ld, meta in (tech_profile.get("layers") or {}).items():
+            if isinstance(meta, dict) and meta.get("name"):
+                ld_to_name[str(ld)] = str(meta["name"])
+    if isinstance(live_info, dict):
+        for ly in live_info.get("layers") or []:
+            if isinstance(ly, dict) and ly.get("layer") is not None:
+                ld = "%s/%s" % (ly.get("layer"), ly.get("datatype", 0))
+                if ly.get("layer_index") is not None:
+                    try:
+                        idx_to_ld[int(ly["layer_index"])] = ld
+                    except (TypeError, ValueError):
+                        pass
+                elif ly.get("index") is not None:
+                    try:
+                        idx_to_ld[int(ly["index"])] = ld
+                    except (TypeError, ValueError):
+                        pass
+                if ly.get("name") and ld not in ld_to_name:
+                    ld_to_name[ld] = str(ly["name"])
+    return idx_to_ld, ld_to_name
+
+
+def summarize_selection(
+    raw: Optional[dict[str, Any]],
+    *,
+    dbu: float = 0.001,
+    live_info: Optional[dict[str, Any]] = None,
+    tech_profile: Optional[dict[str, Any]] = None,
+    max_items: int = 40,
+) -> dict[str, Any]:
+    """Produce structured, in-place-edit-ready selection summary (layers, kinds, sizes, union bbox)."""
+    raw = raw if isinstance(raw, dict) else {}
     objects = raw.get("objects") or []
-    summary_items = []
-    bboxes = []
-    for obj in objects[:40]:
+    count = int(raw.get("count") or len(objects))
+    idx_to_ld, ld_to_name = _build_layer_index_map(live_info, tech_profile)
+
+    items: list[dict[str, Any]] = []
+    bboxes: list[list[float]] = []
+    by_layer: dict[str, int] = {}
+    by_kind: dict[str, int] = {}
+    cells: list[str] = []
+
+    for obj in objects[:max_items]:
         if not isinstance(obj, dict):
             continue
         shape = obj.get("shape") if isinstance(obj.get("shape"), dict) else {}
-        bb = _as_bbox_um(obj, ctx.dbu) or _as_bbox_um(shape, ctx.dbu)
+        bb = _as_bbox_um(obj, dbu) or _as_bbox_um(shape, dbu)
         if bb:
             bboxes.append(bb)
-        summary_items.append(
-            {
-                "kind": obj.get("kind") or shape.get("type") or "object",
-                "cell": obj.get("target_cell") or obj.get("cell") or "",
-                "layer": obj.get("layer") or shape.get("layer"),
-                "bbox_um": bb,
-            }
-        )
-    data = {
-        "count": int(raw.get("count") or len(objects)),
-        "union_bbox_um": union_bboxes(bboxes),
-        "items": summary_items,
+        kind = str(shape.get("type") or obj.get("kind") or "object")
+        by_kind[kind] = by_kind.get(kind, 0) + 1
+        cell_name = str(obj.get("target_cell") or obj.get("cell") or "")
+        if cell_name and cell_name not in cells:
+            cells.append(cell_name)
+
+        raw_ly = obj.get("layer") or shape.get("layer")
+        ly_str = ""
+        if isinstance(raw_ly, str) and "/" in raw_ly:
+            ly_str = raw_ly
+        elif raw_ly is not None and not isinstance(raw_ly, dict):
+            ly_str = "%s/%s" % (raw_ly, obj.get("datatype", shape.get("datatype", 0)))
+        else:
+            lidx = obj.get("layer_index") if obj.get("layer_index") is not None else shape.get("layer_index")
+            if lidx is not None:
+                try:
+                    ly_str = idx_to_ld.get(int(lidx), "idx:%s" % lidx)
+                except (TypeError, ValueError):
+                    ly_str = str(lidx)
+        ly_name = ld_to_name.get(ly_str, "")
+        ly_display = ("%s(%s)" % (ly_name, ly_str)) if (ly_name and ly_str) else (ly_str or ("instance" if kind == "instance" else ""))
+        if ly_display:
+            by_layer[ly_display] = by_layer.get(ly_display, 0) + 1
+
+        rec: dict[str, Any] = {
+            "kind": kind,
+            "cell": cell_name,
+            "layer": ly_str or None,
+            "layer_name": ly_name or None,
+            "bbox_um": bb,
+        }
+        if bb:
+            rec["size_um"] = [round(bb[2] - bb[0], 4), round(bb[3] - bb[1], 4)]
+        items.append(rec)
+
+    union = union_bboxes(bboxes)
+    size_um = [round(union[2] - union[0], 4), round(union[3] - union[1], 4)] if union else None
+    center_um = [round((union[0] + union[2]) / 2.0, 4), round((union[1] + union[3]) / 2.0, 4)] if union else None
+
+    summary_text = ""
+    if count > 0:
+        parts: list[str] = []
+        if by_layer:
+            parts.append(", ".join("%s×%d" % (k, v) for k, v in list(by_layer.items())[:5]))
+        if by_kind:
+            parts.append("类型 " + "/".join("%s×%d" % (k, v) for k, v in list(by_kind.items())[:4]))
+        if union and size_um:
+            parts.append(
+                "联合框 [%.2f, %.2f, %.2f, %.2f] µm (%.2f×%.2f µm)"
+                % (union[0], union[1], union[2], union[3], size_um[0], size_um[1])
+            )
+        elif cells:
+            parts.append("单元 " + "、".join(cells[:4]))
+        summary_text = "%d 个对象（%s）" % (count, "；".join(parts) if parts else "图形")
+
+    return {
+        "count": count,
+        "by_layer": by_layer,
+        "by_kind": by_kind,
+        "cells": cells[:8],
+        "union_bbox_um": union,
+        "size_um": size_um,
+        "center_um": center_um,
+        "items": items,
+        "summary_text": summary_text,
     }
+
+
+def _handle_selection_get(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    info = ctx.refresh_layout_meta() or {}
+    # Enrich layer_index -> L/D mapping from layer.list when available
+    if isinstance(info, dict):
+        try:
+            ll = ctx.call_klink("layer.list", {}, 2.0) or {}
+            if isinstance(ll, dict) and isinstance(ll.get("layers"), list):
+                info = dict(info, layers=ll["layers"])
+        except Exception:
+            pass
+    raw = ctx.call_klink("selection.get", {"limit": int(args.get("limit") or 80)}) or {}
+    data = summarize_selection(
+        raw,
+        dbu=ctx.dbu,
+        live_info=info,
+        tech_profile=ctx.tech_profile,
+        max_items=40,
+    )
     if data["count"] == 0:
         return ToolResult.success(data, "当前画布没有选中对象")
-    return ToolResult.success(data, "当前选中 %d 个对象" % data["count"])
+    return ToolResult.success(data, "当前选中 " + (data["summary_text"] or ("%d 个对象" % data["count"])))
 
 
 def _handle_region_occupancy(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
@@ -353,10 +473,93 @@ def _handle_view_navigate(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         return ToolResult.success(res, "已调整层次显示深度 %s" % params)
     if action == "show_25d":
         displays = args.get("displays")
+        auto_schematic = False
         if not isinstance(displays, list) or not displays:
-            return ToolResult.failure("show_25d 需要 displays=[{layer, zstart_um, zstop_um}, ...]")
+            # Auto-derive a clean schematic visualization z-stack from TechStackProfile or live layers
+            displays = []
+            z = 0.0
+            tp = ctx.tech_profile if isinstance(ctx.tech_profile, dict) else {}
+            tp_layers = tp.get("layers") if isinstance(tp.get("layers"), dict) else {}
+            ordered_lds: list[tuple[str, str, float]] = []
+            ss = tp.get("stack") if isinstance(tp.get("stack"), dict) else (tp.get("stack_spec") if isinstance(tp.get("stack_spec"), dict) else {})
+            conds = tp.get("conductors") or ss.get("conductors") or []
+            vias = tp.get("vias") or ss.get("vias") or []
+            via_by_bot: dict[str, dict[str, Any]] = {}
+            for v in vias:
+                if not isinstance(v, dict):
+                    continue
+                v_bot = str(v.get("bottom") or v.get("from") or "").strip()
+                v_ld = str(v.get("layer") or v.get("via_layer") or "").strip()
+                if v_bot and v_ld:
+                    via_by_bot[v_bot] = {"layer": v_ld}
+            seen_lds: set[str] = set()
+            for c in conds:
+                ld = str(c.get("layer") if isinstance(c, dict) else c).strip()
+                if ld and ld not in seen_lds:
+                    seen_lds.add(ld)
+                    nm = str((tp_layers.get(ld) or {}).get("name") or ld)
+                    ordered_lds.append((ld, nm, 0.8))
+                    v = via_by_bot.get(ld)
+                    if v and str(v["layer"]) not in seen_lds:
+                        vld = str(v["layer"])
+                        seen_lds.add(vld)
+                        vnm = str((tp_layers.get(vld) or {}).get("name") or vld)
+                        ordered_lds.append((vld, vnm, 0.6))
+            if not ordered_lds:
+                info = ctx.refresh_layout_meta() or {}
+                for ly in (info.get("layers") or [])[:12]:
+                    ld = ""
+                    nm = ""
+                    if isinstance(ly, dict) and ly.get("layer") is not None and int(ly["layer"]) not in (-1, 999):
+                        ld = "%s/%s" % (ly["layer"], ly.get("datatype", 0))
+                        nm = str(ly.get("name") or (tp_layers.get(ld) or {}).get("name") or ld)
+                    elif isinstance(ly, str) and "/" in ly:
+                        l_num, d_num = parse_layer_spec(ly, default=(-1, 0))
+                        if l_num not in (-1, 999):
+                            ld = "%d/%d" % (l_num, d_num)
+                            nm = str((tp_layers.get(ld) or {}).get("name") or ld)
+                    if ld and ld not in seen_lds:
+                        seen_lds.add(ld)
+                        ordered_lds.append((ld, nm, 0.8))
+            for ld, nm, thick in ordered_lds[:14]:
+                displays.append({"layer": ld, "name": nm, "zstart_um": round(z, 3), "zstop_um": round(z + thick, 3)})
+                z += thick + 0.2
+            auto_schematic = True
+        else:
+            norm_displays = []
+            for d_item in displays:
+                if isinstance(d_item, dict) and d_item.get("layer") is not None:
+                    nd = dict(d_item)
+                    nd["layer"] = _resolve_ld(d_item.get("layer"), ctx)
+                    norm_displays.append(nd)
+                else:
+                    norm_displays.append(d_item)
+            displays = norm_displays
+        if not displays:
+            return ToolResult.failure("未能推导出 2.5D 图层堆叠，请显式提供 displays=[{layer, zstart_um, zstop_um}, ...]")
         res = ctx.call_klink("view.show_25d", {"displays": displays, **({"cell": args["cell"]} if args.get("cell") else {})})
-        return ToolResult.success(res or {"ok": True}, "已打开 2.5D 立体视图")
+        note = "（已按工艺层序生成示意可视化厚度，非实测膜厚）" if auto_schematic else ""
+        return ToolResult.success(
+            {"ok": True, "schematic_z": auto_schematic, "layers_count": len(displays), "result": res},
+            "已打开 KLayout 2.5D 立体视图%s" % note,
+        )
+    if action == "list_tabs":
+        res = ctx.call_klink("view.list_tabs", {}) or {}
+        tabs = res.get("tabs") or []
+        return ToolResult.success(res, "当前 KLayout 窗口共打开 %d 个版图标签页（当前 #%s）" % (len(tabs), res.get("current_index")))
+    if action == "activate_tab":
+        idx = args.get("tab_index")
+        if idx is None:
+            idx = args.get("index")
+        if idx is None:
+            return ToolResult.failure("activate_tab 需要提供 tab_index（可先调用 list_tabs 获取索引）")
+        res = ctx.call_klink("view.activate_tab", {"index": int(idx)}) or {}
+        ctx.active_cell = ""
+        ctx.refresh_layout_meta()
+        return ToolResult.success(
+            {"ok": True, "active_cell": ctx.active_cell, **res},
+            "已切换到标签页 #%s（%s）" % (res.get("current_index", idx), res.get("title") or ctx.active_cell or ""),
+        )
     return ToolResult.failure("未知的导航 action：%s" % action)
 
 
@@ -390,16 +593,16 @@ def _handle_layer_display(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     if action == "set_visible":
         layers = args.get("layers")
         if not isinstance(layers, list) or not layers:
-            return ToolResult.failure("set_visible 需要 layers=['L/D', ...]")
+            return ToolResult.failure("set_visible 需要 layers=['L/D', ...]（也支持工艺物理层名如 'M1'）")
         params = {
-            "layers": [str(x) for x in layers],
+            "layers": [_resolve_ld(x, ctx) for x in layers],
             "visible": bool(args.get("visible", True)),
             "exclusive": bool(args.get("exclusive", False)),
         }
         res = ctx.call_klink("layer.set_visible", params) or {}
         return ToolResult.success(res, "已更新图层可见性（%s）" % ", ".join(params["layers"][:6]))
     if action == "ensure":
-        l, d = parse_layer_spec(args.get("layer"), args.get("datatype"), default=(1, 0))
+        l, d = resolve_layer_spec(args.get("layer"), args.get("datatype"), ctx=ctx, default=(1, 0))
         params = {"layer": l, "datatype": d}
         if args.get("name"):
             params["name"] = str(args["name"])
@@ -594,15 +797,28 @@ def register_tools(registry: ToolRegistry) -> None:
     registry.register(
         ToolDef(
             name="view_navigate",
-            title="控制视图导航",
-            description="控制 KLayout 视口：zoom_fit（全图）、zoom_box（聚焦区域）、zoom_selection（聚焦选中）、show_cell（切换显示单元）、hier_levels（调整层次深度）、show_25d（2.5D 立体查看）。",
+            title="控制视图导航与标签页",
+            description=(
+                "控制 KLayout 视口与多标签页：zoom_fit（全图）、zoom_box（聚焦区域）、zoom_selection（聚焦选中）、"
+                "show_cell（切换显示单元）、hier_levels（调整层次深度）、show_25d（2.5D 立体查看，可自动推导示意层叠）、"
+                "list_tabs（列出当前窗口所有打开的 GDS 标签页）、activate_tab（按 tab_index 切换活动标签页）。"
+            ),
             parameters={
                 "type": "object",
                 "required": ["action"],
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["zoom_fit", "zoom_box", "zoom_selection", "show_cell", "hier_levels", "show_25d"],
+                        "enum": [
+                            "zoom_fit",
+                            "zoom_box",
+                            "zoom_selection",
+                            "show_cell",
+                            "hier_levels",
+                            "show_25d",
+                            "list_tabs",
+                            "activate_tab",
+                        ],
                     },
                     "bbox_um": {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4},
                     "pad_ratio": {"type": "number", "description": "zoom_box 四周留白比例，默认 0.15"},
@@ -611,9 +827,11 @@ def register_tools(registry: ToolRegistry) -> None:
                     "min_level": {"type": "integer"},
                     "max_level": {"type": "integer"},
                     "displays": {"type": "array", "items": {"type": "object"}},
+                    "tab_index": {"type": "integer", "minimum": 0, "description": "仅 activate_tab：目标标签页索引"},
                 },
             },
             risk=RISK_VIEW,
+            risk_resolver=lambda a: RISK_READ if str(a.get("action") or "").strip().lower() == "list_tabs" else RISK_VIEW,
             handler=_handle_view_navigate,
         )
     )

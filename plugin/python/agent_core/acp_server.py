@@ -68,6 +68,8 @@ class AcpAgentServer:
         self._active_cancel: Optional[threading.Event] = None
         self._active_thread: Optional[threading.Thread] = None
         self._reflect_cancel: Optional[threading.Event] = None
+        self._recent_errors: list[str] = []
+        self._last_doctor_report: dict[str, Any] = {}
 
     def _build_provider(self, override_profile: str = ""):
         if self.provider_kind == "ollama":
@@ -293,6 +295,10 @@ class AcpAgentServer:
             self._handle_memory_rpc(method, req_id, params)
             return
 
+        if method.startswith("diagnostics/"):
+            self._handle_diagnostics_rpc(method, req_id, params)
+            return
+
         if req_id is not None:
             self._send_error(req_id, -32601, "method not found: %s" % method)
 
@@ -444,6 +450,40 @@ class AcpAgentServer:
                 self._send_result(req_id, res)
                 return
 
+            if method == "memory/export_team_pack":
+                tid = str(params.get("techId") or self.current_tech_id or "")
+                res = self.memory.export_team_tech_pack(tid, Path(str(params.get("path") or "")))
+                self._send_result(req_id, res)
+                return
+
+            if method == "memory/import_team_pack":
+                res = self.memory.import_team_tech_pack(
+                    Path(str(params.get("path") or "")),
+                    target_tech_id=str(params.get("targetTechId") or ""),
+                )
+                self._send_result(req_id, res)
+                return
+
+            if method == "memory/init_team_dir":
+                from agent_core.memory.store import scaffold_project_team_dir
+
+                proj_dir = Path(str(params.get("projectDir") or ""))
+                tid = str(params.get("techId") or self.current_tech_id or "")
+                lbl = str(params.get("label") or self.current_tech_label or "")
+                entries_payload: list[dict[str, Any]] = []
+                if tid:
+                    for e in self.memory.list_entries(scope=SCOPE_TECH, scope_id=tid):
+                        if e.state == STATE_CONFIRMED:
+                            entries_payload.append({"title": e.title, "content": e.content})
+                res = scaffold_project_team_dir(
+                    proj_dir,
+                    label=lbl,
+                    tech_entries=entries_payload,
+                    overwrite=bool(params.get("overwrite", False)),
+                )
+                self._send_result(req_id, res)
+                return
+
             if method == "memory/rebuild_index":
                 n = self.memory.rebuild_index()
                 self._send_result(req_id, {"ok": True, "indexed": n})
@@ -492,7 +532,63 @@ class AcpAgentServer:
 
             self._send_error(req_id, -32601, "method not found: %s" % method)
         except Exception as exc:
-            _log(traceback.format_exc())
+            tb = traceback.format_exc()
+            self._recent_errors = (self._recent_errors + [tb])[-25:]
+            _log(tb)
+            self._send_result(req_id, {"ok": False, "error": str(exc)})
+
+    def _handle_diagnostics_rpc(self, method: str, req_id: Any, params: dict[str, Any]) -> None:
+        from agent_core.diagnostics import export_support_bundle, run_environment_doctor
+
+        try:
+            kport = str(params.get("klinkPort") or "")
+            if kport:
+                set_klink_port(kport)
+            layout_p = str(params.get("layoutPath") or self.store.layout_path or "")
+            if method == "diagnostics/doctor":
+                rep = run_environment_doctor(
+                    edit_mode=params.get("editMode"),
+                    klink_port=kport,
+                    klink_call=call_klink,
+                    layout_path=layout_p,
+                    provider_kind=self.provider_kind,
+                    profile=self.profile,
+                    access_mode=self.access_mode,
+                    memory_store=self.memory,
+                    probe_network=bool(params.get("probeNetwork", True)),
+                )
+                self._last_doctor_report = rep
+                self._send_result(req_id, rep)
+                return
+
+            if method == "diagnostics/export_bundle":
+                rep = self._last_doctor_report or run_environment_doctor(
+                    edit_mode=params.get("editMode"),
+                    klink_port=kport,
+                    klink_call=call_klink,
+                    layout_path=layout_p,
+                    provider_kind=self.provider_kind,
+                    profile=self.profile,
+                    access_mode=self.access_mode,
+                    memory_store=self.memory,
+                    probe_network=False,
+                )
+                res = export_support_bundle(
+                    Path(str(params.get("path") or "")),
+                    doctor_report=rep,
+                    recent_errors=list(self._recent_errors),
+                    memory_store=self.memory,
+                    access_mode=self.access_mode,
+                    extra_meta={"provider_kind": self.provider_kind, "profile": self.profile},
+                )
+                self._send_result(req_id, res)
+                return
+
+            self._send_error(req_id, -32601, "method not found: %s" % method)
+        except Exception as exc:
+            tb = traceback.format_exc()
+            self._recent_errors = (self._recent_errors + [tb])[-25:]
+            _log(tb)
             self._send_result(req_id, {"ok": False, "error": str(exc)})
 
     def _schedule_post_turn_reflection(self, turn_out: dict[str, Any]) -> None:

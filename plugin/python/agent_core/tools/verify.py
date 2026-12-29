@@ -13,6 +13,11 @@ from .rdb_parser import parse_klink_rdb_summary, parse_lyrdb_file
 from .registry import ToolContext, ToolDef, ToolRegistry, ToolResult, parse_layer_spec, resolve_layer_spec, union_bboxes
 
 
+def _resolve_ld_str(raw: Any, ctx: Optional[ToolContext], *, default: tuple[int, int] = (1, 0)) -> str:
+    l_num, d_num = resolve_layer_spec(raw, ctx=ctx, default=default)
+    return "%d/%d" % (l_num, d_num)
+
+
 def _bboxes_intersect(a: list[float], b: list[float]) -> bool:
     return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
 
@@ -84,8 +89,9 @@ def _handle_layout_verify(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
             )
 
     # 3. Optional density check
-    density_layer = str(args.get("density_layer") or "").strip()
-    if density_layer:
+    density_layer_raw = str(args.get("density_layer") or "").strip()
+    if density_layer_raw:
+        density_layer = _resolve_ld_str(density_layer_raw, ctx)
         cell = ctx.resolve_cell(args.get("cell"))
         try:
             d_params: dict[str, Any] = {"cell": cell, "layer": density_layer}
@@ -216,6 +222,18 @@ def _handle_drc_run(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     code = str(args.get("code") or "").strip()
     drc_file = str(args.get("project_drc_file") or "").strip()
     rules = args.get("quick_rules")
+
+    # Auto-pick the single project-local .drc file if caller omitted explicit code/rules/file (never fabricate rules!)
+    if not code and not drc_file and not (isinstance(rules, list) and rules):
+        tp = ctx.tech_profile if isinstance(ctx.tech_profile, dict) else {}
+        proj_drcs = [str(p).strip() for p in (tp.get("project_drc_files") or []) if str(p).strip()]
+        if len(proj_drcs) == 1:
+            drc_file = proj_drcs[0]
+        elif len(proj_drcs) > 1:
+            return ToolResult.failure(
+                "当前工程发现多个 .drc 文件：%s。请明确指定 project_drc_file（或先询问设计师选择哪份规则集）。"
+                % ", ".join(proj_drcs[:6])
+            )
 
     if not code and drc_file:
         from project_files import find_project_root, read_project_file
@@ -403,9 +421,34 @@ def _handle_history_undo_redo(args: dict[str, Any], ctx: ToolContext) -> ToolRes
     return ToolResult.success({"ok": True, "undone": done, "requested": times}, "已撤销 %d 步事务" % done)
 
 
+def _backup_existing_layout(target_path: Path) -> str:
+    """Create a timestamped safety backup before overwriting an existing GDS/OAS file."""
+    if not target_path.is_file():
+        return ""
+    try:
+        from datetime import datetime
+        import shutil
+
+        bdir = target_path.parent / ".klayout_agent_backups"
+        bdir.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        bname = "%s.bak_%s%s" % (target_path.stem, stamp, target_path.suffix)
+        bpath = bdir / bname
+        idx = 1
+        while bpath.exists():
+            bpath = bdir / ("%s.bak_%s_%d%s" % (target_path.stem, stamp, idx, target_path.suffix))
+            idx += 1
+        shutil.copy2(str(target_path), str(bpath))
+        return str(bpath)
+    except Exception:
+        return ""
+
+
 def _preview_save(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
     path = str(args.get("path") or ctx.layout_path or "当前打开文件")
-    return {"summary": "将当前版图写入磁盘：%s" % path, "affected_cell": ctx.active_cell or "顶层"}
+    will_backup = bool(args.get("backup_existing", True)) and bool(path) and Path(path).is_file()
+    note = "（覆盖前将自动备份原文件至 .klayout_agent_backups/）" if will_backup else ""
+    return {"summary": "将当前版图写入磁盘：%s%s" % (path, note), "affected_cell": ctx.active_cell or "顶层"}
 
 
 def _handle_save_layout(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
@@ -413,15 +456,128 @@ def _handle_save_layout(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     path = str(args.get("path") or info.get("file") or "").strip()
     if not path:
         return ToolResult.failure("当前版图尚未命名，请指定保存路径 path（如 D:/work/out.gds）。")
+    target = Path(path)
+    backup_path = ""
+    if bool(args.get("backup_existing", True)) and target.is_file():
+        backup_path = _backup_existing_layout(target)
+
     allowlist = args.get("allowlist_layers")
     if isinstance(allowlist, list) and allowlist:
-        params: dict[str, Any] = {"path": path, "allowlist_layers": [str(x) for x in allowlist]}
+        resolved_allow = [_resolve_ld_str(x, ctx) for x in allowlist]
+        params: dict[str, Any] = {"path": path, "allowlist_layers": resolved_allow}
         if args.get("cells"):
             params["cells"] = [str(c) for c in args["cells"]]
         res = ctx.call_klink("layout.export_clean", params) or {}
-        return ToolResult.success(res, "已按指定工艺层导出洁净版图至 %s" % path, saved=True)
+        if backup_path and isinstance(res, dict):
+            res = dict(res, backup_path=backup_path)
+        bak_note = ("（已自动备份原文件至 %s）" % Path(backup_path).name) if backup_path else ""
+        return ToolResult.success(res, "已按指定工艺层导出洁净版图至 %s%s" % (path, bak_note), saved=True)
     res = ctx.call_klink("layout.save_file", {"path": path}) or {}
-    return ToolResult.success(res, "已保存当前版图至 %s" % path, saved=True)
+    if backup_path and isinstance(res, dict):
+        res = dict(res, backup_path=backup_path)
+    bak_note = ("（已自动备份原文件至 %s）" % Path(backup_path).name) if backup_path else ""
+    return ToolResult.success(res, "已保存当前版图至 %s%s" % (path, bak_note), saved=True)
+
+
+def _handle_lvs_run(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    """Wrap KLayout's native `lvs.run` (device netlist extraction & reference comparison + LVS browser)."""
+    ctx.refresh_layout_meta()
+    cell = ctx.resolve_cell(args.get("cell"))
+    if not cell:
+        return ToolResult.failure("无法确定待对比的目标单元 cell。")
+
+    tp = ctx.tech_profile if isinstance(ctx.tech_profile, dict) else {}
+    ss = tp.get("stack") if isinstance(tp.get("stack"), dict) else (tp.get("stack_spec") if isinstance(tp.get("stack_spec"), dict) else {})
+
+    raw_conds = args.get("conductors")
+    conductors: list[str] = []
+    if isinstance(raw_conds, list) and raw_conds:
+        conductors = [_resolve_ld_str(c, ctx) for c in raw_conds]
+    else:
+        for c in tp.get("conductors") or ss.get("conductors") or []:
+            ld = str(c.get("layer") if isinstance(c, dict) else c).strip()
+            if ld:
+                rld = _resolve_ld_str(ld, ctx)
+                if rld not in conductors:
+                    conductors.append(rld)
+    if not conductors:
+        return ToolResult.failure("lvs_run 需要指定 conductors 导体层列表（如 ['M1','M2'] 或 ['11/0','13/0']）。")
+
+    raw_vias = args.get("vias")
+    vias: list[list[str]] = []
+    cond_set = set(conductors)
+    if isinstance(raw_vias, list) and raw_vias:
+        for v in raw_vias:
+            if isinstance(v, (list, tuple)) and len(v) == 3:
+                vias.append([_resolve_ld_str(v[0], ctx), _resolve_ld_str(v[1], ctx), _resolve_ld_str(v[2], ctx)])
+            elif isinstance(v, dict):
+                b = v.get("bottom") or v.get("from")
+                vl = v.get("layer") or v.get("via_layer")
+                t = v.get("top") or v.get("to")
+                if b and vl and t:
+                    vias.append([_resolve_ld_str(b, ctx), _resolve_ld_str(vl, ctx), _resolve_ld_str(t, ctx)])
+    else:
+        for v in tp.get("vias") or ss.get("vias") or []:
+            if isinstance(v, dict):
+                b = v.get("bottom") or v.get("from")
+                vl = v.get("layer") or v.get("via_layer")
+                t = v.get("top") or v.get("to")
+                if b and vl and t:
+                    rb, rv, rt = _resolve_ld_str(b, ctx), _resolve_ld_str(vl, ctx), _resolve_ld_str(t, ctx)
+                    if rb in cond_set and rt in cond_set:
+                        vias.append([rb, rv, rt])
+
+    raw_devices = args.get("devices")
+    if not isinstance(raw_devices, dict) or not raw_devices:
+        return ToolResult.failure(
+            "lvs_run 需要 devices 映射（如 {'RES_CELL': {'terminals': ['A', 'B'], 'terminal_layer': {'A': 'M1', 'B': 'M1'}}}）。"
+        )
+    norm_devices: dict[str, Any] = {}
+    for dcell, cfg in raw_devices.items():
+        if not isinstance(cfg, dict):
+            return ToolResult.failure("devices[%r] 必须是包含 terminals 的对象。" % dcell)
+        nc = dict(cfg)
+        if isinstance(cfg.get("terminal_layer"), dict):
+            nc["terminal_layer"] = {str(tk): _resolve_ld_str(tv, ctx) for tk, tv in cfg["terminal_layer"].items()}
+        norm_devices[str(dcell)] = nc
+
+    spice_path = str(args.get("reference_spice_path") or "").strip()
+    ref_netlist = args.get("reference_netlist")
+    if spice_path and ref_netlist:
+        return ToolResult.failure("reference_spice_path 与 reference_netlist 只能二选一。")
+    if not spice_path and not isinstance(ref_netlist, dict):
+        return ToolResult.failure("请提供参考网表：reference_spice_path（外部 SPICE 文件路径）或 reference_netlist（{instances, nets}）。")
+    reference: dict[str, Any] = {"spice": spice_path} if spice_path else {"netlist": ref_netlist}
+
+    rpc_params: dict[str, Any] = {
+        "cell": cell,
+        "conductors": conductors,
+        "vias": vias,
+        "devices": norm_devices,
+        "reference": reference,
+        "show": bool(args.get("show", True)),
+    }
+    if str(args.get("out_lvsdb") or "").strip():
+        rpc_params["out_lvsdb"] = str(args["out_lvsdb"]).strip()
+
+    res = ctx.call_klink("lvs.run", rpc_params, timeout=60.0) or {}
+    match = bool(res.get("match"))
+    ndev = int(res.get("device_count") or 0)
+    shown = bool(res.get("shown"))
+    status = "passed" if match else "failed"
+    summary = (
+        "LVS 网表对比通过（单元 %s，提取 %d 颗器件%s）"
+        % (cell, ndev, "，已打开 KLayout LVS 交叉探针" if shown else "")
+        if match
+        else "LVS 网表对比不匹配（单元 %s，提取 %d 颗器件%s）"
+        % (cell, ndev, "，已在 KLayout LVS 浏览器标出差异" if shown else "")
+    )
+    return ToolResult.success(
+        {"ok": match, "cell": cell, "conductors": conductors, "vias": vias, **res},
+        summary,
+        verify_status=status,
+        verify_summary=summary,
+    )
 
 
 def register_tools(registry: ToolRegistry) -> None:
@@ -477,6 +633,47 @@ def register_tools(registry: ToolRegistry) -> None:
             },
             risk=RISK_READ,
             handler=_handle_drc_run,
+        )
+    )
+    registry.register(
+        ToolDef(
+            name="lvs_run",
+            title="运行 KLayout LVS 网表对比",
+            description=(
+                "调用 KLayout 原生 LVS 引擎 (`lvs.run`)，按用户给定的器件单元端点定义与导体/过孔层栈从当前版图提取网表，"
+                "并与外部 SPICE 文件（reference_spice_path）或结构化参考网表（reference_netlist）进行严格拓扑对比，"
+                "默认在 KLayout Netlist/LVS 浏览器中打开 `.lvsdb` 支持版图↔网表交叉探针（只读不改版图）。支持工艺物理层名（如 'M1'）。"
+            ),
+            parameters={
+                "type": "object",
+                "required": ["devices"],
+                "properties": {
+                    "cell": {"type": "string", "description": "待检查顶层单元名（默认当前活动单元）"},
+                    "conductors": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "导体层列表（支持物理层名如 ['M1','M2']；省略时尝试从工艺栈读取）",
+                    },
+                    "vias": {
+                        "type": "array",
+                        "description": "过孔跨层列表：[[底导体, 过孔层, 顶导体], ...]（省略时尝试从工艺栈读取）",
+                        "items": {"type": "array", "items": {"type": "string"}},
+                    },
+                    "devices": {
+                        "type": "object",
+                        "description": "器件单元定义：{cell_name: {terminals: ['A','B'], terminal_layer?: {'A':'M1'}, terminal_points_um?: {'A':[[x,y]]}}}",
+                    },
+                    "reference_spice_path": {"type": "string", "description": "参考 SPICE 网表文件绝对路径（与 reference_netlist 二选一）"},
+                    "reference_netlist": {
+                        "type": "object",
+                        "description": "内联结构化参考网表：{instances:[{instance_id, device_cell}], nets:[{net_id, terminals:['X1.A','X2.B']}]}",
+                    },
+                    "out_lvsdb": {"type": "string", "description": "可选：保存 .lvsdb 报告路径"},
+                    "show": {"type": "boolean", "default": True, "description": "是否在 KLayout 内打开 LVS 交叉探针窗口"},
+                },
+            },
+            risk=RISK_READ,
+            handler=_handle_lvs_run,
         )
     )
     registry.register(

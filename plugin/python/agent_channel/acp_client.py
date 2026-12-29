@@ -12,7 +12,7 @@ from .backends import klink_mcp_server
 CLIENT_INFO = {
     "name": "klayout-agent-channel",
     "title": "KLayout Vertical Agent Dock",
-    "version": "0.4.0",
+    "version": "0.5.1",
 }
 
 EXTERNAL_SYSTEM_PROMPT = (
@@ -92,11 +92,17 @@ class AcpClient:
                     continue
                 env.insert(str(key), str(value))
             try:
-                has_proxy = any(env.value(k) for k in ("HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"))
-                if not has_proxy:
-                    env.insert("HTTP_PROXY", "http://127.0.0.1:7897")
-                    env.insert("HTTPS_PROXY", "http://127.0.0.1:7897")
-                    env.insert("NO_PROXY", "localhost,127.0.0.1,::1")
+                # Never hardcode a personal local proxy (breaks external teams without local proxy!).
+                # Always preserve user/system proxy env vars while ensuring loopback bypasses any proxy.
+                existing_no_proxy = str(env.value("NO_PROXY") or env.value("no_proxy") or "").strip()
+                loopback_hosts = ["localhost", "127.0.0.1", "::1"]
+                parts = [p.strip() for p in existing_no_proxy.split(",") if p.strip()]
+                for host in loopback_hosts:
+                    if host not in parts:
+                        parts.append(host)
+                merged_no_proxy = ",".join(parts)
+                env.insert("NO_PROXY", merged_no_proxy)
+                env.insert("no_proxy", merged_no_proxy)
             except Exception:
                 pass
             proc.setProcessEnvironment(env)
@@ -311,6 +317,17 @@ class AcpClient:
         if not self.running() or self.backend_id == "agy":
             return False
         self._request("memory/" + str(action), dict(params or {}), callback or (lambda _m: None))
+        return True
+
+    def diagnostics_call(
+        self,
+        action: str,
+        params: Optional[dict[str, Any]] = None,
+        callback: Optional[Callable[[dict], None]] = None,
+    ) -> bool:
+        if not self.running() or self.backend_id == "agy":
+            return False
+        self._request("diagnostics/" + str(action), dict(params or {}), callback or (lambda _m: None))
         return True
 
     def _handshake(self) -> None:

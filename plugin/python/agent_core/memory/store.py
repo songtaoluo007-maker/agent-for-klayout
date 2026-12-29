@@ -913,3 +913,353 @@ class MemoryStore:
                     imported += 1
             self.rebuild_index()
         return {"ok": True, "imported_files": imported}
+
+    # --- Team Tech Pack Sharing (Single-Tech Key-Free Export / Merge Import) ---
+
+    def export_team_tech_pack(self, tech_id: str, zip_path: Path) -> dict[str, Any]:
+        """Export a single Tech/PDK pack for team-wide sharing (zero keys, zero personal/project data)."""
+        tid = str(tech_id or "").strip()
+        if not tid:
+            return {"ok": False, "error": "请先选择要导出的工艺域"}
+        dest = Path(zip_path)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+
+        with self._lock:
+            profiles = {str(p.get("tech_id") or ""): p for p in self.list_tech_profiles()}
+            prof = profiles.get(tid) or {"tech_id": tid, "label": tid, "dbu": 0.001, "layers": []}
+            raw_entries = self.list_entries(scope=SCOPE_TECH, scope_id=tid)
+            confirmed = [e for e in raw_entries if e.state == STATE_CONFIRMED]
+
+            clean_entries: list[dict[str, Any]] = []
+            for e in confirmed:
+                clean_entries.append(
+                    {
+                        "kind": e.kind,
+                        "title": sanitize_memory_text(e.title, 140),
+                        "content": sanitize_memory_text(e.content, 600),
+                        "aliases": list(e.aliases or [])[:12],
+                        "tags": list(e.tags or [])[:16],
+                        "avoid": sanitize_memory_text(e.avoid, 300),
+                        "situation": sanitize_memory_text(e.situation, 240),
+                    }
+                )
+
+            ingest = self.load_tech_ingest(tid)
+            clean_ingest: Optional[dict[str, Any]] = None
+            if isinstance(ingest, dict) and (ingest.get("layers") or ingest.get("rules")):
+                clean_ingest = dict(ingest)
+                # Strip absolute local file paths from sources -> basenames only
+                clean_ingest["sources"] = [Path(str(s)).name for s in (ingest.get("sources") or []) if s]
+
+            skills_dir = self.tech_dir / tid / "skills"
+            skill_files: list[tuple[str, bytes]] = []
+            if skills_dir.is_dir():
+                for sf in sorted(skills_dir.glob("*.md")):
+                    if sf.is_file():
+                        body = sanitize_memory_text(sf.read_text(encoding="utf-8", errors="ignore"), 16000)
+                        skill_files.append((sf.name, body.encode("utf-8")))
+
+            manifest = {
+                "schema": "klayout-team-tech-pack-v1",
+                "exported_at": utc_now(),
+                "tech_id": tid,
+                "label": sanitize_memory_text(str(prof.get("label") or tid), 80),
+                "dbu": float(prof.get("dbu") or 0.001),
+                "layers": list(prof.get("layers") or [])[:128],
+                "entry_count": len(clean_entries),
+                "skill_count": len(skill_files),
+                "has_tech_ingest": clean_ingest is not None,
+            }
+
+            with zipfile.ZipFile(str(dest), "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8"))
+                zf.writestr("entries.json", json.dumps(clean_entries, ensure_ascii=False, indent=2).encode("utf-8"))
+                if clean_ingest is not None:
+                    zf.writestr("tech_ingest.json", json.dumps(clean_ingest, ensure_ascii=False, indent=2).encode("utf-8"))
+                for sname, sbytes in skill_files:
+                    zf.writestr("skills/%s" % sname, sbytes)
+
+        return {
+            "ok": True,
+            "path": str(dest),
+            "tech_id": tid,
+            "label": manifest["label"],
+            "entries": len(clean_entries),
+            "skills": len(skill_files),
+            "has_tech_ingest": clean_ingest is not None,
+        }
+
+    def import_team_tech_pack(self, zip_path: Path, target_tech_id: str = "") -> dict[str, Any]:
+        """Merge a shared Team Tech Pack (.zip) into target (or manifest) Tech domain idempotently."""
+        src = Path(zip_path)
+        if not src.is_file():
+            return {"ok": False, "error": "文件不存在"}
+        try:
+            with zipfile.ZipFile(str(src), "r") as zf:
+                names = set(zf.namelist())
+                if "manifest.json" not in names:
+                    return {"ok": False, "error": "不是有效的团队工艺包（缺少 manifest.json）"}
+                manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
+                if not isinstance(manifest, dict) or manifest.get("schema") != "klayout-team-tech-pack-v1":
+                    return {"ok": False, "error": "不支持的工艺包版本格式"}
+
+                tid = str(target_tech_id or manifest.get("tech_id") or "").strip()
+                if not tid:
+                    return {"ok": False, "error": "工艺包缺少 tech_id"}
+                label = sanitize_memory_text(str(manifest.get("label") or tid), 80)
+
+                raw_entries = []
+                if "entries.json" in names:
+                    loaded = json.loads(zf.read("entries.json").decode("utf-8"))
+                    if isinstance(loaded, list):
+                        raw_entries = loaded
+
+                ingest_data = None
+                if "tech_ingest.json" in names:
+                    loaded_ing = json.loads(zf.read("tech_ingest.json").decode("utf-8"))
+                    if isinstance(loaded_ing, dict):
+                        ingest_data = loaded_ing
+
+                skill_payloads: list[tuple[str, str]] = []
+                for info in zf.infolist():
+                    if info.is_dir():
+                        continue
+                    rel = info.filename.replace("\\", "/").lstrip("/")
+                    if ".." in Path(rel).parts:
+                        continue
+                    if rel.startswith("skills/") and rel.lower().endswith(".md"):
+                        safe_name = Path(rel).name
+                        if safe_name and safe_name not in (".", ".."):
+                            skill_payloads.append(
+                                (safe_name, sanitize_memory_text(zf.read(info.filename).decode("utf-8", errors="ignore"), 16000))
+                            )
+        except Exception as exc:
+            return {"ok": False, "error": "读取团队工艺包失败：%s" % exc}
+
+        # Ensure tech profile exists in tech/<tid>/profile.json
+        pp = self._tech_profile_path(tid)
+        if not pp.is_file():
+            merged = {
+                "tech_id": tid,
+                "label": label,
+                "custom_label": label,
+                "dbu": float(manifest.get("dbu") or 0.001),
+                "layers": list(manifest.get("layers") or [])[:128],
+                "explicit": True,
+                "updated": utc_now(),
+            }
+            _atomic_write(pp, json.dumps(merged, ensure_ascii=False, indent=2))
+        else:
+            try:
+                existing_prof = json.loads(pp.read_text(encoding="utf-8"))
+            except Exception:
+                existing_prof = {}
+            cur_lbl = str(existing_prof.get("label") or "")
+            if label and (not cur_lbl or cur_lbl.startswith("自动工艺")):
+                self.rename_tech_label(tid, label)
+
+        # Merge tech_ingest snapshot if richer or absent
+        if isinstance(ingest_data, dict):
+            cur_ing = self.load_tech_ingest(tid)
+            if not cur_ing or (
+                len(ingest_data.get("layers") or {}) >= len((cur_ing or {}).get("layers") or {})
+                and len(ingest_data.get("rules") or []) >= len((cur_ing or {}).get("rules") or [])
+            ):
+                self.save_tech_ingest(tid, ingest_data)
+
+        # Idempotent entry merge
+        imported_entries = 0
+        for item in raw_entries:
+            if not isinstance(item, dict):
+                continue
+            title = str(item.get("title") or "").strip()
+            content = str(item.get("content") or "").strip()
+            if not title and not content:
+                continue
+            self.upsert_entry(
+                kind=str(item.get("kind") or "lesson"),
+                scope=SCOPE_TECH,
+                scope_id=tid,
+                title=title,
+                content=content,
+                aliases=list(item.get("aliases") or []),
+                tags=list(dict.fromkeys(list(item.get("tags") or []) + ["team_pack"])),
+                avoid=str(item.get("avoid") or ""),
+                situation=str(item.get("situation") or ""),
+                provenance="team_pack",
+                initial_state=STATE_CONFIRMED,
+            )
+            imported_entries += 1
+
+        # Copy team skills under tech/<tid>/skills/
+        skills_dir = self.tech_dir / tid / "skills"
+        skills_dir.mkdir(parents=True, exist_ok=True)
+        imported_skills = 0
+        for sname, sbody in skill_payloads:
+            (skills_dir / sname).write_text(sbody, encoding="utf-8")
+            imported_skills += 1
+
+        self.rebuild_index()
+        return {
+            "ok": True,
+            "tech_id": tid,
+            "label": label,
+            "imported_entries": imported_entries,
+            "imported_skills": imported_skills,
+            "has_tech_ingest": ingest_data is not None,
+        }
+
+
+def load_project_team_baseline(layout_path: str) -> dict[str, Any]:
+    """Read optional read-only `.klayout-agent/` team baseline rules inside a genuine project root.
+
+    Strictly respects project_files generic/unorganized directory guardrails (never reads Downloads/Desktop).
+    """
+    out: dict[str, Any] = {"sources": [], "label": "", "rules": [], "summary": ""}
+    lp = str(layout_path or "").strip()
+    if not lp or lp in ("unsaved", "(未保存)"):
+        return out
+    try:
+        from project_files import _is_generic_user_dir, find_project_root
+
+        root = find_project_root(lp)
+        if root is None or _is_generic_user_dir(root):
+            return out
+    except Exception:
+        return out
+
+    cfg_dir = root / ".klayout-agent"
+    if not cfg_dir.is_dir():
+        return out
+
+    lines: list[str] = []
+    # 1. Optional JSON team_pack.json
+    jp = cfg_dir / "team_pack.json"
+    if jp.is_file():
+        try:
+            data = json.loads(jp.read_text(encoding="utf-8", errors="ignore"))
+            if isinstance(data, dict):
+                out["sources"].append(str(jp))
+                lbl = sanitize_memory_text(str(data.get("label") or ""), 80)
+                if lbl:
+                    out["label"] = lbl
+                for r in (data.get("rules") or [])[:15]:
+                    if isinstance(r, dict):
+                        t = sanitize_memory_text(str(r.get("title") or ""), 100)
+                        c = sanitize_memory_text(str(r.get("content") or ""), 240)
+                        if t or c:
+                            out["rules"].append({"title": t, "content": c})
+                            lines.append(("- [团队规范] %s：%s" % (t, c)) if t and c else ("- [团队规范] %s" % (t or c)))
+        except Exception:
+            pass
+
+    # 2. Optional Markdown team_rules.md
+    mp = cfg_dir / "team_rules.md"
+    if mp.is_file():
+        try:
+            raw = sanitize_memory_text(mp.read_text(encoding="utf-8", errors="ignore"), 2500)
+            if raw:
+                out["sources"].append(str(mp))
+                for ln in raw.splitlines():
+                    s = ln.strip()
+                    if not s or s.startswith("#"):
+                        continue
+                    lines.append(s[:220])
+                    if len(lines) >= 18:
+                        break
+        except Exception:
+            pass
+
+    if lines:
+        head = ("团队工程基线（%s）：" % out["label"]) if out["label"] else "团队工程基线（.klayout-agent）："
+        out["summary"] = head + "\n" + "\n".join(lines[:18])
+    return out
+
+
+def scaffold_project_team_dir(
+    project_dir: Path,
+    *,
+    label: str = "",
+    tech_entries: Optional[list[dict[str, Any]]] = None,
+    overwrite: bool = False,
+) -> dict[str, Any]:
+    """Bootstrap a git-ready `.klayout-agent/` team baseline folder inside an engineering repo.
+
+    Never writes API keys or personal logs; refuses generic folders like Downloads/Desktop.
+    """
+    root = Path(project_dir).expanduser().resolve()
+    if not root.is_dir():
+        return {"ok": False, "error": "目标工程目录不存在：%s" % root}
+    try:
+        from project_files import _is_generic_user_dir
+
+        if _is_generic_user_dir(root):
+            return {"ok": False, "error": "拒绝在系统通用目录（如 Downloads/Desktop/用户根目录）初始化 .klayout-agent/，请选择独立版图工程目录。"}
+    except Exception:
+        pass
+
+    cfg_dir = root / ".klayout-agent"
+    skills_dir = cfg_dir / "skills"
+    skills_dir.mkdir(parents=True, exist_ok=True)
+
+    team_label = sanitize_memory_text(label or root.name, 80) or "TeamBaseline"
+    created: list[str] = []
+    skipped: list[str] = []
+
+    def _write_once(target: Path, content: str) -> None:
+        if target.exists() and not overwrite:
+            skipped.append(str(target.relative_to(root).as_posix()))
+            return
+        target.write_text(content, encoding="utf-8")
+        created.append(str(target.relative_to(root).as_posix()))
+
+    clean_rules: list[dict[str, str]] = []
+    for ent in (tech_entries or [])[:25]:
+        if not isinstance(ent, dict):
+            continue
+        t = sanitize_memory_text(str(ent.get("title") or ""), 100)
+        c = sanitize_memory_text(str(ent.get("content") or ""), 240)
+        if t or c:
+            clean_rules.append({"title": t, "content": c})
+    if not clean_rules:
+        clean_rules = [
+            {"title": "Cell-First 层次约定", "content": "重复焊盘与器件必须封装为独立子单元再实例化，命名统一大写加下划线。"},
+            {"title": "流片洁净导出", "content": "交付前须运行 tapeout_audit 并使用 save_layout(allowlist_layers=...) 剔除 999/x 辅助标记层。"},
+        ]
+
+    pack_payload = {
+        "schema": "klayout-agent-project-baseline-v1",
+        "label": team_label,
+        "updated_at": utc_now(),
+        "rules": clean_rules,
+    }
+    _write_once(cfg_dir / "team_pack.json", json.dumps(pack_payload, ensure_ascii=False, indent=2) + "\n")
+
+    rules_md = (
+        "# %s — 团队版图工程规范 (.klayout-agent)\n\n"
+        "> 提交到团队 Git 仓库后，全组同事在 KLayout 中打开本工程任意 GDS 时，Agent 会自动只读加载本目录规范。\n"
+        "> 请勿在此目录写入 API 密钥或个人隐私信息。\n\n"
+        "- 所有正式交付单元命名须遵循团队前缀约定（例如 `TOP_` / `PAD_` / `TEG_`）。\n"
+        "- 不允许在未提供正式 `.drc` 文件时凭空假设代工厂线宽/间距数值。\n"
+        "- 交付前建议在侧栏输入 `/audit` 执行 6 项流片前全面体检。\n"
+    ) % team_label
+    _write_once(cfg_dir / "team_rules.md", rules_md)
+
+    skill_md = (
+        "# %s 标准交付巡检流程\n\n"
+        "适用场景：团队成员在本工程完成绘制或修改后准备交付前。\n\n"
+        "1. 先调用 `tech_inspect` 确认已识别本工程的 `.lyp`/`.drc` 文件。\n"
+        "2. 调用 `tapeout_audit` 检查保留标记层、未固化动态 PCell、空单元、制造网格与逐层密度。\n"
+        "3. 如有工程 `.drc` 文件，调用 `drc_run` 复核并定位违例簇。\n"
+        "4. 如需合图或比对旧版，调用 `layout_diff` 验证 ECO 修改范围。\n"
+    ) % team_label
+    _write_once(skills_dir / "team_signoff_workflow.md", skill_md)
+
+    return {
+        "ok": True,
+        "dir": str(cfg_dir),
+        "label": team_label,
+        "created": created,
+        "skipped": skipped,
+    }
+
