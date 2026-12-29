@@ -74,6 +74,49 @@ def _dir_size_and_count(folder: Path) -> tuple[int, int]:
     return total, count
 
 
+# Semantic subject + attribute signature extractor so rule updates in the same tech/scope
+# (e.g. "以后焊盘一律放 11/0" -> "以后焊盘改放 74/0") cleanly supersede older conflicting rules
+# even when their phrasing / titles differ!
+_RULE_SUBJECT_PATTERNS: list[tuple[str, re.Pattern]] = [
+    ("pad", re.compile(r"(焊盘|压焊|bonding|bond\s*pad|\bpad\b|铝垫)", re.I)),
+    ("via", re.compile(r"(过孔|通孔|\bvia\d*\b)", re.I)),
+    ("guard_ring", re.compile(r"(护环|保护环|guard[\s_]*ring)", re.I)),
+    ("align_mark", re.compile(r"(对准标|角标|alignment|fiducial)", re.I)),
+    ("trace", re.compile(r"(走线|连线|总线|扇出|fanout|trace|bus)", re.I)),
+    ("opening", re.compile(r"(开窗|钝化|passiv|opening)", re.I)),
+    ("cell_naming", re.compile(r"(单元命名|子单元前缀|命名规范|前缀|cell\s*name)", re.I)),
+    ("grid", re.compile(r"(制造网格|栅格|\bgrid\b|\bdbu\b)", re.I)),
+]
+_RULE_LD_RE = re.compile(r"\b\d{1,4}\s*/\s*\d{1,4}\b")
+_RULE_UM_RE = re.compile(r"\d+(?:\.\d+)?\s*(?:um|µm|μm|nm)", re.I)
+
+
+def _rule_semantic_key(kind: str, title: str, content: str) -> Optional[tuple[str, str]]:
+    """Return `(subject, attribute)` if an entry states a structured layout rule that can be superseded."""
+    if kind not in (KIND_PREF, KIND_LESSON, KIND_LEXICON):
+        return None
+    blob = "%s %s" % (title or "", content or "")
+    subject = ""
+    for subj, pat in _RULE_SUBJECT_PATTERNS:
+        if pat.search(blob):
+            subject = subj
+            break
+    if not subject:
+        return None
+    if _RULE_LD_RE.search(blob) or any(w in blob.lower() for w in ("放", "图层", "层", "layer", "改到", "改为", "一律")):
+        if _RULE_LD_RE.search(blob):
+            return (subject, "layer")
+    if any(w in blob.lower() for w in ("线宽", "width")) and _RULE_UM_RE.search(blob):
+        return (subject, "width")
+    if any(w in blob.lower() for w in ("间距", "space", "pitch")) and _RULE_UM_RE.search(blob):
+        return (subject, "space")
+    if any(w in blob.lower() for w in ("包边", "内缩", "enclosure", "inset")) and _RULE_UM_RE.search(blob):
+        return (subject, "enclosure")
+    if subject == "cell_naming":
+        return (subject, "naming")
+    return None
+
+
 class MemoryStore:
     """Manages three-domain inspectable memory files, bi-temporal lifecycle, and FTS5 index."""
 
@@ -387,14 +430,24 @@ class MemoryStore:
             entries = self._read_bucket(bpath)
             now = utc_now()
 
-            # Check existing active entries in the same bucket for exact match or conflict
+            # Check existing active entries in the same bucket for exact match, title conflict, OR semantic rule update!
             title_low = clean_title.lower()
+            new_sem_key = _rule_semantic_key(kind, clean_title, clean_content)
             exact_idx = None
             conflict_indices: list[int] = []
             for idx, old in enumerate(entries):
                 if old.state in (STATE_DISCARDED, STATE_SUPERSEDED):
                     continue
                 if old.kind == kind and old.title.lower() == title_low:
+                    if old.content.strip().lower() == clean_content.strip().lower():
+                        exact_idx = idx
+                    else:
+                        conflict_indices.append(idx)
+                elif (
+                    new_sem_key is not None
+                    and old.kind == kind
+                    and _rule_semantic_key(old.kind, old.title, old.content) == new_sem_key
+                ):
                     if old.content.strip().lower() == clean_content.strip().lower():
                         exact_idx = idx
                     else:
@@ -701,34 +754,57 @@ class MemoryStore:
         p = self._episodes_path(project_id)
         if not p.is_file():
             return []
-        rows: list[dict[str, Any]] = []
+        episodes: list[dict[str, Any]] = []
+        undone_ids: set[str] = set()
         try:
-            for line in p.read_text(encoding="utf-8", errors="replace").splitlines()[-limit:]:
+            for line in p.read_text(encoding="utf-8", errors="replace").splitlines():
                 line = line.strip()
                 if not line:
                     continue
                 obj = json.loads(line)
-                if isinstance(obj, dict):
-                    rows.append(obj)
+                if not isinstance(obj, dict):
+                    continue
+                if obj.get("event") == "turn_undone":
+                    tid = str(obj.get("turn_id") or "").strip()
+                    if tid:
+                        undone_ids.add(tid)
+                    continue
+                episodes.append(obj)
         except Exception:
             pass
-        return rows
+        if undone_ids:
+            for ep in episodes:
+                if str(ep.get("turn_id") or "") in undone_ids:
+                    ep["undone"] = True
+        return episodes[-limit:] if limit > 0 else episodes
 
-    def mark_last_episode_undone(self, project_id: str) -> Optional[dict[str, Any]]:
-        """Mark the most recent write episode as undone (strong negative learning signal)."""
+    def mark_last_episode_undone(self, project_id: str, *, turn_id: str = "") -> Optional[dict[str, Any]]:
+        """Append a non-destructive `turn_undone` event (zero truncation of historical episodes)."""
         with self._lock:
             p = self._episodes_path(project_id)
             if not p.is_file():
                 return None
-            rows = self.load_recent_episodes(project_id, limit=200)
+            rows = self.load_recent_episodes(project_id, limit=0)
             target = None
+            req_tid = str(turn_id or "").strip()
             for idx in range(len(rows) - 1, -1, -1):
-                if int(rows[idx].get("writes_count") or 0) > 0 and not rows[idx].get("undone"):
-                    rows[idx]["undone"] = True
-                    target = rows[idx]
+                ep = rows[idx]
+                if req_tid:
+                    if str(ep.get("turn_id") or "") == req_tid and not ep.get("undone"):
+                        target = ep
+                        break
+                elif int(ep.get("writes_count") or 0) > 0 and not ep.get("undone"):
+                    target = ep
                     break
             if target is not None:
-                _atomic_write(p, "\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n")
+                target["undone"] = True
+                ev = {
+                    "event": "turn_undone",
+                    "turn_id": str(target.get("turn_id") or ""),
+                    "ts": utc_now(),
+                }
+                with p.open("a", encoding="utf-8") as fh:
+                    fh.write(json.dumps(ev, ensure_ascii=False) + "\n")
                 used = target.get("used_memory_ids") or []
                 if used:
                     self.record_usage_feedback(used, helpful=False)
@@ -807,56 +883,89 @@ class MemoryStore:
             },
         }
 
-    def clear_paste_cache(self) -> dict[str, int]:
+    def clear_paste_cache(self) -> dict[str, Any]:
         paste_dir = self.root / "paste"
         freed = 0
         removed = 0
+        failed: list[str] = []
         if paste_dir.is_dir():
             for f in list(paste_dir.iterdir()):
-                if f.is_file():
-                    try:
+                try:
+                    if f.is_file():
                         sz = f.stat().st_size
                         f.unlink()
-                        freed += sz
-                        removed += 1
-                    except OSError:
-                        pass
-        return {"removed_files": removed, "freed_bytes": freed}
+                        if f.exists():
+                            failed.append(f.name)
+                        else:
+                            freed += sz
+                            removed += 1
+                    elif f.is_dir():
+                        shutil.rmtree(f)
+                        if f.exists():
+                            failed.append(f.name)
+                        else:
+                            removed += 1
+                except OSError as exc:
+                    failed.append("%s (%s)" % (f.name, exc))
+        out: dict[str, Any] = {
+            "ok": len(failed) == 0,
+            "removed_files": removed,
+            "freed_bytes": freed,
+            "failed": failed,
+        }
+        if failed:
+            out["error"] = "部分缓存被占用或无权限删除：%s" % ", ".join(failed[:5])
+        return out
 
     def purge_sensitive_history(
         self, *, include_projects: bool = True, include_paste: bool = True, include_tech: bool = False
     ) -> dict[str, Any]:
-        """Confidentiality purge: clears session histories & paste screenshots while keeping config.json."""
+        """Confidentiality purge: clears session histories & paste screenshots while keeping config.json.
+
+        Strictly verifies every target was actually removed; never reports ok=True when a file/dir is locked!
+        """
         with self._lock:
             removed_dirs = 0
-            paste_res = self.clear_paste_cache() if include_paste else {"removed_files": 0, "freed_bytes": 0}
+            failed: list[str] = []
+            paste_res = self.clear_paste_cache() if include_paste else {"ok": True, "removed_files": 0, "freed_bytes": 0, "failed": []}
+            failed.extend(str(x) for x in (paste_res.get("failed") or []))
             if include_projects and self.projects_dir.is_dir():
                 for sub in list(self.projects_dir.iterdir()):
                     try:
                         if sub.is_dir():
-                            shutil.rmtree(sub, ignore_errors=True)
+                            shutil.rmtree(sub)
                         else:
                             sub.unlink(missing_ok=True)
-                        removed_dirs += 1
-                    except OSError:
-                        pass
+                        if sub.exists():
+                            failed.append(sub.name)
+                        else:
+                            removed_dirs += 1
+                    except OSError as exc:
+                        failed.append("%s (%s)" % (sub.name, exc))
             if include_tech and self.tech_dir.is_dir():
                 for sub in list(self.tech_dir.iterdir()):
                     try:
                         if sub.is_dir():
-                            shutil.rmtree(sub, ignore_errors=True)
+                            shutil.rmtree(sub)
                         else:
                             sub.unlink(missing_ok=True)
-                        removed_dirs += 1
-                    except OSError:
-                        pass
+                        if sub.exists():
+                            failed.append(sub.name)
+                        else:
+                            removed_dirs += 1
+                    except OSError as exc:
+                        failed.append("%s (%s)" % (sub.name, exc))
             self.rebuild_index()
-            return {
-                "ok": True,
+            out: dict[str, Any] = {
+                "ok": len(failed) == 0,
                 "removed_dirs": removed_dirs,
                 "paste_removed": paste_res["removed_files"],
                 "paste_freed_bytes": paste_res["freed_bytes"],
+                "failed": failed,
             }
+            if failed:
+                out["error"] = "部分目录或文件被占用/无权限，未完全清除：%s" % ", ".join(failed[:5])
+            return out
 
     def export_memory_bundle(self, zip_path: Path) -> dict[str, Any]:
         """Export portable personal & tech memory bundle (.zip) — STRICTLY excludes config.json/secrets!"""

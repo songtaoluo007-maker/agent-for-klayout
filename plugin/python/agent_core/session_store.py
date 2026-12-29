@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
@@ -50,8 +51,10 @@ def current_user() -> str:
     return "local"
 
 
-def project_id(layout_path: Optional[str], user: Optional[str] = None) -> str:
+def project_id(layout_path: Optional[str], user: Optional[str] = None, doc_id: Optional[str] = None) -> str:
     norm = normalize_layout_path(layout_path)
+    if norm == "unsaved" and doc_id:
+        norm = "unsaved:%s" % str(doc_id).strip()
     who = (user or current_user()).strip().lower() or "local"
     key = "%s|%s" % (who, norm.lower() if os.name == "nt" else norm)
     return hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
@@ -97,20 +100,38 @@ def extract_user_facts(text: str) -> list[str]:
 
 
 class SessionStore:
-    """Append-only event/transcript store + compact memory isolated by user + GDS path."""
+    """Append-only event/transcript store + compact memory isolated by user + GDS path.
 
-    def __init__(self, layout_path: Optional[str] = None, root: Optional[Path] = None) -> None:
+    Every unsaved document receives an isolated unique `doc_id` so two unsaved layouts
+    never share transcripts, undo stacks, or project-scoped memory.
+    """
+
+    def __init__(
+        self,
+        layout_path: Optional[str] = None,
+        root: Optional[Path] = None,
+        doc_id: Optional[str] = None,
+    ) -> None:
         self.root = Path(root) if root is not None else store_root()
         self.layout_path = normalize_layout_path(layout_path)
-        self.project_id = project_id(self.layout_path)
+        if self.layout_path == "unsaved":
+            self.doc_id = (str(doc_id).strip() if doc_id else uuid.uuid4().hex[:12])
+        else:
+            self.doc_id = str(doc_id).strip() if doc_id else ""
+        self.project_id = project_id(self.layout_path, doc_id=self.doc_id or None)
         self.dir = self.root / "projects" / self.project_id
         self.session_path = self.dir / "session.jsonl"
         self.memory_path = self.dir / "memory.json"
         self.compaction_path = self.dir / "compaction.json"
         self.meta_path = self.dir / "meta.json"
 
-    def rebind(self, layout_path: Optional[str]) -> "SessionStore":
+    def rebind(self, layout_path: Optional[str], *, doc_id: Optional[str] = None) -> "SessionStore":
         norm = normalize_layout_path(layout_path)
+        clean_doc = str(doc_id).strip() if doc_id else ""
+        if norm == "unsaved":
+            if self.layout_path == "unsaved" and (not clean_doc or clean_doc == self.doc_id):
+                return self
+            return SessionStore("unsaved", root=self.root, doc_id=clean_doc or None)
         if norm == self.layout_path:
             return self
         return SessionStore(norm, root=self.root)

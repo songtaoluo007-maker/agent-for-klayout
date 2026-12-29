@@ -453,8 +453,15 @@ def _query_local_shapes(cluster: dict[str, Any], cell: str, ctx: ToolContext) ->
 
 
 def _handle_drc_repair_plan(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    from .verify import _handle_drc_run
+
     ctx.refresh_layout_meta()
     cluster = _find_cluster(args, ctx)
+    if cluster is None and ctx.last_drc_report is None and ctx.last_drc_code:
+        # Cross-turn cache was invalidated by a newer edit; auto-refresh DRC with last known script!
+        ref_res = _handle_drc_run({"code": ctx.last_drc_code, "highlight_violations": False, "emit_ui_card": False}, ctx)
+        if ref_res.ok:
+            cluster = _find_cluster(args, ctx)
     if cluster is None:
         return ToolResult.failure("当前会话没有缓存的 DRC 违例簇，请先运行 drc_run 或显式传入 cluster。")
 
@@ -641,10 +648,14 @@ def _handle_drc_batch_auto_fix(args: dict[str, Any], ctx: ToolContext) -> ToolRe
     from .verify import _handle_drc_run
 
     rep = ctx.last_drc_report
+    recheck_code = str(args.get("drc_code") or ctx.last_drc_code or "").strip()
+    if (not isinstance(rep, dict) or not (rep.get("clusters") or [])) and recheck_code:
+        ref_res = _handle_drc_run({"code": recheck_code, "highlight_violations": False, "emit_ui_card": False}, ctx)
+        if ref_res.ok:
+            rep = ctx.last_drc_report
     if not isinstance(rep, dict) or not (rep.get("clusters") or []):
         return ToolResult.failure("当前没有待修复的 DRC 违例簇，请先运行 drc_run。")
 
-    recheck_code = str(args.get("drc_code") or ctx.last_drc_code or "").strip()
     if not recheck_code:
         return ToolResult.failure("缺少可复跑验证的 DRC 脚本（ctx.last_drc_code），为防误修拒绝批量自动修复。")
 
@@ -756,6 +767,18 @@ def _handle_drc_batch_auto_fix(args: dict[str, Any], ctx: ToolContext) -> ToolRe
                     sd = json.loads(single_res.model_text)
                 except Exception:
                     sd = {}
+                if sd.get("canvas_state") == "unknown":
+                    return ToolResult(
+                        ok=False,
+                        model_text=single_res.model_text,
+                        ui_summary="批量 DRC 修复因回滚超时/异常中止（画布状态未知，请核实几何后再继续）",
+                        writes=total_writes,
+                        undo_steps=total_undo,
+                        touched_layers=all_touched,
+                        written_bboxes=all_bboxes,
+                        verify_status="failed",
+                        verify_summary="回滚状态未知，批量修复已中止",
+                    )
                 if sd.get("ok") and not sd.get("rolled_back"):
                     total_undo += int(single_res.undo_steps or 0)
                     total_writes += int(single_res.writes or 0)
@@ -776,6 +799,23 @@ def _handle_drc_batch_auto_fix(args: dict[str, Any], ctx: ToolContext) -> ToolRe
                     cluster_fixed = True
                     break
 
+            else:
+                try:
+                    sd_err = json.loads(single_res.model_text)
+                except Exception:
+                    sd_err = {}
+                if sd_err.get("canvas_state") == "unknown":
+                    return ToolResult(
+                        ok=False,
+                        model_text=single_res.model_text,
+                        ui_summary="批量 DRC 修复因回滚超时/异常中止（画布状态未知，请核实几何后再继续）",
+                        writes=total_writes,
+                        undo_steps=total_undo,
+                        touched_layers=all_touched,
+                        written_bboxes=all_bboxes,
+                        verify_status="failed",
+                        verify_summary="回滚状态未知，批量修复已中止",
+                    )
         if not cluster_fixed:
             skipped_keys.add(target_key)
             skipped_log.append({"cluster_id": cid, "rule_id": target_cluster.get("rule_id"), "reason": "候选方案均未净减少违例（已自动回滚）"})
@@ -916,6 +956,8 @@ def _handle_drc_apply_fix(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     after_total: Optional[int] = None
 
     if auto_verify and recheck_code:
+        from .verify import execute_verified_edit_steps
+
         prev_report_snapshot = copy.deepcopy(ctx.last_drc_report)
         recheck_args: dict[str, Any] = {
             "code": recheck_code,
@@ -925,6 +967,7 @@ def _handle_drc_apply_fix(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         if use_local_clip:
             recheck_args["clip_bbox_um"] = cluster_win
         re_res = _handle_drc_run(recheck_args, ctx)
+        recheck_failed = not re_res.ok
         if re_res.ok:
             try:
                 import json
@@ -933,33 +976,70 @@ def _handle_drc_apply_fix(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
                 after_total = int(re_data.get("violations") or 0)
             except Exception:
                 after_total = None
+                recheck_failed = True
 
-        # Zero-regression backtracking guard (DRC-Aid): rollback if violations did NOT strictly drop
-        if after_total is not None and baseline_compare > 0 and after_total >= baseline_compare:
-            for _ in range(undo_steps):
-                try:
-                    ctx.call_klink("edit.undo", {})
-                except Exception:
-                    pass
-            rolled_back = True
+        # Zero-regression backtracking guard (DRC-Aid): rollback if recheck failed OR violations did NOT strictly drop
+        need_rollback = recheck_failed or (after_total is not None and baseline_compare > 0 and after_total >= baseline_compare)
+        if need_rollback:
+            rb = execute_verified_edit_steps(ctx.call_klink, "undo", undo_steps, timeout=10.0)
+            rb_ok = bool(rb.get("ok")) and int(rb.get("done") or 0) == undo_steps
             if signature and signature not in ctx.drc_repair_history:
                 ctx.drc_repair_history.append(signature)
-            # Restore the EXACT pre-edit DRC report & clusters (not just total count!)
+
+            if not rb_ok:
+                # Rollback timed out / failed / partial -> NEVER claim rolled back! Mark canvas state unknown.
+                ctx.last_drc_report = None
+                payload = {
+                    "ok": False,
+                    "rolled_back": False,
+                    "rollback_status": str(rb.get("status") or "error"),
+                    "canvas_state": "unknown",
+                    "undo_requested": undo_steps,
+                    "undo_confirmed": int(rb.get("done") or 0),
+                    "rollback_error": str(rb.get("error") or "撤回未确认完成"),
+                    "local_clip": use_local_clip,
+                    "action_id": action_id,
+                    "signature": signature,
+                    "before_violations": baseline_compare,
+                    "after_violations": after_total,
+                    "recheck_failed": recheck_failed,
+                    "hint": "修复复查未通过且自动撤回未确认完成（%s，确认 %d/%d 步），当前画布状态未知，请人工核实几何并重跑 DRC 后再继续。"
+                    % (rb.get("status"), int(rb.get("done") or 0), undo_steps),
+                }
+                return ToolResult(
+                    ok=False,
+                    model_text=__import__("json").dumps(payload, ensure_ascii=False),
+                    ui_summary="自动回滚未完成（%s，%d/%d 步），画布状态未知，请核实几何" % (rb.get("status"), int(rb.get("done") or 0), undo_steps),
+                    verify_status="failed",
+                    verify_summary="自动回滚未完成，画布状态未知",
+                )
+
+            rolled_back = True
+            # Restore the EXACT pre-edit DRC report & clusters only after verified rollback!
             ctx.last_drc_report = prev_report_snapshot
+            reason_txt = (
+                "修复后复跑 DRC 失败（缺少有效报告证据），已核实回滚 %d 步" % undo_steps
+                if recheck_failed
+                else "该候选方案未能净减少违例（%d → %d），已自动回滚并加入防重试记录，请尝试菜单中的下一个候选动作。"
+                % (baseline_compare, after_total)
+            )
             payload = {
                 "ok": False,
                 "rolled_back": True,
+                "rollback_status": "completed",
+                "canvas_state": "restored",
+                "undo_confirmed": int(rb.get("done") or 0),
                 "local_clip": use_local_clip,
                 "action_id": action_id,
                 "signature": signature,
                 "before_violations": baseline_compare,
                 "after_violations": after_total,
-                "hint": "该候选方案未能净减少违例（%d → %d），已自动回滚并加入防重试记录，请尝试菜单中的下一个候选动作。"
-                % (baseline_compare, after_total),
+                "recheck_failed": recheck_failed,
+                "hint": reason_txt,
             }
             return ToolResult.success(
                 payload,
-                "修复尝试未收敛（%d → %d），已自动撤回" % (baseline_compare, after_total),
+                "修复尝试未收敛（%s），已核实撤回" % ("复查异常" if recheck_failed else ("%d → %d" % (baseline_compare, after_total))),
                 verify_status="failed",
                 verify_summary="已回滚未收敛的修复尝试",
             )

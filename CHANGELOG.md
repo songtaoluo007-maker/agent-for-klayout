@@ -4,6 +4,39 @@ All notable changes to **Agent Channel for KLayout (`agent-for-klayout`)** are d
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), aligned with `plugin/grain.xml` versions.
 
+## [0.5.2] - 2026-12-29
+
+### Fixed (Full 12-Group Red-Team Remediation against `docs/red-team-review-v0.5.1.md`)
+- **Undo Stack Binding, Exact KLink Receipt & Stale Checkpoint Protection (`acp_server.py`, `acp_client.py`, `dock.py`, `ui/timeline.py`, `tools/verify.py`, `events.py`)**:
+  - Bound every mutating turn's checkpoint to `(turn_id, layout_path, undo_steps, undo_top_label)` and maintained a per-document tracked write stack on `AcpAgentServer`.
+  - `_handle_revert_turn()` now rejects stale non-latest cards (`blocked_not_latest`), rejects document switches (`blocked_layout_mismatch`), inspects live `edit.status` before popping to block overwriting subsequent manual edits (`blocked_manual_edit`), and executes verified step-by-step undo via `execute_verified_edit_steps()` inspecting real KLink 0.7.0 `before`/`after` snapshots (`completed` / `partial` / `noop` / `timeout` / `error`).
+  - Removed the `res.get("undone") or steps` zero-substitution bug in `dock.py`, disabled superseded older revert buttons with tooltips (`stale_reason`), and re-enabled the preceding un-reverted card only after cleanly reverting the latest turn.
+- **Order-Independent Per-Category Verification State (`harness.py`, `events.py`)**:
+  - Replaced single-slot overwrite with `verify_by_category` (`drc`, `geometry`, `audit`, `lvs`, `route`, `connectivity`, `vision`) aggregated by strict worst-severity priority (`failed > incomplete > warning > passed > none`), ensuring a passing `layout_verify` can never erase an unresolved `drc_run` failure regardless of execution order; new layout writes invalidate stale check categories until re-verified.
+- **Cross-Turn DRC Cache Persistence & Revision-Aware Auto-Refresh (`harness.py`, `acp_server.py`, `tools/drc_repair.py`)**:
+  - Persisted per-document `(revision, last_drc_code, last_drc_report, drc_repair_history)` in `session_state` across turns on the same document; `drc_repair_plan` and `drc_apply_fix` reuse fresh reports across turns and automatically re-run DRC when intervening edits bump document revision.
+- **Fail-Closed DRC, Rollback Timeout Unknown-State Guard & Honest `tapeout_audit` (`tools/verify.py`, `tools/drc_repair.py`, `tools/audit.py`)**:
+  - `drc_run` now fails closed (`ok=False, verify_status="failed"`) when neither `.lyrdb` nor `rdb_summary` is returned, when `drc.run` reports `ok=False`, or when `.lyrdb` XML is truncated/corrupted.
+  - `drc_apply_fix` triggers verified rollback on recheck failure/degradation; if rollback `edit.undo` times out or is partial, returns `ok=False, rolled_back=False, canvas_state="unknown"`, clears cached DRC report, and aborts batch repair immediately.
+  - `tapeout_audit` now tracks RPC errors, `cell.list` truncation (`total > len(cells)`), and `shape.query` truncation, reporting honest `status="incomplete"` and `coverage="sampled"|"incomplete"` instead of false full-pass results.
+- **Save Approval Target Lock, Strict Pre-Overwrite Backup Abort & Strict Layer Alias Validation (`harness.py`, `tools/verify.py`, `tools/registry.py`, `tools/build.py`, `tools/route.py`)**:
+  - `RISK_PERSIST` (`save_layout`) re-queries `layout.info` AFTER user approval and aborts without writing if the active KLayout document changed during confirmation; `_backup_existing_layout()` failures now abort both regular overwrite saves and `clean_export` writes.
+  - `resolve_layer_spec(..., strict=True)` rejects unrecognized layer aliases (e.g. `M1_typo`) and negative/malformed layer specs with explicit failure instead of silently falling back to `1/0`.
+- **Exact Direct-Coordinate `fanout_bundle` Geometry & `net_trace` Tolerance Separation (`tools/route.py`, `tools/connectivity.py`)**:
+  - Direct-coordinate `fanout_bundle` now queries `obstacle_layers`, actively detours around keepout rectangles with `width/2 + spacing_um` margin, runs exact width-expanded metal + miter-corner verification (`verify_bundle_geometry`) for inter-net crossings/overlaps, minimum spacing, keepout clearance, and target-length deficits, fails closed BEFORE committing any bad metal (`SWAPPED` and tight-pitch `LENGTH` write 0 shapes), and performs post-write readback checks (live-verified on KLayout 0.30.13 `pya.Region`: `0.0 µm²` overlap and `0` 3-µm separation violations on `KEEPOUT`).
+  - `net_trace` strictly separates physical metal-to-metal contact (`tolerance_um`, default `0.0`) from exact-first seed picking (`pick_tolerance_um=0.05`) so 1 nm and 20 nm breaks remain OPEN regardless of start-point placement, and returns `connected=None, inconclusive=True, verify_status="incomplete"` on truncated layer queries.
+- **`layout_verify` XOR / `_aabb_gap` & `draw_parametric` Translated Array Bbox / Guard-Ring Vias (`tools/verify.py`, `tools/parametric.py`)**:
+  - Fixed `_aabb_gap()` to exact Euclidean box separation (`math.hypot(max(0, dx), max(0, dy))`) and aligned `layout_verify` `cell_xor` with KLink's `equal` / `layers_differing` / `diff` response schema.
+  - Added `_expand_placed_bbox()` in `draw_parametric` so both preview and returned `written_bboxes` include `place_at_um` translation and full `array` expansion; `gen_guard_ring` now fails explicitly when `via_layer` is requested but 0 vias fit.
+- **Memory Isolation, Chinese Tech IDs, Rule Superseding, Append-Only Episodes, Purge Verification, Skill Streak, `secure` Main LLM Gate & Dock Ownership (`session_store.py`, `memory/tech_fingerprint.py`, `memory/store.py`, `memory/reflector.py`, `harness.py`, `dock.py`, `ui/memory_drawer.py`)**:
+  - Every unsaved document receives an isolated unique `doc_id` / `project_id`; non-ASCII/Chinese tech names (`工艺甲` vs `工艺乙`) receive stable cryptographic hash slugs instead of colliding on `tech_custom`; same-scope rule updates (`11/0 → 74/0`) supersede conflicting active rules cleanly.
+  - `mark_last_episode_undone()` is now strictly append-only (preserving all `>200` episodes without truncation); `purge_sensitive_history()` and `clear_paste_cache()` report `ok=False` + `failed` when deletion fails; skill distillation requires an unbroken consecutive streak of `>= 2` verified-passed runs.
+  - `access_mode="secure"` now blocks non-loopback remote main LLMs BEFORE calling `provider.stream_turn()` (`stopReason="blocked_secure_mode"`); `_find_docks()` matches exclusively by `objectName == "agent_for_klayout_channel"` or `AgentChannelWidget` panel without selecting foreign `"Agent"` docks.
+
+### Added
+- **Red-Team Regression Suite & Remediation Report (`tests/test_v5_2_redteam_fixes.py`, `docs/red-team-remediation-v0.5.2.md`)**:
+  - Added 21 targeted regression tests covering all 12 red-team problem groups (`141` total pytest tests passing), backed by live KLayout `0.30.13` native `pya.Region`, `pya.Manager`, and Qt GUI verification.
+
 ## [0.5.1] - 2026-12-22
 
 ### Fixed

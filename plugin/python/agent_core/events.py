@@ -36,9 +36,13 @@ class TurnCheckpoint:
     created_cells: list[str] = field(default_factory=list)
     touched_layers: list[str] = field(default_factory=list)
     target_bbox_um: Optional[list[float]] = None
-    verify_status: str = "none"  # none | passed | warning | failed
+    verify_status: str = "none"  # none | passed | warning | failed | incomplete
     verify_summary: str = ""
+    verify_by_category: dict[str, dict[str, Any]] = field(default_factory=dict)
     saved: bool = False
+    turn_id: str = ""
+    layout_path: str = ""
+    undo_top_label: str = ""
 
     def to_dict(self) -> dict:
         return {
@@ -49,7 +53,11 @@ class TurnCheckpoint:
             "target_bbox_um": list(self.target_bbox_um) if self.target_bbox_um else None,
             "verify_status": self.verify_status,
             "verify_summary": self.verify_summary,
+            "verify_by_category": dict(self.verify_by_category),
             "saved": bool(self.saved),
+            "turn_id": self.turn_id,
+            "layout_path": self.layout_path,
+            "undo_top_label": self.undo_top_label,
         }
 
 

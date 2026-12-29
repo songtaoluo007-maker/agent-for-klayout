@@ -81,6 +81,231 @@ def _polyline_length(pts: list[list[float]]) -> float:
     return round(total, 4)
 
 
+def _path_metal_boxes(pts: list[list[float]], width_um: float) -> list[list[float]]:
+    """Decompose a Manhattan polyline (zero end-extension) into exact width-expanded metal rectangles + bend corners."""
+    hw = float(width_um) * 0.5
+    boxes: list[list[float]] = []
+    n = len(pts)
+    for i in range(n - 1):
+        x0, y0 = float(pts[i][0]), float(pts[i][1])
+        x1, y1 = float(pts[i + 1][0]), float(pts[i + 1][1])
+        if abs(x1 - x0) <= 1e-9 and abs(y1 - y0) <= 1e-9:
+            continue
+        if abs(y1 - y0) <= 1e-9:
+            boxes.append([min(x0, x1), y0 - hw, max(x0, x1), y0 + hw])
+        elif abs(x1 - x0) <= 1e-9:
+            boxes.append([x0 - hw, min(y0, y1), x0 + hw, max(y0, y1)])
+        else:
+            # Conservative bbox fallback for any non-Manhattan segment
+            boxes.append([min(x0, x1) - hw, min(y0, y1) - hw, max(x0, x1) + hw, max(y0, y1) + hw])
+        # Interior bend square fills the miter corner identically to KLayout Path(pts, w, 0, 0)
+        if 0 < i < n - 1:
+            boxes.append([x0 - hw, y0 - hw, x0 + hw, y0 + hw])
+    return boxes
+
+
+def _rect_gap_um(a: list[float], b: list[float]) -> float:
+    dx = max(a[0] - b[2], b[0] - a[2])
+    dy = max(a[1] - b[3], b[1] - a[3])
+    if dx < 0.0 and dy < 0.0:
+        return min(dx, dy)
+    return math.hypot(max(0.0, dx), max(0.0, dy))
+
+
+def _dedup_pts(pts: list[list[float]]) -> list[list[float]]:
+    out: list[list[float]] = []
+    for pt in pts:
+        if not out or abs(out[-1][0] - pt[0]) > 1e-6 or abs(out[-1][1] - pt[1]) > 1e-6:
+            out.append([float(pt[0]), float(pt[1])])
+    # Collapse collinear intermediate vertices
+    if len(out) < 3:
+        return out
+    clean = [out[0]]
+    for i in range(1, len(out) - 1):
+        a, b, c = clean[-1], out[i], out[i + 1]
+        same_x = abs(a[0] - b[0]) <= 1e-6 and abs(b[0] - c[0]) <= 1e-6
+        same_y = abs(a[1] - b[1]) <= 1e-6 and abs(b[1] - c[1]) <= 1e-6
+        if not (same_x or same_y):
+            clean.append(b)
+    clean.append(out[-1])
+    return clean
+
+
+def _detour_route_around_obstacles(
+    pts: list[list[float]],
+    obstacles_um: list[list[float]],
+    *,
+    width_um: float,
+    clearance_um: float,
+    dbu: float,
+) -> list[list[float]]:
+    """Actively detour axis-aligned segments around blocking keepout rectangles with width/2 + clearance margin."""
+    if not obstacles_um or len(pts) < 2:
+        return pts
+    hw = float(width_um) * 0.5
+    pad = hw + float(clearance_um)
+    cur = list(pts)
+    for _pass in range(3):
+        changed = False
+        new_pts: list[list[float]] = [cur[0]]
+        for i in range(len(cur) - 1):
+            p0, p1 = cur[i], cur[i + 1]
+            x0, y0 = float(p0[0]), float(p0[1])
+            x1, y1 = float(p1[0]), float(p1[1])
+            detoured = False
+            if abs(x1 - x0) <= 1e-6 and abs(y1 - y0) > 1e-6:
+                # Vertical segment at x = x0 from y0 -> y1
+                ylo, yhi = min(y0, y1), max(y0, y1)
+                dir_y = 1.0 if y1 >= y0 else -1.0
+                blocking = [
+                    ob
+                    for ob in obstacles_um
+                    if (ob[0] - pad + 1e-6) < x0 < (ob[2] + pad - 1e-6)
+                    and ylo < (ob[3] + pad - 1e-6)
+                    and yhi > (ob[1] - pad + 1e-6)
+                ]
+                if blocking:
+                    # Union of blocking obstacles on this segment
+                    bl = min(ob[0] for ob in blocking)
+                    bb = min(ob[1] for ob in blocking)
+                    br = max(ob[2] for ob in blocking)
+                    bt = max(ob[3] for ob in blocking)
+                    # Choose closer side (left or right) to clear obstacle + clearance + width/2
+                    left_x = snap_um(bl - pad, dbu)
+                    right_x = snap_um(br + pad, dbu)
+                    detour_x = left_x if abs(x0 - left_x) <= abs(right_x - x0) else right_x
+                    y_enter = snap_um((bb - pad) if dir_y > 0 else (bt + pad), dbu)
+                    y_exit = snap_um((bt + pad) if dir_y > 0 else (bb - pad), dbu)
+                    # Keep detour strictly inside segment endpoints so endpoints themselves stay untouched
+                    if (dir_y > 0 and y0 < y_enter and y_exit < y1) or (dir_y < 0 and y0 > y_enter and y_exit > y1):
+                        new_pts.extend([[x0, y_enter], [detour_x, y_enter], [detour_x, y_exit], [x0, y_exit], [x1, y1]])
+                        detoured = True
+                        changed = True
+            elif abs(y1 - y0) <= 1e-6 and abs(x1 - x0) > 1e-6:
+                # Horizontal segment at y = y0 from x0 -> x1
+                xlo, xhi = min(x0, x1), max(x0, x1)
+                dir_x = 1.0 if x1 >= x0 else -1.0
+                blocking = [
+                    ob
+                    for ob in obstacles_um
+                    if (ob[1] - pad + 1e-6) < y0 < (ob[3] + pad - 1e-6)
+                    and xlo < (ob[2] + pad - 1e-6)
+                    and xhi > (ob[0] - pad + 1e-6)
+                ]
+                if blocking:
+                    bl = min(ob[0] for ob in blocking)
+                    bb = min(ob[1] for ob in blocking)
+                    br = max(ob[2] for ob in blocking)
+                    bt = max(ob[3] for ob in blocking)
+                    bot_y = snap_um(bb - pad, dbu)
+                    top_y = snap_um(bt + pad, dbu)
+                    detour_y = bot_y if abs(y0 - bot_y) <= abs(top_y - y0) else top_y
+                    x_enter = snap_um((bl - pad) if dir_x > 0 else (br + pad), dbu)
+                    x_exit = snap_um((br + pad) if dir_x > 0 else (bl - pad), dbu)
+                    if (dir_x > 0 and x0 < x_enter and x_exit < x1) or (dir_x < 0 and x0 > x_enter and x_exit > x1):
+                        new_pts.extend([[x_enter, y0], [x_enter, detour_y], [x_exit, detour_y], [x_exit, y0], [x1, y1]])
+                        detoured = True
+                        changed = True
+            if not detoured:
+                new_pts.append([x1, y1])
+        cur = _dedup_pts(new_pts)
+        if not changed:
+            break
+    return cur
+
+
+def verify_bundle_geometry(
+    routes: list[dict[str, Any]],
+    *,
+    width_um: float,
+    separation_um: float,
+    obstacles_um: Optional[list[list[float]]] = None,
+    length_match: bool = False,
+    target_length_um: Optional[float] = None,
+    length_tol_um: float = 0.5,
+) -> dict[str, Any]:
+    """Verify exact width-expanded metal geometry for inter-net overlaps, spacing, keepouts & length targets."""
+    obs = [b for b in (obstacles_um or []) if isinstance(b, (list, tuple)) and len(b) == 4]
+    metal_by_route = [_path_metal_boxes(r["points_um"], width_um) for r in routes]
+
+    sibling_overlaps: list[dict[str, Any]] = []
+    spacing_violations: list[dict[str, Any]] = []
+    obstacle_hits: list[dict[str, Any]] = []
+    length_violations: list[dict[str, Any]] = []
+    eps = 1e-4
+
+    # 1. Pairwise distinct-net overlap & spacing check
+    for i in range(len(routes)):
+        for j in range(i + 1, len(routes)):
+            worst_gap = float("inf")
+            for ba in metal_by_route[i]:
+                for bb in metal_by_route[j]:
+                    g = _rect_gap_um(ba, bb)
+                    if g < worst_gap:
+                        worst_gap = g
+            if worst_gap < -eps:
+                sibling_overlaps.append(
+                    {
+                        "net_a": routes[i]["net"],
+                        "net_b": routes[j]["net"],
+                        "penetration_um": round(-worst_gap, 4),
+                    }
+                )
+            elif worst_gap < float(separation_um) - eps:
+                spacing_violations.append(
+                    {
+                        "net_a": routes[i]["net"],
+                        "net_b": routes[j]["net"],
+                        "actual_gap_um": round(max(0.0, worst_gap), 4),
+                        "required_um": float(separation_um),
+                    }
+                )
+
+    # 2. Keepout / obstacle collision & clearance check
+    for i, mboxes in enumerate(metal_by_route):
+        for oi, ob in enumerate(obs):
+            worst_gap = float("inf")
+            for mb in mboxes:
+                g = _rect_gap_um(mb, ob)
+                if g < worst_gap:
+                    worst_gap = g
+            if worst_gap < float(separation_um) - eps:
+                obstacle_hits.append(
+                    {
+                        "net": routes[i]["net"],
+                        "obstacle_index": oi,
+                        "obstacle_bbox_um": [round(float(v), 4) for v in ob],
+                        "gap_um": round(worst_gap, 4),
+                        "collision": worst_gap < -eps,
+                    }
+                )
+
+    # 3. Length-match / target-length tolerance check
+    if length_match and routes:
+        lengths = [float(r["length_um"]) for r in routes]
+        goal = float(target_length_um) if target_length_um is not None else max(lengths)
+        for r in routes:
+            err = abs(float(r["length_um"]) - goal)
+            if err > float(length_tol_um) + 1e-6:
+                length_violations.append(
+                    {
+                        "net": r["net"],
+                        "actual_length_um": round(float(r["length_um"]), 4),
+                        "target_length_um": round(goal, 4),
+                        "deficit_um": round(goal - float(r["length_um"]), 4),
+                    }
+                )
+
+    clean = not (sibling_overlaps or spacing_violations or obstacle_hits or length_violations)
+    return {
+        "clean": clean,
+        "sibling_overlaps": sibling_overlaps,
+        "spacing_violations": spacing_violations,
+        "obstacle_hits": obstacle_hits,
+        "length_violations": length_violations,
+    }
+
+
 def compute_length_matched_manhattan_bundle(
     pairs: list[dict[str, Any]],
     *,
@@ -89,8 +314,10 @@ def compute_length_matched_manhattan_bundle(
     dbu: float = 0.001,
     length_match: bool = False,
     target_length_um: Optional[float] = None,
+    obstacles_um: Optional[list[list[float]]] = None,
+    allow_crossing: bool = False,
 ) -> dict[str, Any]:
-    """Deterministic Manhattan fanout bundle with optional trombone length-matching fallback.
+    """Deterministic Manhattan fanout bundle with active obstacle detour, crossing guard & exact metal verification.
 
     Used cleanly when `gdsfactory` is not installed and explicit point pairs are supplied.
     Each pair: {"net": str, "start_um": [x, y], "end_um": [x, y]}.
@@ -100,24 +327,35 @@ def compute_length_matched_manhattan_bundle(
     pitch = max(float(width_um) + float(separation_um), float(dbu))
     n = len(pairs)
 
-    # Sort monotonically by start X (or Y if vertically arrayed) to avoid crossing
+    # Sort monotonically by start X (or Y if vertically arrayed) to detect crossing & establish river-routing order
     xs_span = max(float(p["start_um"][0]) for p in pairs) - min(float(p["start_um"][0]) for p in pairs)
     ys_span = max(float(p["start_um"][1]) for p in pairs) - min(float(p["start_um"][1]) for p in pairs)
     horizontal_array = xs_span >= ys_span
+    axis_idx = 0 if horizontal_array else 1
 
     indexed = list(enumerate(pairs))
-    indexed.sort(key=lambda iv: float(iv[1]["start_um"][0 if horizontal_array else 1]))
+    indexed.sort(key=lambda iv: float(iv[1]["start_um"][axis_idx]))
+
+    # Detect planar pin-order inversions (single-layer crossing!) before routing
+    crossing_pairs: list[tuple[str, str]] = []
+    if not allow_crossing and n >= 2:
+        for i in range(n):
+            si = float(indexed[i][1]["start_um"][axis_idx])
+            ei = float(indexed[i][1]["end_um"][axis_idx])
+            ni = str(indexed[i][1].get("net") or ("N%d" % (i + 1)))
+            for j in range(i + 1, n):
+                sj = float(indexed[j][1]["start_um"][axis_idx])
+                ej = float(indexed[j][1]["end_um"][axis_idx])
+                nj = str(indexed[j][1].get("net") or ("N%d" % (j + 1)))
+                if sj > si + 1e-6 and ej < ei - 1e-6:
+                    crossing_pairs.append((ni, nj))
 
     routes: list[dict[str, Any]] = []
-    # Exact non-crossing river-routing turn ordering:
-    # - Traces fanning toward -axis (ex < sx) turn earlier for smaller rank (outermost left turns lowest).
-    # - Traces fanning toward +axis (ex >= sx) turn earlier for larger rank (outermost right turns lowest).
-    # Guaranteeing monotonically nested L/Z trunks with ZERO trace crossings!
     neg_ranks: list[int] = []
     pos_ranks: list[int] = []
     for rank, (_orig_idx, p) in enumerate(indexed):
-        s_axis = float(p["start_um"][0 if horizontal_array else 1])
-        e_axis = float(p["end_um"][0 if horizontal_array else 1])
+        s_axis = float(p["start_um"][axis_idx])
+        e_axis = float(p["end_um"][axis_idx])
         if e_axis < s_axis:
             neg_ranks.append(rank)
         else:
@@ -126,10 +364,11 @@ def compute_length_matched_manhattan_bundle(
     turn_level: dict[int, int] = {}
     for lvl, rk in enumerate(neg_ranks):
         turn_level[rk] = lvl
-    # Reverse pos_ranks so rightmost/outermost trace gets the lowest trunk level (0)
     for lvl, rk in enumerate(reversed(pos_ranks)):
         turn_level[rk] = lvl
     max_lvl = max(turn_level.values()) if turn_level else 0
+
+    obs_list = [list(b) for b in (obstacles_um or []) if isinstance(b, (list, tuple)) and len(b) == 4]
 
     for rank, (_orig_idx, p) in enumerate(indexed):
         sx, sy = snap_um(float(p["start_um"][0]), dbu), snap_um(float(p["start_um"][1]), dbu)
@@ -138,18 +377,21 @@ def compute_length_matched_manhattan_bundle(
         offset = (lvl - max_lvl * 0.5) * pitch
         if horizontal_array:
             mid_y_base = (sy + ey) * 0.5
-            # When fanning upward (ey >= sy), outer turns LOWER (smaller ym); when fanning downward, outer turns HIGHER!
             ym = snap_um(mid_y_base + (offset if ey >= sy else -offset), dbu)
             pts = [[sx, sy], [sx, ym], [ex, ym], [ex, ey]]
         else:
             mid_x_base = (sx + ex) * 0.5
             xm = snap_um(mid_x_base + (offset if ex >= sx else -offset), dbu)
             pts = [[sx, sy], [xm, sy], [xm, ey], [ex, ey]]
-        # Remove zero-length duplicate consecutive points
-        dedup: list[list[float]] = []
-        for pt in pts:
-            if not dedup or abs(dedup[-1][0] - pt[0]) > 1e-6 or abs(dedup[-1][1] - pt[1]) > 1e-6:
-                dedup.append(pt)
+        dedup = _dedup_pts(pts)
+        if obs_list:
+            dedup = _detour_route_around_obstacles(
+                dedup,
+                obs_list,
+                width_um=width_um,
+                clearance_um=separation_um,
+                dbu=dbu,
+            )
         routes.append({"net": str(p.get("net") or ("N%d" % (rank + 1))), "points_um": dedup, "length_um": _polyline_length(dedup)})
 
     if length_match and len(routes) >= 1:
@@ -231,7 +473,28 @@ def compute_length_matched_manhattan_bundle(
 
     lengths = [r["length_um"] for r in routes]
     skew = round(max(lengths) - min(lengths), 4) if len(lengths) >= 2 else 0.0
-    return {"routes": routes, "count": len(routes), "min_length_um": min(lengths), "max_length_um": max(lengths), "max_skew_um": skew}
+    geom_check = verify_bundle_geometry(
+        routes,
+        width_um=width_um,
+        separation_um=separation_um,
+        obstacles_um=obs_list,
+        length_match=length_match,
+        target_length_um=target_length_um,
+    )
+    ok_bundle = bool(geom_check["clean"]) and not crossing_pairs
+    return {
+        "ok": ok_bundle,
+        "routes": routes,
+        "count": len(routes),
+        "min_length_um": min(lengths),
+        "max_length_um": max(lengths),
+        "max_skew_um": skew,
+        "crossing_pairs": crossing_pairs,
+        "sibling_overlaps": geom_check["sibling_overlaps"],
+        "spacing_violations": geom_check["spacing_violations"],
+        "obstacle_hits": geom_check["obstacle_hits"],
+        "length_violations": geom_check["length_violations"],
+    }
 
 
 def audit_routing_result(result: Any) -> dict[str, Any]:
@@ -265,21 +528,37 @@ def audit_routing_result(result: Any) -> dict[str, Any]:
 
     failed_nets = result.get("failed_nets") or result.get("unrouted_nets") or []
     failed_count = len(failed_nets) if isinstance(failed_nets, list) else int(failed_nets or 0)
+    crossings = result.get("crossing_pairs") or []
+    spacing_v = result.get("spacing_violations") or []
+    length_v = result.get("length_violations") or []
     warnings: list[str] = []
+    if crossings:
+        warnings.append("检测到 %d 对异网单层交叉（%s），请改用 multilayer_via 跨层绕障或调整引脚顺序" % (len(crossings), ", ".join("%s×%s" % (a, b) for a, b in crossings[:3])))
     if obstacle_hits > 0:
-        warnings.append("检测到 %d 处障碍碰撞（若端口紧贴同层焊盘边缘，请将 Keepout 放独立障碍层或预留出线间隙）" % obstacle_hits)
+        warnings.append("检测到 %d 处障碍碰撞（含禁布区侵入或间距不足）" % obstacle_hits)
     if overlaps > 0:
         warnings.append("检测到 %d 处同层走线重叠" % overlaps)
+    if spacing_v:
+        warnings.append("检测到 %d 处异网线间距小于目标值" % len(spacing_v))
+    if length_v:
+        lv0 = length_v[0]
+        warnings.append(
+            "有 %d 条走线未满足等长目标（如 %s 实测 %.2f µm vs 目标 %.2f µm，缺 %.2f µm）"
+            % (len(length_v), lv0.get("net"), float(lv0.get("actual_length_um") or 0), float(lv0.get("target_length_um") or 0), float(lv0.get("deficit_um") or 0))
+        )
     if failed_count > 0:
         warnings.append("仍有 %d 条网络未连通" % failed_count)
     if ok_flag is False and not warnings:
         warnings.append("; ".join(group_errors) if group_errors else str(result.get("error") or result.get("message") or "路由器返回 ok=false"))
     return {
-        "clean": (ok_flag is not False) and obstacle_hits == 0 and overlaps == 0 and failed_count == 0,
+        "clean": (ok_flag is not False) and obstacle_hits == 0 and overlaps == 0 and failed_count == 0 and not crossings and not spacing_v and not length_v,
         "warnings": warnings,
         "obstacle_hits": obstacle_hits,
         "overlaps": overlaps,
         "failed_count": failed_count,
+        "crossing_count": len(crossings),
+        "spacing_violation_count": len(spacing_v),
+        "length_violation_count": len(length_v),
     }
 
 
@@ -573,8 +852,11 @@ def _handle_port_anchor_manage(args: dict[str, Any], ctx: ToolContext) -> ToolRe
 def _preview_route_auto(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
     cell = str(args.get("cell") or ctx.active_cell or "当前单元")
     strategy = str(args.get("strategy") or "obstacle_avoid")
-    rl = _format_ld(args.get("route_layer"), ctx) if args.get("route_layer") else "按端口层"
-    obs = _resolve_layer_list(args.get("obstacle_layers"), ctx)
+    try:
+        rl = _format_ld(args.get("route_layer"), ctx) if args.get("route_layer") else "按端口层"
+        obs = _resolve_layer_list(args.get("obstacle_layers"), ctx)
+    except ValueError as exc:
+        return {"summary": "布线图层参数有误：%s" % exc, "affected_cell": cell}
     return {
         "summary": "在 %s 运行 %s 自动布线（目标层：%s，避障层：%s）"
         % (cell, strategy, rl, ", ".join(obs) if obs else "自动推导"),
@@ -593,13 +875,15 @@ def _handle_route_auto(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     angle_mode = str(args.get("angle_mode") or "manhattan").strip().lower()
     if angle_mode not in ("manhattan", "fortyfive", "any"):
         angle_mode = "manhattan"
-    port_layer = _format_ld(args.get("port_layer") or "999/99", ctx) or "999/99"
-    anchor_layer = _format_ld(args.get("anchor_layer") or "999/1", ctx) or "999/1"
-    route_layer = _format_ld(args.get("route_layer"), ctx) if args.get("route_layer") else ""
-    spacing_um = float(args.get("spacing_um") or args.get("separation_um") or 5.0)
-    clear_existing = bool(args.get("clear", False))
-
-    obstacle_layers = _resolve_layer_list(args.get("obstacle_layers"), ctx)
+    try:
+        port_layer = _format_ld(args.get("port_layer") or "999/99", ctx) or "999/99"
+        anchor_layer = _format_ld(args.get("anchor_layer") or "999/1", ctx) or "999/1"
+        route_layer = _format_ld(args.get("route_layer"), ctx) if args.get("route_layer") else ""
+        spacing_um = float(args.get("spacing_um") or args.get("separation_um") or 5.0)
+        clear_existing = bool(args.get("clear", False))
+        obstacle_layers = _resolve_layer_list(args.get("obstacle_layers"), ctx)
+    except ValueError as exc:
+        return ToolResult.failure(str(exc))
     if not obstacle_layers and route_layer and not bool(args.get("allow_no_obstacles", False)):
         obstacle_layers = [route_layer]
 
@@ -724,8 +1008,25 @@ def _handle_route_auto(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
             pairs = args.get("pairs")
             length_match = bool(args.get("length_match", False))
             if isinstance(pairs, list) and pairs:
-                # Direct coordinate-pair deterministic bundle (zero gdsfactory dependency!)
+                # Direct coordinate-pair deterministic bundle: ALWAYS read obstacle_layers and verify width-expanded metal!
                 width_um = float(args.get("width_um") or args.get("route_width_um") or 2.0)
+                obs_bboxes: list[list[float]] = []
+                for obs_ld in obstacle_layers:
+                    try:
+                        sq = ctx.call_klink("shape.query", {"cell": cell, "layers": [obs_ld], "limit": 500}, 6.0) or {}
+                    except Exception:
+                        return ToolResult.failure("无法查询障碍层 %s，拒绝盲目布线。" % obs_ld)
+                    for sh in sq.get("shapes") or []:
+                        if not isinstance(sh, dict):
+                            continue
+                        bb = sh.get("bbox_um")
+                        if not (isinstance(bb, (list, tuple)) and len(bb) == 4):
+                            bd = sh.get("bbox_dbu")
+                            if isinstance(bd, (list, tuple)) and len(bd) == 4:
+                                bb = [float(v) * float(ctx.dbu or 0.001) for v in bd]
+                        if isinstance(bb, (list, tuple)) and len(bb) == 4:
+                            obs_bboxes.append([float(v) for v in bb])
+
                 plan = compute_length_matched_manhattan_bundle(
                     pairs,
                     width_um=width_um,
@@ -733,8 +1034,34 @@ def _handle_route_auto(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
                     dbu=ctx.dbu,
                     length_match=length_match,
                     target_length_um=float(args["target_length_um"]) if args.get("target_length_um") else None,
+                    obstacles_um=obs_bboxes,
+                    allow_crossing=bool(args.get("allow_crossing", False)),
                 )
                 l_num, d_num = resolve_layer_spec(route_layer, ctx=ctx)
+                backend_used = "deterministic_manhattan_bundle"
+                if not plan.get("ok"):
+                    # Fail-closed BEFORE mutating KLayout: never commit shorted, colliding, or unmet-length metal!
+                    pre_audit = audit_routing_result(plan)
+                    reason = "；".join(pre_audit["warnings"]) or "布线几何约束未满足"
+                    return ToolResult(
+                        ok=False,
+                        model_text=__import__("json").dumps(
+                            {
+                                "ok": False,
+                                "cell": cell,
+                                "strategy": strategy,
+                                "backend": backend_used,
+                                "committed": False,
+                                "audit": pre_audit,
+                                "plan": plan,
+                            },
+                            ensure_ascii=False,
+                        ),
+                        ui_summary="直接坐标扇出布线未通过几何核验（未写入版图）：%s" % reason,
+                        verify_status="failed",
+                        verify_summary=reason,
+                    )
+
                 items = [
                     {
                         "kind": "path",
@@ -748,8 +1075,24 @@ def _handle_route_auto(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
                 ]
                 ctx.call_klink("layer.ensure", {"layer": l_num, "datatype": d_num})
                 ctx.call_klink("shape.insert_many", {"cell": cell, "items": items})
-                backend_used = "deterministic_manhattan_bundle"
-                raw_result = {"ok": True, "route_count": len(items), **plan}
+                # Independent post-write readback verification when host returns written shapes
+                post_readback: dict[str, Any] = {"checked": False}
+                try:
+                    sq_post = ctx.call_klink("shape.query", {"cell": cell, "layers": [route_layer], "limit": 500}, 6.0) or {}
+                    post_shapes = sq_post.get("shapes") if isinstance(sq_post, dict) else None
+                    if isinstance(post_shapes, list) and len(post_shapes) > 0:
+                        post_readback = {
+                            "checked": True,
+                            "shapes_on_route_layer": len(post_shapes),
+                            "verified": len(post_shapes) >= len(items),
+                        }
+                        if len(post_shapes) < len(items):
+                            plan = dict(plan)
+                            plan["ok"] = False
+                            plan["error"] = "写后独立重读仅发现 %d/%d 条布线图形" % (len(post_shapes), len(items))
+                except Exception:
+                    pass
+                raw_result = {"ok": bool(plan.get("ok", True)), "route_count": len(items), "post_write_readback": post_readback, **plan}
             elif _gdsfactory_available():
                 from klink.routing.backends.gdsfactory.gdsfactory_ports import route_gdsfactory_ports
 

@@ -1164,11 +1164,20 @@ class MemoryDrawerDialog(pya.QDialog):
         self._call_backend("settings", {"patch": patch}, lambda _r: self._set_notice("记忆与视觉巡检设置已保存"))
 
     def _clear_paste(self, *_args) -> None:
-        self._call_backend(
-            "clear_paste",
-            {},
-            lambda r: self._refresh_all("已清理 %d 张临时截图（释放 %s）" % (int(r.get("removed_files", 0)), _fmt_bytes(r.get("freed_bytes", 0)))),
-        )
+        def _done(r: dict[str, Any]) -> None:
+            if r.get("ok", True):
+                self._refresh_all(
+                    "已清理 %d 张临时截图（释放 %s）"
+                    % (int(r.get("removed_files", 0)), _fmt_bytes(r.get("freed_bytes", 0)))
+                )
+            else:
+                self._refresh_all()
+                self._set_notice(
+                    "清理未完全完成：%s" % (r.get("error") or "部分文件被占用"),
+                    ok=False,
+                )
+
+        self._call_backend("clear_paste", {}, _done)
 
     def _rebuild_index(self, *_args) -> None:
         self._call_backend(
@@ -1224,13 +1233,24 @@ class MemoryDrawerDialog(pya.QDialog):
         )
         if not ok:
             return
+        def _after_purge(r: dict[str, Any]) -> None:
+            if r.get("ok", True):
+                self._refresh_all(
+                    "涉密清痕完成：已移除 %d 个工程历史目录与 %d 张临时截图"
+                    % (int(r.get("removed_dirs", 0)), int(r.get("paste_removed", 0)))
+                )
+            else:
+                self._refresh_all()
+                self._set_notice(
+                    "涉密清痕未完全完成（仅移除 %d 个目录）：%s"
+                    % (int(r.get("removed_dirs", 0)), r.get("error") or "部分目录被占用"),
+                    ok=False,
+                )
+
         self._call_backend(
             "purge",
             {"includeProjects": True, "includePaste": True, "includeTech": False},
-            lambda r: self._refresh_all(
-                "涉密清痕完成：已移除 %d 个工程历史目录与 %d 张临时截图"
-                % (int(r.get("removed_dirs", 0)), int(r.get("paste_removed", 0)))
-            ),
+            _after_purge,
         )
 
 

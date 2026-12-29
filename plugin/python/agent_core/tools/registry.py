@@ -183,53 +183,86 @@ def resolve_layer_spec(
     *,
     ctx: Optional[ToolContext] = None,
     default: tuple[int, int] = (1, 0),
+    strict: bool = True,
 ) -> tuple[int, int]:
-    """Parse numeric 'L/D' OR physical layer name ('M1', 'VIA1') via ctx.tech_profile."""
-    if isinstance(raw_layer, str) and ctx is not None and isinstance(ctx.tech_profile, dict):
-        s = raw_layer.strip()
-        if s and not s.isdigit() and "/" not in s and ":" not in s and "," not in s:
-            from ..knowledge.tech_ingest import resolve_layer_name
+    """Parse numeric 'L/D' OR physical layer name ('M1', 'VIA1') via ctx.tech_profile.
 
-            mapped = resolve_layer_name(s, ctx.tech_profile)
-            if mapped:
-                return parse_layer_spec(mapped, None, default=default)
-    return parse_layer_spec(raw_layer, raw_datatype, default=default)
+    When `strict=True` (default), an explicitly passed non-empty unknown alias (e.g. 'M1_typo')
+    or malformed layer string raises `ValueError` instead of silently falling back to `1/0`.
+    """
+    if raw_layer is None or (isinstance(raw_layer, str) and not raw_layer.strip()):
+        return default
+    if isinstance(raw_layer, str):
+        s = raw_layer.strip()
+        if not s.isdigit() and "/" not in s and ":" not in s and "," not in s:
+            if ctx is not None and isinstance(ctx.tech_profile, dict):
+                from ..knowledge.tech_ingest import resolve_layer_name
+
+                mapped = resolve_layer_name(s, ctx.tech_profile)
+                if mapped:
+                    return parse_layer_spec(mapped, None, default=default, strict=strict)
+            if strict:
+                raise ValueError(
+                    "无法识别的图层名 '%s'（未在当前工艺映射中找到，请改用 'L/D' 层号或先执行 tech_inspect）" % s
+                )
+            return default
+    return parse_layer_spec(raw_layer, raw_datatype, default=default, strict=strict)
 
 
 def parse_layer_spec(
     raw_layer: Any = None,
     raw_datatype: Any = None,
     default: tuple[int, int] = (1, 0),
+    *,
+    strict: bool = False,
 ) -> tuple[int, int]:
     """Parse 'L/D', [L, D], {'layer': L, 'datatype': D}, or (int, int) into (L, D)."""
+    if raw_layer is None or (isinstance(raw_layer, str) and not raw_layer.strip()):
+        return default
     if isinstance(raw_layer, dict):
-        return parse_layer_spec(raw_layer.get("layer"), raw_layer.get("datatype"), default)
+        return parse_layer_spec(raw_layer.get("layer"), raw_layer.get("datatype"), default, strict=strict)
     if isinstance(raw_layer, (list, tuple)) and len(raw_layer) >= 2:
         try:
-            return int(raw_layer[0]), int(raw_layer[1])
+            l_v, d_v = int(raw_layer[0]), int(raw_layer[1])
+            if l_v < 0 or d_v < 0:
+                raise ValueError("negative layer/datatype")
+            return l_v, d_v
         except (TypeError, ValueError):
+            if strict:
+                raise ValueError("无效的图层规格：%r" % (raw_layer,))
             return default
     if isinstance(raw_layer, str):
         s = raw_layer.strip().replace(",", "/").replace(":", "/")
         if "/" in s:
             parts = s.split("/", 1)
             try:
-                return int(parts[0].strip()), int(parts[1].strip())
+                l_v, d_v = int(parts[0].strip()), int(parts[1].strip())
+                if l_v < 0 or d_v < 0:
+                    raise ValueError("negative layer/datatype")
+                return l_v, d_v
             except ValueError:
+                if strict:
+                    raise ValueError("无效的图层格式 '%s'（应为 'L/D' 非负整数）" % raw_layer)
                 return default
         if s.isdigit():
             try:
                 dt = int(raw_datatype) if raw_datatype is not None else default[1]
             except (TypeError, ValueError):
                 dt = default[1]
-            return int(s), dt
+            return int(s), max(0, dt)
+        if strict:
+            raise ValueError("无法识别的图层规格 '%s'" % raw_layer)
         return default
     if raw_layer is not None:
         try:
             ly = int(raw_layer)
             dt = int(raw_datatype) if raw_datatype is not None else 0
+            if ly < 0 or dt < 0:
+                raise ValueError("negative layer/datatype")
             return ly, dt
         except (TypeError, ValueError):
+            if strict:
+                raise ValueError("无效的图层规格：%r" % (raw_layer,))
             return default
     return default
 

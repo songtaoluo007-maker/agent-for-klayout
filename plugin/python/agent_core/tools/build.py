@@ -471,9 +471,12 @@ def _handle_geometry_boolean(args: dict[str, Any], ctx: ToolContext) -> ToolResu
     raw_out = str(args.get("out_layer") or "").strip()
     if not raw_la or not raw_lb:
         return ToolResult.failure("geometry_boolean 需要 layer_a 和 layer_b（支持 'L/D' 或工艺物理层名如 'M1'）")
-    la = _resolve_ld_str(raw_la, ctx)
-    lb = _resolve_ld_str(raw_lb, ctx)
-    out_l = _resolve_ld_str(raw_out, ctx) if raw_out else ""
+    try:
+        la = _resolve_ld_str(raw_la, ctx)
+        lb = _resolve_ld_str(raw_lb, ctx)
+        out_l = _resolve_ld_str(raw_out, ctx) if raw_out else ""
+    except ValueError as exc:
+        return ToolResult.failure(str(exc))
     rpc_params: dict[str, Any] = {
         "a": {"cell": cell, "layer": la},
         "b": {"cell": str(args.get("cell_b") or cell), "layer": lb},
@@ -520,12 +523,15 @@ def _handle_edit_modify(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
 
     eff_bbox = [float(v) for v in args["bbox_um"]] if isinstance(args.get("bbox_um"), (list, tuple)) and len(args["bbox_um"]) == 4 else sel_bbox
     eff_layers: Optional[list[str]] = None
-    if isinstance(args.get("layers"), list) and args["layers"]:
-        eff_layers = [_resolve_ld_str(x, ctx) for x in args["layers"]]
-    elif args.get("layer") is not None:
-        eff_layers = [_resolve_ld_str(args.get("layer"), ctx, datatype=args.get("datatype"))]
-    elif sel_layers and action in ("transform_shapes", "delete_shapes"):
-        eff_layers = list(sel_layers)
+    try:
+        if isinstance(args.get("layers"), list) and args["layers"]:
+            eff_layers = [_resolve_ld_str(x, ctx) for x in args["layers"]]
+        elif args.get("layer") is not None:
+            eff_layers = [_resolve_ld_str(args.get("layer"), ctx, datatype=args.get("datatype"))]
+        elif sel_layers and action in ("transform_shapes", "delete_shapes"):
+            eff_layers = list(sel_layers)
+    except ValueError as exc:
+        return ToolResult.failure(str(exc))
 
     if action == "transform_shapes":
         params: dict[str, Any] = {"cell": cell}
@@ -580,8 +586,11 @@ def _handle_edit_modify(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         raw_tl = str(args.get("to_layer") or "").strip()
         if not raw_fl or not raw_tl:
             return ToolResult.failure("change_layer 需要 from_layer（或单层选区）与 to_layer（支持 'L/D' 或物理层名如 'M2'）")
-        fl = _resolve_ld_str(raw_fl, ctx)
-        tl = _resolve_ld_str(raw_tl, ctx)
+        try:
+            fl = _resolve_ld_str(raw_fl, ctx)
+            tl = _resolve_ld_str(raw_tl, ctx)
+        except ValueError as exc:
+            return ToolResult.failure(str(exc))
         params = {"cell": cell, "from_layer": fl, "to_layer": tl}
         if eff_bbox:
             params["bbox_um"] = eff_bbox
@@ -680,7 +689,10 @@ def _handle_fill_region(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         h = snap_um(float(auto_tile.get("height_um") or w), ctx.dbu)
         if w <= 0 or h <= 0:
             return ToolResult.failure("auto_tile 的 width_um / height_um 必须大于 0。")
-        tile_ld = _resolve_ld_str(auto_tile.get("layer") or "1/0", ctx, datatype=auto_tile.get("datatype"))
+        try:
+            tile_ld = _resolve_ld_str(auto_tile.get("layer") or "1/0", ctx, datatype=auto_tile.get("datatype"))
+        except ValueError as exc:
+            return ToolResult.failure(str(exc))
         l_num, d_num = parse_layer_spec(tile_ld)
         cname = str(auto_tile.get("cell_name") or ("DUMMY_%d_%d_%.2gx%.2g" % (l_num, d_num, w, h))).strip()
         cname = "".join(ch if (ch.isalnum() or ch in ("_", "-")) else "_" for ch in cname)
@@ -727,13 +739,16 @@ def _handle_fill_region(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         rpc_params["polygons_um"] = args["polygons_um"]
     if isinstance(args.get("circles_um"), list) and args["circles_um"]:
         rpc_params["circles_um"] = args["circles_um"]
-    if isinstance(args.get("region_layers"), list) and args["region_layers"]:
-        rpc_params["region_layers"] = [_resolve_ld_str(x, ctx) for x in args["region_layers"]]
-    if not any(k in rpc_params for k in ("boxes_um", "polygons_um", "circles_um", "region_layers")):
-        return ToolResult.failure("fill_region 需要提供填充区域：boxes_um / polygons_um / circles_um / region_layers 或 use_selection=true。")
+    try:
+        if isinstance(args.get("region_layers"), list) and args["region_layers"]:
+            rpc_params["region_layers"] = [_resolve_ld_str(x, ctx) for x in args["region_layers"]]
+        if not any(k in rpc_params for k in ("boxes_um", "polygons_um", "circles_um", "region_layers")):
+            return ToolResult.failure("fill_region 需要提供填充区域：boxes_um / polygons_um / circles_um / region_layers 或 use_selection=true。")
 
-    if isinstance(args.get("exclude_layers"), list) and args["exclude_layers"]:
-        rpc_params["exclude_layers"] = [_resolve_ld_str(x, ctx) for x in args["exclude_layers"]]
+        if isinstance(args.get("exclude_layers"), list) and args["exclude_layers"]:
+            rpc_params["exclude_layers"] = [_resolve_ld_str(x, ctx) for x in args["exclude_layers"]]
+    except ValueError as exc:
+        return ToolResult.failure(str(exc))
     if args.get("exclude_margin_um") is not None:
         rpc_params["exclude_margin_um"] = max(0.0, float(args["exclude_margin_um"]))
     if isinstance(args.get("fc_bbox_um"), (list, tuple)) and len(args["fc_bbox_um"]) == 4:

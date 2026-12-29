@@ -12,7 +12,7 @@ from .backends import klink_mcp_server
 CLIENT_INFO = {
     "name": "klayout-agent-channel",
     "title": "KLayout Vertical Agent Dock",
-    "version": "0.5.1",
+    "version": "0.5.2",
 }
 
 EXTERNAL_SYSTEM_PROMPT = (
@@ -272,12 +272,27 @@ class AcpClient:
         self._write({"jsonrpc": "2.0", "id": target, "result": result})
         self._emit("ask_user_clear", None)
 
-    def revert_turn(self, steps: int, callback: Optional[Callable[[dict], None]] = None) -> None:
+    def revert_turn(
+        self,
+        steps: int,
+        callback: Optional[Callable[[dict], None]] = None,
+        *,
+        turn_id: str = "",
+        layout_path: str = "",
+        expected_undo_label: str = "",
+    ) -> None:
         if not self.running():
             if callback:
-                callback({"result": {"ok": False, "error": "Agent 未连接"}})
+                callback({"result": {"ok": False, "status": "disconnected", "undone": 0, "requested": int(max(1, steps)), "error": "Agent 未连接"}})
             return
-        self._request("session/revert_turn", {"steps": int(max(1, steps))}, callback or (lambda _m: None))
+        params: dict[str, Any] = {"steps": int(max(1, steps))}
+        if turn_id:
+            params["turnId"] = str(turn_id)
+        if layout_path:
+            params["layoutPath"] = str(layout_path)
+        if expected_undo_label:
+            params["expectedUndoLabel"] = str(expected_undo_label)
+        self._request("session/revert_turn", params, callback or (lambda _m: None))
 
     def focus_bbox(self, bbox_um: list[float], callback: Optional[Callable[[dict], None]] = None) -> None:
         if not self.running():

@@ -406,6 +406,64 @@ def _parse_point(val: Any) -> Optional[Point]:
     return None
 
 
+def _point_to_shape_dist(pt: Point, node: dict[str, Any]) -> float:
+    """Exact Euclidean distance from point to shape metal (0.0 if inside or on boundary)."""
+    if _point_touches_shape(pt, node, tol=1e-9):
+        return 0.0
+    if node.get("is_box"):
+        bb = node["bbox_um"]
+        dx = max(bb[0] - pt[0], 0.0, pt[0] - bb[2])
+        dy = max(bb[1] - pt[1], 0.0, pt[1] - bb[3])
+        return math.hypot(dx, dy)
+    best = float("inf")
+    for poly in node.get("polys") or []:
+        n = len(poly)
+        if n < 3:
+            continue
+        for i in range(n):
+            d = _dist_point_to_segment(pt, poly[i], poly[(i + 1) % n])
+            if d < best:
+                best = d
+    if math.isfinite(best):
+        return best
+    bb = node["bbox_um"]
+    dx = max(bb[0] - pt[0], 0.0, pt[0] - bb[2])
+    dy = max(bb[1] - pt[1], 0.0, pt[1] - bb[3])
+    return math.hypot(dx, dy)
+
+
+def _pick_seed_indices(
+    pt: Point,
+    nodes: list[dict[str, Any]],
+    *,
+    layer_filter: str = "",
+    pick_tol_um: float = 0.05,
+) -> list[int]:
+    """Pick shape(s) at `pt` cleanly without bridging open gaps across pick tolerance.
+
+    1) Exact hits (distance <= 1e-9) take strict priority — never pulls in a separated neighbor!
+    2) Only if ZERO exact hits exist, allow snapping to the single nearest shape within `pick_tol_um`.
+    """
+    exact: list[int] = []
+    near: list[tuple[float, int]] = []
+    for i, nd in enumerate(nodes):
+        if layer_filter and nd["layer"] != layer_filter:
+            continue
+        d = _point_to_shape_dist(pt, nd)
+        if d <= 1e-9:
+            exact.append(i)
+        elif d <= pick_tol_um + 1e-9:
+            near.append((d, i))
+    if exact:
+        return exact
+    if not near:
+        return []
+    near.sort(key=lambda pair: pair[0])
+    min_d = near[0][0]
+    # Keep only ties at the exact same minimum distance (e.g. stacked layers at the exact same edge)
+    return [idx for d, idx in near if abs(d - min_d) <= 1e-9]
+
+
 def _handle_net_trace(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     info = ctx.refresh_layout_meta()
     if not info or not info.get("has_view"):
@@ -414,7 +472,12 @@ def _handle_net_trace(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     if not cell:
         return ToolResult.failure("无法确定待追踪的目标单元。")
     dbu = float(ctx.dbu or 0.001)
-    tol_um = max(dbu, float(args.get("tolerance_um") or dbu))
+    # Strict separation: physical metal-to-metal contact tolerance defaults to 0.0 (exact contact/overlap),
+    # NEVER bridging a 1 nm / 20 nm physical open break unless caller explicitly requests tolerance_um > 0!
+    raw_tol = args.get("tolerance_um")
+    contact_tol_um = max(0.0, float(raw_tol)) if raw_tol is not None else 0.0
+    raw_pick = args.get("pick_tolerance_um")
+    pick_tol_um = max(0.0, float(raw_pick)) if raw_pick is not None else 0.05
 
     start_pt = _parse_point(args.get("start_point_um"))
     end_pt = _parse_point(args.get("end_point_um"))
@@ -444,7 +507,10 @@ def _handle_net_trace(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     if start_pt is None:
         return ToolResult.failure("请提供 start_point_um=[x, y]，或在 KLayout 画布中先选中一个起始图形。")
 
-    conductors, vias = _resolve_stack(args, ctx)
+    try:
+        conductors, vias = _resolve_stack(args, ctx)
+    except ValueError as exc:
+        return ToolResult.failure(str(exc))
     if not conductors:
         return ToolResult.failure("未检测到任何可追踪的导体图层，请通过 conductors=['11/0', ...] 指定。")
 
@@ -500,15 +566,18 @@ def _handle_net_trace(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     # Locate seed shapes touching start_pt (optional start_layer filter)
     start_layer_filter = ""
     if args.get("start_layer"):
-        sl, sd = resolve_layer_spec(args["start_layer"], None, ctx=ctx)
+        try:
+            sl, sd = resolve_layer_spec(args["start_layer"], None, ctx=ctx)
+        except ValueError as exc:
+            return ToolResult.failure(str(exc))
         start_layer_filter = "%d/%d" % (sl, sd)
 
-    start_indices = [
-        i
-        for i, nd in enumerate(nodes)
-        if (not start_layer_filter or nd["layer"] == start_layer_filter)
-        and _point_touches_shape(start_pt, nd, tol=max(tol_um, 0.05))
-    ]
+    start_indices = _pick_seed_indices(
+        start_pt,
+        nodes,
+        layer_filter=start_layer_filter,
+        pick_tol_um=pick_tol_um,
+    )
     if not start_indices:
         return ToolResult.success(
             {
@@ -516,13 +585,18 @@ def _handle_net_trace(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
                 "cell": cell,
                 "start_point_um": [round(start_pt[0], 4), round(start_pt[1], 4)],
                 "traced_shape_count": 0,
-                "connected": False if end_pt is not None else None,
+                "connected": None if truncated_layers else (False if end_pt is not None else None),
+                "inconclusive": bool(truncated_layers),
+                "truncated_layers": truncated_layers,
                 "reason": "起点坐标处未命中任何导体图形",
             },
-            "起点 (%.3f, %.3f) µm 未命中任何导体图形" % (start_pt[0], start_pt[1]),
+            "起点 (%.3f, %.3f) µm 未命中任何导体图形%s"
+            % (start_pt[0], start_pt[1], "（注意：部分图层查询被截断）" if truncated_layers else ""),
+            verify_status="incomplete" if truncated_layers else None,
+            verify_summary="起点未命中（且存在图层截断）" if truncated_layers else "",
         )
 
-    tr = trace_connectivity(nodes, vias=vias, start_indices=start_indices, tol_um=tol_um)
+    tr = trace_connectivity(nodes, vias=vias, start_indices=start_indices, tol_um=contact_tol_um)
     visited = tr["visited_indices"]
     visited_set = set(visited)
     net_bboxes = [nodes[i]["bbox_um"] for i in visited]
@@ -530,16 +604,22 @@ def _handle_net_trace(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
 
     # Check end_point_um connectivity & exact open break gap if disconnected
     connected: Optional[bool] = None
+    inconclusive = False
     min_gap_um: Optional[float] = None
     break_bbox_um: Optional[list[float]] = None
     if end_pt is not None:
-        end_hit_in_net = any(_point_touches_shape(end_pt, nodes[i], tol=max(tol_um, 0.05)) for i in visited)
-        connected = bool(end_hit_in_net)
-        if not connected:
-            # Find end component (if any shapes cover end_pt) to measure true gap between the two nets
-            end_seeds = [i for i, nd in enumerate(nodes) if _point_touches_shape(end_pt, nd, tol=max(tol_um, 0.05))]
+        end_seeds = _pick_seed_indices(end_pt, nodes, pick_tol_um=pick_tol_um)
+        end_hit_in_net = any(i in visited_set for i in end_seeds)
+        if end_hit_in_net:
+            connected = True
+        elif truncated_layers:
+            # Cannot prove open circuit when shapes were truncated during query!
+            connected = None
+            inconclusive = True
+        else:
+            connected = False
             if end_seeds:
-                tr_end = trace_connectivity(nodes, vias=vias, start_indices=end_seeds, tol_um=tol_um)
+                tr_end = trace_connectivity(nodes, vias=vias, start_indices=end_seeds, tol_um=contact_tol_um)
                 end_boxes = [nodes[i]["bbox_um"] for i in tr_end["visited_indices"]]
             else:
                 end_boxes = [[end_pt[0], end_pt[1], end_pt[0], end_pt[1]]]
@@ -552,13 +632,20 @@ def _handle_net_trace(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
                         best_gap = g
                         best_bb = gbb
             if best_bb is not None:
-                min_gap_um = round(best_gap, 4)
+                min_gap_um = round(best_gap, 6)
                 break_bbox_um = best_bb
 
-    # Check forbid_point_um short detection
+    # Check forbid_point_um short detection (same exact-first seed picker + truncation honesty)
     short_detected: Optional[bool] = None
     if forbid_pt is not None:
-        short_detected = any(_point_touches_shape(forbid_pt, nodes[i], tol=max(tol_um, 0.05)) for i in visited)
+        forbid_seeds = _pick_seed_indices(forbid_pt, nodes, pick_tol_um=pick_tol_um)
+        if any(i in visited_set for i in forbid_seeds):
+            short_detected = True
+        elif truncated_layers:
+            short_detected = None
+            inconclusive = True
+        else:
+            short_detected = False
 
     # Non-destructive canvas highlighting
     if bool(args.get("highlight", True)) and net_bboxes:
@@ -598,6 +685,9 @@ def _handle_net_trace(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         "via_count": tr["via_count"],
         "net_bbox_um": net_union,
         "connected": connected,
+        "inconclusive": inconclusive,
+        "contact_tolerance_um": contact_tol_um,
+        "pick_tolerance_um": pick_tol_um,
         "min_gap_um": min_gap_um,
         "break_bbox_um": break_bbox_um,
         "short_detected": short_detected,
@@ -612,13 +702,26 @@ def _handle_net_trace(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         parts.append("起止点导通 ✓")
     elif connected is False:
         parts.append(
-            "起止点开路 ✕（最近断口间隙 %.3f µm）" % min_gap_um if min_gap_um is not None else "起止点开路 ✕"
+            "起止点开路 ✕（最近断口间隙 %.4f µm）" % min_gap_um if min_gap_um is not None else "起止点开路 ✕"
         )
+    elif inconclusive and end_pt is not None:
+        parts.append("⚠ 图层查询被截断（%s），起止点导通结论未定（inconclusive）" % ", ".join(truncated_layers))
     if short_detected is True:
         parts.append("⚠ 检测到与禁用参考点短路！")
     elif short_detected is False:
         parts.append("与禁用参考点隔离 ✓")
-    return ToolResult.success(data, "；".join(parts))
+    elif inconclusive and forbid_pt is not None:
+        parts.append("⚠ 图层查询被截断，无法排除短路风险")
+
+    v_status: Optional[str] = None
+    if short_detected is True or connected is False:
+        v_status = "failed"
+    elif inconclusive:
+        v_status = "incomplete"
+    elif connected is True and short_detected is not True:
+        v_status = "passed"
+    summary_txt = "；".join(parts)
+    return ToolResult.success(data, summary_txt, verify_status=v_status, verify_summary=summary_txt if v_status else "")
 
 
 def register_tools(reg: ToolRegistry) -> None:

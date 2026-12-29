@@ -48,7 +48,7 @@ _LEXICON_PATTERNS = (
 
 # Explicit durable preference / workflow rule statements.
 _EXPLICIT_RULE_RE = re.compile(
-    r"(?:以后|往后|记住|请记住|默认|永远|每次)[：:，,\s]*(.{6,180})"
+    r"(?:以后|往后|从现在起|记住|请记住|默认|永远|每次|统一)[：:，,\s]*(.{5,180})"
 )
 
 _LAYER_SPEC_RE = re.compile(r"\b\d{1,4}\s*/\s*\d{1,4}\b")
@@ -259,24 +259,32 @@ def detect_repeated_workflow_skill(
     recent_episodes: list[dict[str, Any]],
     memory_store: MemoryStore,
 ) -> Optional[SkillProposal]:
-    """Propose a declarative Markdown Skill when a composite layout workflow succeeds >= 2 times."""
+    """Propose a declarative Markdown Skill ONLY after >= 2 consecutive verified-passed runs."""
     sig = (episode.workflow_signature or "").strip()
-    if not sig or episode.writes_count <= 0 or episode.undone or episode.verify_status == "failed":
+    if not sig or episode.writes_count <= 0 or episode.undone or episode.verify_status != "passed":
         return None
     parts = [p for p in sig.split("+") if p]
     if len(parts) < 2:
         return None
 
-    matches = [
+    # Walk matching-signature write episodes from newest backwards: require an UNBROKEN consecutive streak
+    # of verified-passed, non-undone executions (rejecting success -> fail -> success and unverified 'none' runs!)
+    history = list(recent_episodes)
+    if not history or (episode.turn_id and history[-1].get("turn_id") != episode.turn_id):
+        history.append(episode.to_dict())
+    same_sig = [
         ep
-        for ep in recent_episodes
-        if ep.get("workflow_signature") == sig
-        and int(ep.get("writes_count") or 0) > 0
-        and not ep.get("undone")
-        and ep.get("verify_status") != "failed"
+        for ep in history
+        if ep.get("workflow_signature") == sig and int(ep.get("writes_count") or 0) > 0
     ]
-    if len(matches) < 2:
+    streak: list[dict[str, Any]] = []
+    for ep in reversed(same_sig):
+        if ep.get("undone") or ep.get("verify_status") != "passed":
+            break
+        streak.append(ep)
+    if len(streak) < 2:
         return None
+    matches = list(reversed(streak))
 
     slug = "workflow_" + "_".join(parts[:3]).lower()
     existing_skills = memory_store.list_custom_skills(tech_id=episode.tech_id)

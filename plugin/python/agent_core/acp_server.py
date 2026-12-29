@@ -70,6 +70,8 @@ class AcpAgentServer:
         self._reflect_cancel: Optional[threading.Event] = None
         self._recent_errors: list[str] = []
         self._last_doctor_report: dict[str, Any] = {}
+        self._turn_undo_stack: dict[str, list[dict[str, Any]]] = {}
+        self._session_drc_cache: dict[str, dict[str, Any]] = {}
 
     def _build_provider(self, override_profile: str = ""):
         if self.provider_kind == "ollama":
@@ -197,7 +199,8 @@ class AcpAgentServer:
         has_layout_key = ("layoutPath" in params) or ("layout_path" in params)
         if has_layout_key:
             raw = str(params.get("layoutPath") if "layoutPath" in params else params.get("layout_path") or "").strip()
-            self.store = self.store.rebind(raw)
+            raw_doc_id = str(params.get("docId") or params.get("doc_id") or "").strip() or None
+            self.store = self.store.rebind(raw, doc_id=raw_doc_id)
         if params.get("accessMode") or params.get("access_mode"):
             self.access_mode = mode_from_params(params)
         if params.get("reasoning_effort") not in (None, ""):
@@ -428,7 +431,7 @@ class AcpAgentServer:
 
             if method == "memory/clear_paste":
                 res = self.memory.clear_paste_cache()
-                self._send_result(req_id, {"ok": True, **res, "storage": self.memory.storage_stats()})
+                self._send_result(req_id, {**res, "storage": self.memory.storage_stats()})
                 return
 
             if method == "memory/purge":
@@ -630,22 +633,138 @@ class AcpAgentServer:
         threading.Thread(target=_reflect, name="agent-reflect", daemon=True).start()
 
     def _handle_revert_turn(self, req_id: Any, params: dict[str, Any]) -> None:
+        from agent_core.session_store import normalize_layout_path
+        from agent_core.tools.verify import execute_verified_edit_steps
+
         steps = max(1, min(30, int(params.get("steps") or 1)))
-        done = 0
-        try:
-            for _ in range(steps):
-                r = call_klink("edit.undo", {}) or {}
-                if r.get("undone") is False and not r.get("has_undo"):
+        turn_id = str(params.get("turnId") or params.get("turn_id") or "").strip()
+        req_layout = str(params.get("layoutPath") or params.get("layout_path") or "").strip()
+        expected_label = str(params.get("expectedUndoLabel") or params.get("expected_undo_label") or "").strip()
+
+        # 1. Verify active document still matches requested checkpoint document
+        live_layout = ""
+        if not os.environ.get("AGENT_CHANNEL_SKIP_KLINK"):
+            try:
+                li = call_klink("layout.info", {"verbosity": "summary"}, timeout=2.0) or {}
+                if isinstance(li, dict) and li.get("file"):
+                    live_layout = normalize_layout_path(str(li.get("file") or ""))
+            except Exception:
+                live_layout = ""
+        cur_layout = live_layout or normalize_layout_path(self.store.layout_path)
+        if req_layout:
+            norm_req = normalize_layout_path(req_layout)
+            if norm_req and cur_layout and norm_req.lower() != cur_layout.lower():
+                self._send_result(
+                    req_id,
+                    {
+                        "ok": False,
+                        "status": "blocked_layout_mismatch",
+                        "undone": 0,
+                        "requested": steps,
+                        "error": "当前活动文档已切换（当前：%s，目标：%s），已拦截撤回以防误撤其他版图。"
+                        % (Path(cur_layout).name if cur_layout != "unsaved" else cur_layout, Path(norm_req).name if norm_req != "unsaved" else norm_req),
+                    },
+                )
+                return
+
+        # 2. Verify target turn is still at the top of this document's tracked write stack
+        stack_key = self.store.project_id
+        doc_stack = self._turn_undo_stack.get(stack_key) or []
+        active_turns = [t for t in doc_stack if not t.get("reverted")]
+        tracked_entry: Optional[dict[str, Any]] = None
+        if turn_id and active_turns:
+            idx_match = -1
+            for i, rec in enumerate(active_turns):
+                if rec.get("turn_id") == turn_id:
+                    idx_match = i
+                    tracked_entry = rec
                     break
-                done += 1
-            if done > 0:
-                try:
-                    self.memory.mark_last_episode_undone(self.store.project_id)
-                except Exception:
-                    pass
-            self._send_result(req_id, {"ok": True, "undone": done, "requested": steps})
-        except Exception as exc:
-            self._send_result(req_id, {"ok": False, "error": str(exc), "undone": done})
+            if idx_match != -1 and idx_match < len(active_turns) - 1:
+                blocking = [str(r.get("turn_id") or "") for r in active_turns[idx_match + 1 :]]
+                self._send_result(
+                    req_id,
+                    {
+                        "ok": False,
+                        "status": "blocked_not_latest",
+                        "undone": 0,
+                        "requested": steps,
+                        "blockingTurns": blocking,
+                        "error": "该轮之后已有 %d 轮更新的版图改动（%s），不能跳过后续改动直接撤回旧轮；请先从最新轮次依次撤回。"
+                        % (len(blocking), ", ".join(blocking)),
+                    },
+                )
+                return
+            if not expected_label and tracked_entry is not None:
+                expected_label = str(tracked_entry.get("undo_top_label") or "")
+
+        # 3. Inspect KLayout's live undo stack top before popping to detect manual edits or empty stack
+        try:
+            st = call_klink("edit.status", {}, timeout=3.0)
+        except Exception:
+            st = None
+        if isinstance(st, dict):
+            if st.get("has_undo") is False:
+                self._send_result(
+                    req_id,
+                    {
+                        "ok": False,
+                        "status": "noop",
+                        "undone": 0,
+                        "requested": steps,
+                        "error": "当前 KLayout 撤销栈为空，未能撤回任何操作（0/%d 步）。" % steps,
+                    },
+                )
+                return
+            cur_top_label = str(st.get("undo_label") or "").strip()
+            if expected_label and cur_top_label and cur_top_label != expected_label:
+                self._send_result(
+                    req_id,
+                    {
+                        "ok": False,
+                        "status": "blocked_manual_edit",
+                        "undone": 0,
+                        "requested": steps,
+                        "expectedUndoLabel": expected_label,
+                        "currentUndoLabel": cur_top_label,
+                        "error": "检测到本轮之后存在新的画布操作（当前栈顶：「%s」，预期：「%s」），已拦截撤回以防误撤后续手工编辑。"
+                        % (cur_top_label, expected_label),
+                    },
+                )
+                return
+
+        # 4. Execute verified undo steps via KLink before/after receipt
+        res = execute_verified_edit_steps(call_klink, "undo", steps, timeout=10.0)
+        done = int(res.get("done") or 0)
+        status = str(res.get("status") or "error")
+        ok = bool(res.get("ok")) and done == steps
+
+        if ok:
+            if tracked_entry is not None:
+                tracked_entry["reverted"] = True
+            elif active_turns and not turn_id:
+                active_turns[-1]["reverted"] = True
+            try:
+                self.memory.mark_last_episode_undone(self.store.project_id, turn_id=turn_id)
+            except Exception:
+                pass
+            self._send_result(
+                req_id,
+                {"ok": True, "status": "completed", "undone": done, "requested": steps, "turnId": turn_id},
+            )
+            return
+
+        err_msg = str(res.get("error") or "")
+        if not err_msg:
+            if status == "partial":
+                err_msg = "仅实际撤回 %d/%d 步（撤销栈已耗尽），请核对画布几何状态。" % (done, steps)
+            elif status == "noop":
+                err_msg = "未能撤回任何步骤（实际 0/%d 步，撤销栈为空或未变化）。" % steps
+            else:
+                err_msg = "撤回未完成（状态：%s，已确认 %d/%d 步）。" % (status, done, steps)
+        self._send_result(
+            req_id,
+            {"ok": False, "status": status, "undone": done, "requested": steps, "error": err_msg},
+        )
 
     def _handle_focus_bbox(self, req_id: Any, params: dict[str, Any]) -> None:
         bb = params.get("bbox_um")
@@ -720,6 +839,7 @@ class AcpAgentServer:
                     ask_user=lambda p: self._ask_user(p, cancel_ev),
                     memory_store=self.memory,
                     vision_critic_fn=self._build_vision_critic_fn(),
+                    session_state=self._session_drc_cache,
                 )
                 out = harness.run_turn(
                     user_text,
@@ -729,6 +849,17 @@ class AcpAgentServer:
                     cancel_event=cancel_ev,
                 )
                 self.store = harness.store
+                cp = out.get("checkpoint") or {}
+                if int(cp.get("writes_count") or 0) > 0 or int(cp.get("undo_steps") or 0) > 0:
+                    self._turn_undo_stack.setdefault(self.store.project_id, []).append(
+                        {
+                            "turn_id": str(cp.get("turn_id") or ""),
+                            "layout_path": str(cp.get("layout_path") or self.store.layout_path),
+                            "undo_steps": int(cp.get("undo_steps") or 1),
+                            "undo_top_label": str(cp.get("undo_top_label") or ""),
+                            "reverted": False,
+                        }
+                    )
                 tinfo = out.get("tech_info") or {}
                 if tinfo.get("tech_id"):
                     self.current_tech_id = str(tinfo["tech_id"])

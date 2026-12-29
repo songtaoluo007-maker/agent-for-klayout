@@ -83,18 +83,24 @@ def _handle_tapeout_audit(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
 
     dbu = float(info.get("dbu") or ctx.dbu or 0.001)
     all_lds = _extract_layout_lds(info)
+    layer_list_err = ""
     try:
-        ll = ctx.call_klink("layer.list", {}, 3.0) or {}
+        ll = ctx.call_klink("layer.list", {}, 3.0)
         if isinstance(ll, dict) and isinstance(ll.get("layers"), list):
             for ld in _extract_layout_lds(ll):
                 if ld not in all_lds:
                     all_lds.append(ld)
-    except Exception:
-        pass
+        elif ll is None:
+            layer_list_err = "layer.list 返回为空"
+    except Exception as exc:
+        layer_list_err = str(exc)
 
     raw_layers = args.get("layers")
     if isinstance(raw_layers, list) and raw_layers:
-        target_lds = [_resolve_ld_str(x, ctx) for x in raw_layers]
+        try:
+            target_lds = [_resolve_ld_str(x, ctx) for x in raw_layers]
+        except ValueError as exc:
+            return ToolResult.failure(str(exc))
     else:
         target_lds = [ld for ld in all_lds if ld not in RESERVED_KLINK_LAYERS][:12]
 
@@ -107,12 +113,26 @@ def _handle_tapeout_audit(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         for ld in all_lds
         if ld in RESERVED_KLINK_LAYERS
     ]
-    if leaked:
+    if layer_list_err and not leaked:
+        checks.append(
+            {
+                "id": "reserved_leaks",
+                "title": "保留/辅助标记层泄露检查",
+                "status": "incomplete",
+                "coverage": "incomplete",
+                "error": layer_list_err,
+                "count": 0,
+                "leaks": [],
+                "detail": "layer.list 查询失败（%s），无法确认不存在 999/x 或 900/0 保留标记层残留。" % layer_list_err,
+            }
+        )
+    elif leaked:
         checks.append(
             {
                 "id": "reserved_leaks",
                 "title": "保留/辅助标记层泄露检查",
                 "status": "warning",
+                "coverage": "full" if not layer_list_err else "partial",
                 "count": len(leaked),
                 "leaks": leaked,
                 "detail": "检测到 %d 个 klink 辅助标记层（%s），交付前务必使用 save_layout(allowlist_layers=...) 洁净导出。"
@@ -125,6 +145,7 @@ def _handle_tapeout_audit(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
                 "id": "reserved_leaks",
                 "title": "保留/辅助标记层泄露检查",
                 "status": "passed",
+                "coverage": "full",
                 "count": 0,
                 "leaks": [],
                 "detail": "未发现 999/x 或 900/0 辅助标记层残留。",
@@ -136,36 +157,73 @@ def _handle_tapeout_audit(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     empty_cells: list[str] = []
     top_cells: list[str] = list(info.get("top_cells") or [])
     total_cells = 0
+    scanned_cells = 0
+    cell_list_err = ""
+    cell_list_truncated = False
     try:
-        cl = ctx.call_klink("cell.list", {"with_bbox": True, "limit": 2000}, 5.0) or {}
-        cells_list = cl.get("cells") or []
-        total_cells = int(cl.get("total") or len(cells_list))
-        top_from_list: list[str] = []
-        for c in cells_list:
-            if not isinstance(c, dict):
-                continue
-            cname = str(c.get("name") or "")
-            if c.get("is_top") and cname:
-                top_from_list.append(cname)
-            if c.get("is_proxy") and cname:
-                pcell_proxies.append(cname)
-            if c.get("bbox_dbu") is None and cname and not c.get("is_proxy"):
-                empty_cells.append(cname)
-        if top_from_list:
-            top_cells = top_from_list
-    except Exception:
-        pass
+        cl = ctx.call_klink("cell.list", {"with_bbox": True, "limit": 2000}, 5.0)
+        if not isinstance(cl, dict) or not isinstance(cl.get("cells"), list):
+            cell_list_err = "cell.list 未返回有效单元列表"
+        else:
+            cells_list = cl.get("cells") or []
+            scanned_cells = len(cells_list)
+            total_cells = int(cl.get("total") or scanned_cells)
+            if total_cells > scanned_cells or bool(cl.get("truncated")):
+                cell_list_truncated = True
+            top_from_list: list[str] = []
+            for c in cells_list:
+                if not isinstance(c, dict):
+                    continue
+                cname = str(c.get("name") or "")
+                if c.get("is_top") and cname:
+                    top_from_list.append(cname)
+                if c.get("is_proxy") and cname:
+                    pcell_proxies.append(cname)
+                if c.get("bbox_dbu") is None and cname and not c.get("is_proxy"):
+                    empty_cells.append(cname)
+            if top_from_list:
+                top_cells = top_from_list
+    except Exception as exc:
+        cell_list_err = str(exc)
 
-    if pcell_proxies:
+    if cell_list_err:
+        checks.append(
+            {
+                "id": "unflattened_pcells",
+                "title": "动态 PCell 静态固化检查",
+                "status": "incomplete",
+                "coverage": "incomplete",
+                "error": cell_list_err,
+                "count": 0,
+                "proxy_cells": [],
+                "detail": "cell.list 查询失败（%s），无法确认是否存在未固化 PCell 代理。" % cell_list_err,
+            }
+        )
+    elif pcell_proxies:
         checks.append(
             {
                 "id": "unflattened_pcells",
                 "title": "动态 PCell 静态固化检查",
                 "status": "warning",
+                "coverage": "partial" if cell_list_truncated else "full",
                 "count": len(pcell_proxies),
                 "proxy_cells": pcell_proxies[:20],
-                "detail": "发现 %d 个未固化的动态 PCell 代理单元（%s），流片前建议固化为静态多边形。"
-                % (len(pcell_proxies), ", ".join(pcell_proxies[:5])),
+                "detail": "发现 %d 个未固化的动态 PCell 代理单元（%s）%s，流片前建议固化为静态多边形。"
+                % (len(pcell_proxies), ", ".join(pcell_proxies[:5]), ("（仅扫描 %d/%d 单元）" % (scanned_cells, total_cells)) if cell_list_truncated else ""),
+            }
+        )
+    elif cell_list_truncated:
+        checks.append(
+            {
+                "id": "unflattened_pcells",
+                "title": "动态 PCell 静态固化检查",
+                "status": "incomplete",
+                "coverage": "sampled",
+                "scanned_cells": scanned_cells,
+                "total_cells": total_cells,
+                "count": 0,
+                "proxy_cells": [],
+                "detail": "单元总数 %d 超出单次扫描上限 %d（抽检未见代理单元，但不能判为全片通过）。" % (total_cells, scanned_cells),
             }
         )
     else:
@@ -174,9 +232,10 @@ def _handle_tapeout_audit(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
                 "id": "unflattened_pcells",
                 "title": "动态 PCell 静态固化检查",
                 "status": "passed",
+                "coverage": "full",
                 "count": 0,
                 "proxy_cells": [],
-                "detail": "未发现未固化的动态 PCell 代理单元。",
+                "detail": "已全量扫描 %d 个单元，未发现未固化的动态 PCell 代理单元。" % scanned_cells,
             }
         )
 
@@ -185,17 +244,62 @@ def _handle_tapeout_audit(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         hygiene_warns.append("存在 %d 个顶层单元（%s），洁净导出时建议显式指定 cells=['%s']" % (len(top_cells), ", ".join(top_cells[:5]), cell))
     if empty_cells:
         hygiene_warns.append("发现 %d 个空单元（%s）" % (len(empty_cells), ", ".join(empty_cells[:5])))
-    checks.append(
-        {
-            "id": "cell_hygiene",
-            "title": "单元层次与空单元检查",
-            "status": "warning" if hygiene_warns else "passed",
-            "cells_total": total_cells,
-            "top_cells": top_cells[:20],
-            "empty_cells": empty_cells[:20],
-            "detail": "；".join(hygiene_warns) if hygiene_warns else "单顶层单元结构清晰（共 %d 个单元，无空单元）。" % total_cells,
-        }
-    )
+    if cell_list_err:
+        checks.append(
+            {
+                "id": "cell_hygiene",
+                "title": "单元层次与空单元检查",
+                "status": "incomplete",
+                "coverage": "incomplete",
+                "error": cell_list_err,
+                "cells_total": total_cells,
+                "top_cells": top_cells[:20],
+                "empty_cells": [],
+                "detail": "cell.list 查询失败（%s），无法核验空单元与完整层次。" % cell_list_err,
+            }
+        )
+    elif hygiene_warns:
+        checks.append(
+            {
+                "id": "cell_hygiene",
+                "title": "单元层次与空单元检查",
+                "status": "warning",
+                "coverage": "partial" if cell_list_truncated else "full",
+                "cells_total": total_cells,
+                "scanned_cells": scanned_cells,
+                "top_cells": top_cells[:20],
+                "empty_cells": empty_cells[:20],
+                "detail": "；".join(hygiene_warns),
+            }
+        )
+    elif cell_list_truncated:
+        checks.append(
+            {
+                "id": "cell_hygiene",
+                "title": "单元层次与空单元检查",
+                "status": "incomplete",
+                "coverage": "sampled",
+                "cells_total": total_cells,
+                "scanned_cells": scanned_cells,
+                "top_cells": top_cells[:20],
+                "empty_cells": [],
+                "detail": "单元总数 %d 超过单次扫描上限 %d，空单元与顶层卫生仅完成抽检，未全片覆盖。" % (total_cells, scanned_cells),
+            }
+        )
+    else:
+        checks.append(
+            {
+                "id": "cell_hygiene",
+                "title": "单元层次与空单元检查",
+                "status": "passed",
+                "coverage": "full",
+                "cells_total": total_cells,
+                "scanned_cells": scanned_cells,
+                "top_cells": top_cells[:20],
+                "empty_cells": [],
+                "detail": "单顶层单元结构清晰（全量扫描 %d 个单元，无空单元）。" % total_cells,
+            }
+        )
 
     # 4. Manufacturing grid alignment check (actual shape bbox_dbu & points_dbu)
     mfg_grid_um = float(args.get("mfg_grid_um") or dbu)
@@ -204,15 +308,24 @@ def _handle_tapeout_audit(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     grid_dbu = max(1, int(round(mfg_grid_um / dbu))) if dbu > 0 else 1
     limit_per_layer = max(20, min(1000, int(args.get("shape_limit_per_layer") or 300)))
     off_grid_hits: list[dict[str, Any]] = []
+    off_grid_sampled_layers: list[str] = []
+    off_grid_errors: list[str] = []
     checked_shapes = 0
     if grid_dbu > 1 and target_lds:
         for ld in target_lds:
             try:
-                sq = ctx.call_klink("shape.query", {"cell": cell, "layers": [ld], "limit": limit_per_layer}, 5.0) or {}
-            except Exception:
+                sq = ctx.call_klink("shape.query", {"cell": cell, "layers": [ld], "limit": limit_per_layer}, 5.0)
+                if not isinstance(sq, dict):
+                    off_grid_errors.append("%s: shape.query 返回为空" % ld)
+                    continue
+            except Exception as exc:
+                off_grid_errors.append("%s: %s" % (ld, exc))
                 continue
             shapes = sq.get("shapes") or []
             checked_shapes += len(shapes)
+            total_in_layer = int(sq.get("total") or len(shapes))
+            if bool(sq.get("truncated")) or total_in_layer > len(shapes):
+                off_grid_sampled_layers.append("%s(%d/%d)" % (_ld_label(ld, ctx), len(shapes), total_in_layer))
             bad_bbs: list[list[float]] = []
             for sh in shapes:
                 if isinstance(sh, dict) and _shape_off_grid(sh, grid_dbu):
@@ -224,20 +337,38 @@ def _handle_tapeout_audit(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
                             highlight_boxes.append(bb_um)
             if bad_bbs:
                 off_grid_hits.append({"layer": _ld_label(ld, ctx), "count": len(bad_bbs), "sample_bboxes_um": bad_bbs[:5]})
+        if off_grid_hits:
+            og_status = "failed"
+            og_cov = "partial" if (off_grid_sampled_layers or off_grid_errors) else "full"
+            og_detail = "检出 %d 个图层存在偏离 %.4f µm 制造网格的图形。" % (len(off_grid_hits), mfg_grid_um)
+        elif off_grid_errors:
+            og_status = "incomplete"
+            og_cov = "incomplete"
+            og_detail = "部分图层网格查询失败（%s），无法确认全片无离网图形。" % "；".join(off_grid_errors[:4])
+        elif off_grid_sampled_layers:
+            og_status = "incomplete"
+            og_cov = "sampled"
+            og_detail = "抽检 %d 个图形未见离网，但以下图层超出抽样上限未全量覆盖：%s（不能判为全片通过）。" % (
+                checked_shapes,
+                ", ".join(off_grid_sampled_layers[:6]),
+            )
+        else:
+            og_status = "passed"
+            og_cov = "full"
+            og_detail = "全量检查 %d 个图形全部严格落在 %.4f µm 制造网格上。" % (checked_shapes, mfg_grid_um)
         checks.append(
             {
                 "id": "off_grid",
                 "title": "制造网格对齐检查",
-                "status": "failed" if off_grid_hits else "passed",
+                "status": og_status,
+                "coverage": og_cov,
                 "mfg_grid_um": mfg_grid_um,
                 "grid_dbu": grid_dbu,
                 "checked_shapes": checked_shapes,
                 "off_grid_layers": off_grid_hits,
-                "detail": (
-                    "检出 %d 个图层存在偏离 %.4f µm 制造网格的图形。" % (len(off_grid_hits), mfg_grid_um)
-                    if off_grid_hits
-                    else "抽检 %d 个图形全部严格落在 %.4f µm 制造网格上。" % (checked_shapes, mfg_grid_um)
-                ),
+                "sampled_layers": off_grid_sampled_layers,
+                "errors": off_grid_errors,
+                "detail": og_detail,
             }
         )
     else:
@@ -246,6 +377,7 @@ def _handle_tapeout_audit(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
                 "id": "off_grid",
                 "title": "制造网格对齐检查",
                 "status": "passed",
+                "coverage": "full",
                 "mfg_grid_um": mfg_grid_um,
                 "grid_dbu": 1,
                 "checked_shapes": 0,
@@ -263,19 +395,27 @@ def _handle_tapeout_audit(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
             lo, hi = float(v[0]), float(v[1])
             if hi > 1.0:
                 lo, hi = lo / 100.0, hi / 100.0
-            norm_bounds[_resolve_ld_str(k, ctx)] = (lo, hi)
+            try:
+                norm_bounds[_resolve_ld_str(k, ctx)] = (lo, hi)
+            except ValueError as exc:
+                return ToolResult.failure(str(exc))
 
     window_um = args.get("window_um")
     density_rows: list[dict[str, Any]] = []
     density_failures: list[str] = []
+    density_errors: list[str] = []
     if bool(args.get("check_density", True)) and target_lds:
         for ld in target_lds:
             dp: dict[str, Any] = {"cell": cell, "layer": ld}
             if isinstance(window_um, (list, tuple)) and len(window_um) == 4:
                 dp["window_um"] = [float(v) for v in window_um]
             try:
-                dres = ctx.call_klink("geometry.density", dp, 8.0) or {}
-            except Exception:
+                dres = ctx.call_klink("geometry.density", dp, 8.0)
+                if not isinstance(dres, dict) or dres.get("density") is None:
+                    density_errors.append("%s: 未返回有效密度值" % _ld_label(ld, ctx))
+                    continue
+            except Exception as exc:
+                density_errors.append("%s: %s" % (_ld_label(ld, ctx), exc))
                 continue
             dens = float(dres.get("density") or 0.0)
             row: dict[str, Any] = {
@@ -296,17 +436,24 @@ def _handle_tapeout_audit(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
             else:
                 row["status"] = "info"
             density_rows.append(row)
+        if density_failures:
+            d_status = "failed"
+            d_detail = "密度越界：%s" % "；".join(density_failures)
+        elif density_errors:
+            d_status = "incomplete"
+            d_detail = "部分图层密度计算失败（%s），未完成全部统计。" % "；".join(density_errors[:4])
+        else:
+            d_status = "passed"
+            d_detail = "已统计 %d 个图层的真实覆盖密度（未提供 density_bounds 时仅如实汇报，不编造代工厂上下限）。" % len(density_rows)
         checks.append(
             {
                 "id": "layer_density",
                 "title": "逐层金属/图形密度报告",
-                "status": "failed" if density_failures else "passed",
+                "status": d_status,
+                "coverage": "incomplete" if density_errors else "full",
                 "layers": density_rows,
-                "detail": (
-                    "密度越界：%s" % "；".join(density_failures)
-                    if density_failures
-                    else "已统计 %d 个图层的真实覆盖密度（未提供 density_bounds 时仅如实汇报，不编造代工厂上下限）。" % len(density_rows)
-                ),
+                "errors": density_errors,
+                "detail": d_detail,
             }
         )
 
@@ -329,6 +476,7 @@ def _handle_tapeout_audit(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
                     "id": "golden_xor",
                     "title": "Golden 单元 XOR 回归对比",
                     "status": "passed" if eq else "warning",
+                    "coverage": "full",
                     "golden_cell": golden_cell,
                     "equal": eq,
                     "layers_differing": int(xres.get("layers_differing") or 0),
@@ -345,8 +493,9 @@ def _handle_tapeout_audit(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
                 {
                     "id": "golden_xor",
                     "title": "Golden 单元 XOR 回归对比",
-                    "status": "warning",
-                    "detail": "XOR 对比失败：%s" % exc,
+                    "status": "incomplete",
+                    "coverage": "incomplete",
+                    "detail": "XOR 对比失败（未完成）：%s" % exc,
                 }
             )
 
@@ -362,22 +511,35 @@ def _handle_tapeout_audit(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     statuses = [c["status"] for c in checks]
     if "failed" in statuses:
         overall = "failed"
+    elif "incomplete" in statuses:
+        overall = "incomplete"
     elif "warning" in statuses:
         overall = "warning"
     else:
         overall = "passed"
 
     n_fail = statuses.count("failed")
+    n_inc = statuses.count("incomplete")
     n_warn = statuses.count("warning")
     n_pass = statuses.count("passed")
-    summary = "流片前体检完成（单元 %s）：%d 通过 / %d 警告 / %d 失败" % (cell, n_pass, n_warn, n_fail)
+    cov_values = [str(c.get("coverage") or "full") for c in checks]
+    if "incomplete" in cov_values:
+        overall_coverage = "incomplete"
+    elif "sampled" in cov_values:
+        overall_coverage = "sampled"
+    else:
+        overall_coverage = "full"
+
+    summary = "流片前体检完成（单元 %s）：%d 通过 / %d 警告 / %d 未完成(抽检) / %d 失败" % (cell, n_pass, n_warn, n_inc, n_fail)
     return ToolResult.success(
         {
-            "ok": overall != "failed",
+            "ok": overall in ("passed", "warning"),
+            "complete": n_inc == 0,
+            "coverage": overall_coverage,
             "status": overall,
             "cell": cell,
             "dbu": dbu,
-            "summary_counts": {"passed": n_pass, "warning": n_warn, "failed": n_fail},
+            "summary_counts": {"passed": n_pass, "warning": n_warn, "incomplete": n_inc, "failed": n_fail},
             "checks": checks,
         },
         summary,

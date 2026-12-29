@@ -226,11 +226,19 @@ def gen_guard_ring(params: dict[str, Any], dbu: float = 0.001, ctx: Optional[Too
         vl, vd = resolve_layer_spec(via_layer_raw, ctx=ctx, default=(3, 0))
         via_size = float(params.get("via_size_um", max(0.5, min(width * 0.4, 2.0))))
         via_pitch = float(params.get("via_pitch_um", via_size * 2.0))
-        via_enc = float(params.get("via_enclosure_um", max(0.2, (width - via_size) / 2.0)))
+        via_enc = float(params.get("via_enclosure_um", max(0.0, (width - via_size) / 2.0)))
         layers.add("%d/%d" % (vl, vd))
+        total_vias = 0
         for sb in strips:
             sub = _fill_vias_in_box(sb, via_size, via_pitch, via_enc, vl, vd, dbu)
+            total_vias += len(sub)
             items.extend(sub)
+        if total_vias == 0:
+            raise ValueError(
+                "护环宽度 %.3f µm 无法容纳所要求的过孔（via_size=%.3f µm，via_enclosure=%.3f µm，实际可放 0 颗）；"
+                "请增大 ring_width_um 或缩小 via_size_um / via_enclosure_um。"
+                % (width, via_size, via_enc)
+            )
 
     return ParametricOutput(
         items=items,
@@ -591,6 +599,56 @@ GENERATORS = {
 }
 
 
+def _expand_placed_bbox(
+    base_bbox: list[float],
+    place_at_um: Optional[Any],
+    array_spec: Optional[Any],
+    dbu: float,
+) -> list[float]:
+    """Compute exact parent-space bounding box accounting for `place_at_um` translation and `array` expansion."""
+    px = float(place_at_um[0]) if isinstance(place_at_um, (list, tuple)) and len(place_at_um) >= 2 else 0.0
+    py = float(place_at_um[1]) if isinstance(place_at_um, (list, tuple)) and len(place_at_um) >= 2 else 0.0
+    l0 = float(base_bbox[0]) + px
+    b0 = float(base_bbox[1]) + py
+    r0 = float(base_bbox[2]) + px
+    t0 = float(base_bbox[3]) + py
+
+    if not isinstance(array_spec, dict) or not array_spec:
+        return [snap_um(l0, dbu), snap_um(b0, dbu), snap_um(r0, dbu), snap_um(t0, dbu)]
+
+    # Support both {na, nb, a_um, b_um} and {rows, cols, pitch_x_um, pitch_y_um}
+    if "na" in array_spec or "nb" in array_spec:
+        na = max(1, int(array_spec.get("na") or 1))
+        nb = max(1, int(array_spec.get("nb") or 1))
+        a = array_spec.get("a_um") or [0.0, 0.0]
+        b = array_spec.get("b_um") or [0.0, 0.0]
+        ax, ay = float(a[0]), float(a[1])
+        bx, by = float(b[0]), float(b[1])
+    else:
+        cols = max(1, int(array_spec.get("cols") or 1))
+        rows = max(1, int(array_spec.get("rows") or 1))
+        pitch_x = float(array_spec.get("pitch_x_um") if array_spec.get("pitch_x_um") is not None else array_spec.get("pitch_um") or 0.0)
+        pitch_y = float(array_spec.get("pitch_y_um") if array_spec.get("pitch_y_um") is not None else array_spec.get("pitch_um") or 0.0)
+        na, nb = cols, rows
+        ax, ay = pitch_x, 0.0
+        bx, by = 0.0, pitch_y
+
+    corners_x: list[float] = []
+    corners_y: list[float] = []
+    for ia in (0, na - 1):
+        for ib in (0, nb - 1):
+            dx = ia * ax + ib * bx
+            dy = ia * ay + ib * by
+            corners_x.extend([l0 + dx, r0 + dx])
+            corners_y.extend([b0 + dy, t0 + dy])
+    return [
+        snap_um(min(corners_x), dbu),
+        snap_um(min(corners_y), dbu),
+        snap_um(max(corners_x), dbu),
+        snap_um(max(corners_y), dbu),
+    ]
+
+
 def _preview_parametric(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
     kind = str(args.get("primitive") or "").strip().lower()
     gen = GENERATORS.get(kind)
@@ -601,12 +659,17 @@ def _preview_parametric(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
     except Exception as exc:
         return {"summary": "参数化原语 %s 参数预检失败：%s" % (kind, exc)}
     target_cell = str(args.get("cell_name") or args.get("cell") or ctx.active_cell or "当前单元")
+    preview_bb = (
+        _expand_placed_bbox(out.bbox_um, args.get("place_at_um"), args.get("array"), ctx.dbu)
+        if str(args.get("cell_name") or "").strip()
+        else out.bbox_um
+    )
     return {
         "summary": "%s → 单元 %s（图层 %s）" % (out.summary, target_cell, ", ".join(out.layers)),
         "affected_cell": target_cell,
         "affected_layers": out.layers,
         "shape_count": len(out.items),
-        "preview_bbox_um": out.bbox_um,
+        "preview_bbox_um": preview_bb,
     }
 
 
@@ -658,12 +721,7 @@ def _handle_draw_parametric(args: dict[str, Any], ctx: ToolContext) -> ToolResul
             ctx.call_klink("instance.insert", inst_params)
             undo_steps += 1
         target_written_cell = actual_name
-        final_bbox = [
-            snap_um(out.bbox_um[0] + float(place_pos[0]), dbu),
-            snap_um(out.bbox_um[1] + float(place_pos[1]), dbu),
-            snap_um(out.bbox_um[2] + float(place_pos[0]), dbu),
-            snap_um(out.bbox_um[3] + float(place_pos[1]), dbu),
-        ]
+        final_bbox = _expand_placed_bbox(out.bbox_um, place_pos, args.get("array"), dbu)
     else:
         if not parent_cell:
             return ToolResult.failure("当前没有活动的顶层单元，无法写入。请先打开或新建版图。")

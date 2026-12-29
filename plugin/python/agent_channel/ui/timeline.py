@@ -612,8 +612,8 @@ def update_timeline_row(row: dict[str, Any], block: dict[str, Any], max_width: i
             head_txt = "✕  已写入 %d 处，但自检发现问题" % writes
             css = "QFrame#checkpointCard { background:#FEF2F2; border:1px solid #FECACA; border-radius:12px; }"
             h_color = "#991B1B"
-        elif v_status == "warning":
-            head_txt = "⚠  已写入 %d 处（含提示，未存盘）" % writes
+        elif v_status in ("warning", "incomplete"):
+            head_txt = "⚠  已写入 %d 处（%s，未存盘）" % (writes, "检查未完成/抽检" if v_status == "incomplete" else "含提示")
             css = "QFrame#checkpointCard { background:#FFFBEB; border:1px solid #FDE68A; border-radius:12px; }"
             h_color = "#92400E"
         elif v_status == "passed":
@@ -637,6 +637,9 @@ def update_timeline_row(row: dict[str, Any], block: dict[str, Any], max_width: i
             meta_bits.append("涉及图层：" + ", ".join(str(l) for l in layers[:6]))
         if block.get("verify_summary"):
             meta_bits.append(str(block["verify_summary"]))
+        stale_reason = str(block.get("stale_reason") or "").strip()
+        if stale_reason and not reverted:
+            meta_bits.append("撤回已锁定：" + stale_reason)
         row["meta"].setText(" · ".join(meta_bits) if meta_bits else "所有改动仅在内存画布中，未覆盖磁盘文件")
         row["meta"].setWordWrap(True)
         try:
@@ -648,8 +651,16 @@ def update_timeline_row(row: dict[str, Any], block: dict[str, Any], max_width: i
         has_bb = isinstance(block.get("target_bbox_um"), list) and len(block["target_bbox_um"]) == 4
         row["btn_focus"].setVisible(has_bb and not reverted)
         row["btn_revert"].setVisible(undo_steps > 0)
-        row["btn_revert"].setEnabled(not reverted)
-        row["btn_revert"].setText("已撤回" if reverted else ("撤回本轮 (%d步)" % undo_steps))
+        can_revert = (not reverted) and (not stale_reason)
+        row["btn_revert"].setEnabled(can_revert)
+        if reverted:
+            row["btn_revert"].setText("已撤回")
+        elif stale_reason:
+            row["btn_revert"].setText("已有新改动（不可直撤）")
+            row["btn_revert"].setToolTip(stale_reason)
+        else:
+            row["btn_revert"].setText("撤回本轮 (%d步)" % undo_steps)
+            row["btn_revert"].setToolTip("仅撤回当前栈顶的本轮改动")
 
     elif kind == "memory_used":
         items = block.get("items") or []

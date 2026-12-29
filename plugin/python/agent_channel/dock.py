@@ -1474,19 +1474,48 @@ class AgentChannelWidget(pya.QWidget):
     def _revert_checkpoint(self, block_id: str) -> None:
         for idx, blk in enumerate(self._blocks):
             if str(blk.get("id") or "") == block_id and not blk.get("reverted"):
+                if blk.get("stale_reason"):
+                    self._append_block({"kind": "error", "text": "无法直接撤回该历史轮次：%s" % blk["stale_reason"], "retry": False})
+                    return
                 steps = int(blk.get("undo_steps") or 1)
+                turn_id = str(blk.get("turn_id") or "")
+                layout_p = str(blk.get("layout_path") or _pya_layout_path() or self.client.layout_path or "")
+                exp_label = str(blk.get("undo_top_label") or "")
 
-                def _done(msg: dict, b=blk, i=idx) -> None:
+                def _done(msg: dict, b=blk, i=idx, req_steps=steps) -> None:
                     res = (msg or {}).get("result") or {}
-                    if res.get("ok"):
+                    undone = int(res.get("undone", 0) if res.get("undone") is not None else 0)
+                    st = str(res.get("status") or ("completed" if res.get("ok") else "error"))
+                    if res.get("ok") and undone == req_steps and undone > 0:
                         b["reverted"] = True
+                        b["stale_reason"] = ""
                         if i < len(self._row_widgets):
                             update_timeline_row(self._row_widgets[i], b, self._feed_width())
-                        self._append_block({"kind": "sys", "text": "已一键撤回本轮 %d 步版图改动" % int(res.get("undone") or steps)})
+                        # Re-enable the immediately preceding un-reverted checkpoint if it was only shadowed by this turn
+                        for prev_i in range(i - 1, -1, -1):
+                            pb = self._blocks[prev_i]
+                            if pb.get("kind") == "checkpoint" and not pb.get("reverted"):
+                                if pb.get("stale_reason"):
+                                    pb["stale_reason"] = ""
+                                    if prev_i < len(self._row_widgets):
+                                        update_timeline_row(self._row_widgets[prev_i], pb, self._feed_width())
+                                break
+                        self._append_block({"kind": "sys", "text": "已核实撤回本轮 %d 步版图改动" % undone})
                     else:
-                        self._append_block({"kind": "error", "text": "撤回失败：%s" % res.get("error", "未知错误"), "retry": False})
+                        if st.startswith("blocked_"):
+                            b["stale_reason"] = str(res.get("error") or "该轮已不在撤销栈顶")
+                            if i < len(self._row_widgets):
+                                update_timeline_row(self._row_widgets[i], b, self._feed_width())
+                        err_txt = str(res.get("error") or ("撤回未完成（实际 %d/%d 步）" % (undone, req_steps)))
+                        self._append_block({"kind": "error", "text": "撤回未完成：%s" % err_txt, "retry": False})
 
-                self.client.revert_turn(steps, _done)
+                self.client.revert_turn(
+                    steps,
+                    _done,
+                    turn_id=turn_id,
+                    layout_path=layout_p,
+                    expected_undo_label=exp_label,
+                )
                 return
 
     def _show_feed(self) -> None:
@@ -1860,6 +1889,13 @@ class AgentChannelWidget(pya.QWidget):
 
         if kind == "turn_checkpoint" and isinstance(payload, dict):
             self._agent_open = False
+            # Any earlier un-reverted checkpoint is no longer at the top of KLayout's linear undo stack!
+            if int(payload.get("writes_count") or 0) > 0 or int(payload.get("undo_steps") or 0) > 0:
+                for prev_i, pb in enumerate(self._blocks):
+                    if pb.get("kind") == "checkpoint" and not pb.get("reverted") and not pb.get("stale_reason"):
+                        pb["stale_reason"] = "之后已有更新改动，请先从最新轮次依次撤回"
+                        if prev_i < len(self._row_widgets):
+                            update_timeline_row(self._row_widgets[prev_i], pb, self._feed_width())
             self._append_block({"kind": "checkpoint", **payload})
             return
 
@@ -1961,8 +1997,9 @@ def _find_docks(mw) -> list:
             continue
         seen.add(id(w))
         name = str(qt_get(w, "objectName", "") or "")
-        title = str(qt_get(w, "windowTitle", "") or "")
-        if name == "agent_for_klayout_channel" or title in ("Agent Channel", "Agent"):
+        panel_obj = getattr(w, "panel", None)
+        is_our_panel = panel_obj is not None and type(panel_obj).__name__ == "AgentChannelWidget"
+        if name == "agent_for_klayout_channel" or is_our_panel:
             out.append(w)
     return out
 

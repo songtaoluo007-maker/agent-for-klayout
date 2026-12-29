@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
 import re
 import threading
 import time
 from typing import Any, Callable, Optional
 
 from access_policy import DECISION_ASK, DECISION_DENY, decide, deny_message
+
+from urllib.parse import urlparse
 
 from .context_engine import ContextEngine, strip_prior_turn_reasoning
 from .events import (
@@ -95,6 +98,85 @@ def _parse_args(raw: Any) -> tuple[Optional[dict[str, Any]], str]:
     return None, "JSON 参数解析失败：%s" % last_err
 
 
+_VERIFY_CATEGORY_BY_TOOL = {
+    "drc_run": "drc",
+    "drc_apply_fix": "drc",
+    "layout_verify": "geometry",
+    "tapeout_audit": "audit",
+    "lvs_run": "lvs",
+    "route_auto": "route",
+    "layout_diff": "diff",
+    "net_trace": "connectivity",
+    "visual_inspect": "vision",
+}
+_VERIFY_SEVERITY = {
+    "none": 0,
+    "passed": 1,
+    "warning": 2,
+    "incomplete": 3,
+    "failed": 4,
+}
+
+
+def _recompute_checkpoint_verification(checkpoint: TurnCheckpoint) -> None:
+    """Aggregate per-category verification states so one passing check never erases an unresolved failure."""
+    by_cat = checkpoint.verify_by_category
+    if not by_cat:
+        checkpoint.verify_status = "none"
+        checkpoint.verify_summary = ""
+        return
+    worst = "none"
+    worst_rank = 0
+    bad_summaries: list[str] = []
+    ok_summaries: list[str] = []
+    for _cat, rec in by_cat.items():
+        st = str(rec.get("status") or "none")
+        rk = _VERIFY_SEVERITY.get(st, 0)
+        if rk > worst_rank:
+            worst_rank = rk
+            worst = st
+        sm = str(rec.get("summary") or "").strip()
+        if sm:
+            if rk >= 2:
+                bad_summaries.append(sm)
+            else:
+                ok_summaries.append(sm)
+    checkpoint.verify_status = worst
+    parts = bad_summaries + ok_summaries
+    checkpoint.verify_summary = "；".join(parts[:3])
+
+
+def is_local_provider(provider: Any) -> tuple[bool, str]:
+    """Verify whether an LLM provider targets strictly local loopback (required in `secure` mode).
+
+    Returns (is_local, endpoint_description).
+    Offline unit-test fake env modes are respected ONLY for their matching concrete providers.
+    """
+    from .providers.ollama import OllamaProvider
+    from .providers.openai_compat import OpenAICompatProvider
+
+    if isinstance(provider, OpenAICompatProvider) and (os.environ.get("AGENT_CHANNEL_DEEPSEEK_FAKE") or "").strip():
+        return True, "offline-fake"
+    if isinstance(provider, OllamaProvider) and (os.environ.get("AGENT_CHANNEL_QWEN_FAKE") or "").strip():
+        return True, "offline-fake"
+
+    raw_url = str(getattr(provider, "base_url", "") or getattr(provider, "host", "") or "").strip()
+    if raw_url:
+        try:
+            parsed = urlparse(raw_url if "://" in raw_url else ("http://" + raw_url))
+            host = (parsed.hostname or "").strip().lower()
+        except Exception:
+            host = ""
+        if host in ("127.0.0.1", "localhost", "::1"):
+            return True, raw_url
+        return False, raw_url
+
+    explicit_local = getattr(provider, "is_local", None)
+    if explicit_local is not None:
+        return bool(explicit_local), str(getattr(provider, "name", "provider"))
+    return True, str(getattr(provider, "name", "in-memory-provider"))
+
+
 class AgentHarness:
     """Executes one complete autonomous user turn with real-time streaming & checkpoints."""
 
@@ -111,6 +193,7 @@ class AgentHarness:
         memory_store: Optional[MemoryStore] = None,
         vision_critic_fn: Optional[Callable[[str, str], dict[str, Any]]] = None,
         max_rounds: int = DEFAULT_MAX_ROUNDS,
+        session_state: Optional[dict[str, Any]] = None,
     ) -> None:
         self.provider = provider
         self.registry = registry
@@ -123,6 +206,8 @@ class AgentHarness:
         self.vision_critic_fn = vision_critic_fn
         self.max_rounds = int(max_rounds or DEFAULT_MAX_ROUNDS)
         self.context = ContextEngine(store)
+        self._session_state: dict[str, Any] = session_state if isinstance(session_state, dict) else {}
+        self._turn_seq = 0
 
     def _probe_live_context(self, access_mode: str) -> tuple[Optional[dict[str, Any]], str]:
         """Snapshot local KLayout metadata & selection on turn 0 in all access modes.
@@ -162,8 +247,40 @@ class AgentHarness:
         cancel_event: Optional[threading.Event] = None,
     ) -> dict[str, Any]:
         cancel = cancel_event or threading.Event()
-        checkpoint = TurnCheckpoint()
+        self._turn_seq += 1
+        turn_id = "turn_%d_%d" % (int(time.time() * 1000), self._turn_seq)
+        checkpoint = TurnCheckpoint(turn_id=turn_id, layout_path=self.store.layout_path)
         ask_user_qa: list[dict[str, Any]] = []
+
+        # Enforce strict local-only LLM boundary in `secure` mode BEFORE sending any layout context
+        if access_mode == "secure":
+            ok_local, endpoint_desc = is_local_provider(self.provider)
+            if not ok_local:
+                block_msg = (
+                    "🔒 安全访问模式（零出网）已拦截本次请求：当前主模型端点 `%s` 属于非本机外部服务，"
+                    "为防止版图上下文与对话历史外发，已拒绝发送任何数据。\n\n"
+                    "请任选其一后重试：\n"
+                    "1. 切换为本机 Ollama（`http://127.0.0.1:11434`）或本机 loopback OpenAI 兼容端点；\n"
+                    "2. 或将权限模式改为「审批访问 / 完全本地访问」后再使用云端模型。"
+                ) % endpoint_desc
+                self.emit_update(make_text_delta(block_msg))
+                self.store.append_record("user", user_text)
+                self.store.append_record(
+                    "assistant",
+                    block_msg,
+                    extra={"model": getattr(self.provider, "model", ""), "ended": "blocked_secure_mode"},
+                )
+                return {
+                    "stopReason": "blocked_secure_mode",
+                    "text": block_msg,
+                    "usage": ProviderUsage().to_dict(),
+                    "tool_rounds": 0,
+                    "checkpoint": checkpoint.to_dict(),
+                    "episode": None,
+                    "previous_episode": None,
+                    "recent_episodes": [],
+                    "tech_info": {},
+                }
 
         def _tracked_ask_user(payload: dict[str, Any]) -> dict[str, Any]:
             reply = self.ask_user(payload) if self.ask_user else {"cancelled": True}
@@ -199,6 +316,7 @@ class AgentHarness:
                 ctx.layout_path = live_file
                 self.store = self.store.rebind(live_file)
                 self.context = ContextEngine(self.store)
+                checkpoint.layout_path = self.store.layout_path
             if live_info.get("cell"):
                 ctx.active_cell = str(live_info["cell"])
             try:
@@ -207,6 +325,24 @@ class AgentHarness:
                     ctx.dbu = dbu
             except (TypeError, ValueError):
                 pass
+
+        # Restore cross-turn DRC cache bound to (project_id, layout_path, revision)
+        from .session_store import normalize_layout_path
+
+        doc_cache_key = normalize_layout_path(ctx.layout_path or self.store.layout_path)
+        revs = self._session_state.setdefault("revisions", {})
+        cur_rev = int(revs.get(doc_cache_key) or 0)
+        drc_cache_map = self._session_state.setdefault("drc_cache", {})
+        cached_drc = drc_cache_map.get(doc_cache_key)
+        if isinstance(cached_drc, dict) and cached_drc.get("report"):
+            if int(cached_drc.get("revision") or 0) == cur_rev:
+                ctx.last_drc_code = str(cached_drc.get("code") or "")
+                ctx.last_drc_report = cached_drc.get("report")
+                ctx.drc_repair_history = list(cached_drc.get("history") or [])
+            else:
+                # Document was edited since cached DRC; preserve script for re-run, do not feed stale clusters
+                ctx.last_drc_code = str(cached_drc.get("code") or "")
+                ctx.last_drc_report = None
 
         # v4/v5 Three-Domain Glass-Box Memory + Automatic .lyp/.lyt/.drc Tech Ingest
         tech_info: dict[str, Any] = {}
@@ -524,13 +660,16 @@ class AgentHarness:
                         primitives_used.append("pcell:" + pcell)
 
                 t0 = time.monotonic()
+                exec_args = dict(args or {})
+                if isinstance(gate_res.get("approved_args_override"), dict):
+                    exec_args.update(gate_res["approved_args_override"])
                 try:
-                    res = tool_def.handler(args or {}, ctx)
+                    res = tool_def.handler(exec_args, ctx)
                 except Exception as exc:
                     res = ToolResult.failure("工具执行异常：%s" % exc)
                 elapsed_ms = int((time.monotonic() - t0) * 1000)
 
-                if tool_def.name in ("drc_run", "layout_verify", "drc_apply_fix") and res.ok:
+                if tool_def.name in ("drc_run", "layout_verify", "drc_apply_fix", "tapeout_audit", "lvs_run") and res.ok:
                     drc_events.append(
                         {
                             "tool": tool_def.name,
@@ -540,8 +679,9 @@ class AgentHarness:
                         }
                     )
 
-                # Update checkpoint accumulator
+                # Update checkpoint accumulator & per-category verification state
                 if res.ok:
+                    did_write = int(res.writes or 0) > 0 or int(res.undo_steps or 0) > 0
                     checkpoint.writes_count += int(res.writes or 0)
                     checkpoint.undo_steps += int(res.undo_steps or 0)
                     for c in res.created_cells:
@@ -555,12 +695,43 @@ class AgentHarness:
                         checkpoint.target_bbox_um = union_bboxes(all_bbs)
                     if res.saved:
                         checkpoint.saved = True
+                    # A new write invalidates prior verification categories (except drc_apply_fix which re-verifies DRC itself)
+                    if did_write:
+                        cur_rev += 1
+                        revs[doc_cache_key] = cur_rev
+                        if tool_def.name != "drc_apply_fix":
+                            checkpoint.verify_by_category.clear()
+                            _recompute_checkpoint_verification(checkpoint)
                     if res.verify_status:
-                        checkpoint.verify_status = res.verify_status
-                        checkpoint.verify_summary = res.verify_summary
+                        cat = _VERIFY_CATEGORY_BY_TOOL.get(tool_def.name, tool_def.name)
+                        checkpoint.verify_by_category[cat] = {
+                            "status": res.verify_status,
+                            "summary": res.verify_summary or res.ui_summary,
+                            "tool": tool_def.name,
+                            "revision": cur_rev,
+                        }
+                        _recompute_checkpoint_verification(checkpoint)
                     if res.image_data_url:
                         screenshots += 1
                         pending_images.append(res.image_data_url)
+                elif res.verify_status:
+                    cat = _VERIFY_CATEGORY_BY_TOOL.get(tool_def.name, tool_def.name)
+                    checkpoint.verify_by_category[cat] = {
+                        "status": res.verify_status,
+                        "summary": res.verify_summary or res.ui_summary,
+                        "tool": tool_def.name,
+                        "revision": cur_rev,
+                    }
+                    _recompute_checkpoint_verification(checkpoint)
+
+                # Persist latest DRC report & code in session_state bound to (doc, cur_rev)
+                if tool_def.name in ("drc_run", "drc_apply_fix") and ctx.last_drc_report is not None:
+                    drc_cache_map[doc_cache_key] = {
+                        "revision": cur_rev,
+                        "code": ctx.last_drc_code,
+                        "report": ctx.last_drc_report,
+                        "history": list(ctx.drc_repair_history),
+                    }
 
                 status = "completed" if res.ok else "failed"
                 if not is_meta_silent:
@@ -619,6 +790,14 @@ class AgentHarness:
         )
 
         if checkpoint.writes_count > 0 or checkpoint.undo_steps > 0:
+            checkpoint.layout_path = ctx.layout_path or self.store.layout_path
+            if not os.environ.get("AGENT_CHANNEL_SKIP_KLINK"):
+                try:
+                    est = self.klink_call("edit.status", {}, 2.0) or {}
+                    if isinstance(est, dict) and est.get("undo_label"):
+                        checkpoint.undo_top_label = str(est["undo_label"])
+                except Exception:
+                    pass
             self.emit_update(make_turn_checkpoint(checkpoint))
 
         final_reply = "".join(all_assistant_parts).strip()
@@ -668,7 +847,7 @@ class AgentHarness:
             workflow_sig = "+".join(sig_parts[:4]) if len(sig_parts) >= 2 else ""
 
             episode = EpisodeRecord(
-                turn_id="turn_%d" % int(time.time() * 1000),
+                turn_id=turn_id,
                 project_id=self.store.project_id,
                 tech_id=ctx.tech_id,
                 user_text=user_text,
@@ -810,10 +989,34 @@ class AgentHarness:
                     pass
             return {"decision": "reject", "message": "用户已拒绝执行「%s」，版图未改。" % tool_def.title}
 
+        # For disk writes (save_layout), re-verify active document identity AFTER approval!
+        approved_override: dict[str, Any] = {}
+        if eff_risk == RISK_PERSIST:
+            from .session_store import normalize_layout_path
+
+            exp_active = str(preview.get("expected_active_file") or "").strip()
+            exp_target = str(preview.get("resolved_path") or "").strip()
+            if exp_active:
+                try:
+                    now_info = ctx.call_klink("layout.info", {"verbosity": "summary"}, 2.5) or {}
+                    now_file = str(now_info.get("file") or "").strip() if isinstance(now_info, dict) else ""
+                except Exception:
+                    now_file = ""
+                if now_file and normalize_layout_path(now_file).lower() != normalize_layout_path(exp_active).lower():
+                    return {
+                        "decision": "reject",
+                        "message": "等待确认期间活动版图已切换（确认时：%s → 当前：%s），已中止保存以防误覆写其他文件。"
+                        % (Path(exp_active).name, Path(now_file).name),
+                    }
+                approved_override["_approved_active_file"] = exp_active
+            if exp_target:
+                approved_override["_approved_target_path"] = exp_target
+
         grant_mutate = chosen in ("allow-turn", "allow-always") and eff_risk == RISK_MUTATE
         grant_read = chosen in ("allow-turn", "allow-always") and eff_risk in (RISK_READ, RISK_VIEW)
         return {
             "decision": "allow",
             "allow_turn_mutate": grant_mutate,
             "allow_turn_read": grant_read,
+            "approved_args_override": approved_override,
         }

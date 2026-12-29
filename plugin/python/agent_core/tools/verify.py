@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import math
 import os
 from pathlib import Path
 import re
@@ -23,15 +25,12 @@ def _bboxes_intersect(a: list[float], b: list[float]) -> bool:
 
 
 def _aabb_gap(a: list[float], b: list[float]) -> float:
+    """Exact Euclidean edge-to-edge separation between two axis-aligned boxes (negative if overlapping)."""
     dx = max(a[0] - b[2], b[0] - a[2])
     dy = max(a[1] - b[3], b[1] - a[3])
     if dx < 0 and dy < 0:
         return min(dx, dy)
-    if dx < 0:
-        return dy
-    if dy < 0:
-        return dx
-    return min(dx, dy)
+    return math.hypot(max(0.0, dx), max(0.0, dy))
 
 
 def _is_on_grid(val: float, dbu: float) -> bool:
@@ -91,7 +90,10 @@ def _handle_layout_verify(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     # 3. Optional density check
     density_layer_raw = str(args.get("density_layer") or "").strip()
     if density_layer_raw:
-        density_layer = _resolve_ld_str(density_layer_raw, ctx)
+        try:
+            density_layer = _resolve_ld_str(density_layer_raw, ctx)
+        except ValueError as exc:
+            return ToolResult.failure(str(exc))
         cell = ctx.resolve_cell(args.get("cell"))
         try:
             d_params: dict[str, Any] = {"cell": cell, "layer": density_layer}
@@ -102,17 +104,32 @@ def _handle_layout_verify(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         except Exception as exc:
             warnings.append("密度计算失败：%s" % exc)
 
-    # 4. Optional cell XOR check
+    # 4. Optional cell XOR check (aligned with KLink geometry.cell_xor `equal` / `diff` / `layers_differing` schema)
     xor_a = str(args.get("xor_cell_a") or "").strip()
-    xor_b = str(args.get("xor_cell_b") or "").strip()
+    xor_b = str(args.get("xor_cell_b") or args.get("other_cell") or "").strip()
+    if xor_b and not xor_a:
+        xor_a = ctx.resolve_cell(args.get("cell"))
     if xor_a and xor_b:
         try:
             xor_res = ctx.call_klink("geometry.cell_xor", {"cell_a": xor_a, "cell_b": xor_b, "only_differing": True}) or {}
-            diffs = xor_res.get("differences") or xor_res.get("layers") or []
-            st = "passed" if not diffs else "warning"
-            checks.append({"id": "cell_xor", "status": st, "result": xor_res})
+            diffs = xor_res.get("diff") or xor_res.get("differences") or xor_res.get("layers") or []
+            raw_ld = xor_res.get("layers_differing")
+            if isinstance(raw_ld, list):
+                n_diff = len(raw_ld)
+            elif raw_ld is not None:
+                n_diff = int(raw_ld)
+            else:
+                n_diff = len(diffs) if isinstance(diffs, list) else 0
+            is_equal = xor_res.get("equal")
+            if is_equal is False or n_diff > 0:
+                failures.append("cell_xor 检出 %d 个差异图层（%s vs %s）" % (max(1, n_diff), xor_a, xor_b))
+                st = "failed"
+            else:
+                st = "passed"
+            checks.append({"id": "cell_xor", "status": st, "equal": st == "passed", "layers_differing": n_diff, "result": xor_res})
         except Exception as exc:
-            warnings.append("cell_xor 失败：%s" % exc)
+            failures.append("cell_xor 失败：%s" % exc)
+            checks.append({"id": "cell_xor", "status": "failed", "equal": False, "error": str(exc)})
 
     # 5. Unsaved safety check
     checks.append({"id": "no_unrequested_save", "status": "passed" if not ctx.checkpoint.saved else "warning"})
@@ -246,7 +263,10 @@ def _handle_drc_run(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
             return ToolResult.failure("无法读取 DRC 文件 %s：%s" % (drc_file, text))
         code = text
     elif not code and isinstance(rules, list) and rules:
-        code = _build_quick_drc_code(rules, ctx=ctx)
+        try:
+            code = _build_quick_drc_code(rules, ctx=ctx)
+        except ValueError as exc:
+            return ToolResult.failure(str(exc))
 
     if not code:
         return ToolResult.failure("请提供 project_drc_file、quick_rules（基于用户明确规则）或 KLayout DRC DSL code。")
@@ -278,18 +298,66 @@ def _handle_drc_run(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         "result_mode": str(args.get("result_mode") or "full"),
     }
     try:
-        res = ctx.call_klink("drc.run", rpc_params, timeout=60.0) or {}
-        if isinstance(res, dict) and res.get("exception"):
+        res = ctx.call_klink("drc.run", rpc_params, timeout=60.0)
+        if not isinstance(res, dict):
+            return ToolResult(
+                ok=False,
+                model_text='{"ok": false, "error": "drc.run 返回为空或格式异常，拒绝判为 0 违例"}',
+                ui_summary="DRC 执行失败：未收到有效响应（绝不静默报 0 违例）",
+                verify_status="failed",
+                verify_summary="DRC 未收到有效结果",
+            )
+        if res.get("exception"):
             exc_msg = str(res.get("exception") or "")[:400]
-            return ToolResult.failure("DRC 脚本执行异常（非 0 违例通过）：%s" % exc_msg)
+            return ToolResult(
+                ok=False,
+                model_text='{"ok": false, "error": %s}' % (__import__("json").dumps("DRC 脚本执行异常：" + exc_msg, ensure_ascii=False)),
+                ui_summary="DRC 脚本执行异常（非 0 违例通过）：%s" % exc_msg,
+                verify_status="failed",
+                verify_summary="DRC 脚本执行异常",
+            )
+        if res.get("ok") is False:
+            err_msg = str(res.get("error") or res.get("message") or "drc.run 返回 ok=false")[:400]
+            return ToolResult(
+                ok=False,
+                model_text='{"ok": false, "error": %s}' % (__import__("json").dumps(err_msg, ensure_ascii=False)),
+                ui_summary="DRC 执行失败：%s" % err_msg,
+                verify_status="failed",
+                verify_summary="DRC 执行失败",
+            )
 
-        parsed: dict[str, Any] = {}
+        parsed: Optional[dict[str, Any]] = None
         if Path(rdb_path).is_file() and Path(rdb_path).stat().st_size > 0:
             parsed = parse_lyrdb_file(rdb_path)
-        elif isinstance(res, dict) and isinstance(res.get("rdb_summary"), dict):
+            if not parsed.get("ok"):
+                err_msg = str(parsed.get("error") or "RDB XML 损坏或截断")
+                return ToolResult(
+                    ok=False,
+                    model_text='{"ok": false, "error": %s}' % (__import__("json").dumps("DRC 报告解析失败：" + err_msg, ensure_ascii=False)),
+                    ui_summary="DRC 报告不完整或 XML 损坏（绝不静默报 0 违例）：%s" % err_msg,
+                    verify_status="failed",
+                    verify_summary="DRC 报告损坏或截断",
+                )
+        elif isinstance(res.get("rdb_summary"), dict):
             parsed = parse_klink_rdb_summary(res.get("rdb_summary"))
+            if not parsed.get("ok"):
+                err_msg = str(parsed.get("error") or "rdb_summary 解析失败")
+                return ToolResult(
+                    ok=False,
+                    model_text='{"ok": false, "error": %s}' % (__import__("json").dumps(err_msg, ensure_ascii=False)),
+                    ui_summary="DRC 摘要解析失败（绝不静默报 0 违例）：%s" % err_msg,
+                    verify_status="failed",
+                    verify_summary="DRC 摘要解析失败",
+                )
         else:
-            parsed = {"ok": True, "total_violations": 0, "categories": [], "items": [], "clusters": []}
+            # Fail-closed: neither a non-empty .lyrdb file nor an rdb_summary was produced!
+            return ToolResult(
+                ok=False,
+                model_text='{"ok": false, "error": "DRC 运行未产出 .lyrdb 报告文件或 rdb_summary，缺少通过证据，拒绝报 0 违例"}',
+                ui_summary="DRC 缺少有效报告证据（未生成 .lyrdb 或 rdb_summary），拒绝判为 0 违例",
+                verify_status="failed",
+                verify_summary="DRC 缺少报告证据（未完成）",
+            )
     finally:
         if cleanup_tmp:
             try:
@@ -398,33 +466,144 @@ def _handle_view_highlight(args: dict[str, Any], ctx: ToolContext) -> ToolResult
     return ToolResult.success({"ok": True, "count": len(boxes)}, "已在画布高亮 %d 个区域（不写 GDS）" % len(boxes))
 
 
+def _single_edit_step_changed(action: str, resp: Any) -> bool:
+    """Inspect a real KLink 0.7.0 `edit.undo`/`edit.redo` response (`before`/`after`) or mock response."""
+    if not isinstance(resp, dict):
+        return False
+    has_key = "has_undo" if action == "undo" else "has_redo"
+    before = resp.get("before")
+    after = resp.get("after")
+    if isinstance(before, dict):
+        if before.get(has_key) is False:
+            return False
+        if isinstance(after, dict):
+            # If before explicitly said True, an error-free edit.undo/redo popped 1 transaction.
+            if before.get(has_key) is True:
+                return True
+            # If before lacked has_key, verify at least one stack indicator actually changed
+            if after != before:
+                return True
+            return False
+        return bool(before.get(has_key, False))
+    # Legacy/mock response without before/after snapshots
+    done_flag = "undone" if action == "undo" else "redone"
+    if resp.get(done_flag) is False:
+        return False
+    if resp.get("ok") is False:
+        return False
+    if resp.get(has_key) is False and resp.get(done_flag) is not True:
+        return False
+    return True
+
+
+def execute_verified_edit_steps(
+    klink_call: Any,
+    action: str,
+    steps: int,
+    *,
+    timeout: float = 10.0,
+) -> dict[str, Any]:
+    """Execute `edit.undo` / `edit.redo` N times while verifying each step against KLink before/after state.
+
+    Never fabricates success on 0-step no-op, partial depletion, or timeout/RPC errors.
+    """
+    act = "redo" if str(action).strip().lower() == "redo" else "undo"
+    rpc = "edit.redo" if act == "redo" else "edit.undo"
+    req = max(1, min(30, int(steps or 1)))
+    done = 0
+    last_resp: Optional[dict[str, Any]] = None
+
+    for _ in range(req):
+        try:
+            r = klink_call(rpc, {}, timeout)
+        except TimeoutError as exc:
+            return {
+                "ok": False,
+                "status": "timeout",
+                "action": act,
+                "requested": req,
+                "done": done,
+                "error": "执行 %s 超时（已确认 %d/%d 步，画布状态未知，请核实后继续）：%s" % (rpc, done, req, exc),
+            }
+        except Exception as exc:
+            msg = str(exc)
+            is_to = "timeout" in msg.lower() or "timed out" in msg.lower()
+            return {
+                "ok": False,
+                "status": "timeout" if is_to else "error",
+                "action": act,
+                "requested": req,
+                "done": done,
+                "error": "执行 %s %s（已确认 %d/%d 步）：%s" % (rpc, "超时" if is_to else "失败", done, req, msg),
+            }
+        last_resp = r if isinstance(r, dict) else {}
+        if not _single_edit_step_changed(act, last_resp):
+            break
+        done += 1
+
+    if done == req:
+        status = "completed"
+    elif done > 0:
+        status = "partial"
+    else:
+        status = "noop"
+    return {
+        "ok": done == req,
+        "status": status,
+        "action": act,
+        "requested": req,
+        "done": done,
+        "last": last_resp or {},
+    }
+
+
 def _handle_history_undo_redo(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     action = str(args.get("action") or "undo").strip().lower()
-    times = max(1, min(30, int(args.get("times") or 1)))
+    times = max(1, min(30, int(args.get("times") or args.get("steps") or 1)))
     if action == "status":
         res = ctx.call_klink("edit.status", {}) or {}
         return ToolResult.success(res, "已查询撤销栈状态")
-    if action == "redo":
-        done = 0
-        for _ in range(times):
-            r = ctx.call_klink("edit.redo", {}) or {}
-            if r.get("redone") or r.get("ok") is not False:
-                done += 1
-        return ToolResult.success({"ok": True, "redone": done}, "已重做 %d 步操作" % done)
-    # undo
-    done = 0
-    for _ in range(times):
-        r = ctx.call_klink("edit.undo", {}) or {}
-        if r.get("undone") is False and not r.get("has_undo"):
-            break
-        done += 1
-    return ToolResult.success({"ok": True, "undone": done, "requested": times}, "已撤销 %d 步事务" % done)
+    if action not in ("undo", "redo"):
+        return ToolResult.failure("未知的 history_undo_redo action：%s" % action)
+
+    out = execute_verified_edit_steps(ctx.call_klink, action, times)
+    done = int(out["done"])
+    status = str(out["status"])
+    verb = "重做" if action == "redo" else "撤销"
+    key = "redone" if action == "redo" else "undone"
+    payload = {
+        "ok": bool(out["ok"]),
+        "done": done,
+        "status": status,
+        key: done,
+        "requested": times,
+        **({"error": out["error"]} if out.get("error") else {}),
+    }
+    if status == "completed":
+        return ToolResult.success(payload, "已%s %d 步事务" % (verb, done))
+    if status == "partial":
+        return ToolResult.success(
+            payload,
+            "仅实际%s %d/%d 步（栈中已无更多可%s记录）" % (verb, done, times, verb),
+            verify_status="warning",
+            verify_summary="部分%s（%d/%d）" % (verb, done, times),
+        )
+    if status == "noop":
+        msg = "未能%s任何操作（请求 %d 步，实际 0 步：当前栈为空）" % (verb, times)
+        payload["error"] = msg
+        return ToolResult(ok=False, model_text=json.dumps(payload, ensure_ascii=False), ui_summary=msg)
+    msg = str(out.get("error") or ("%s失败（%d/%d 步）" % (verb, done, times)))
+    payload["error"] = msg
+    return ToolResult(ok=False, model_text=json.dumps(payload, ensure_ascii=False), ui_summary=msg)
 
 
-def _backup_existing_layout(target_path: Path) -> str:
-    """Create a timestamped safety backup before overwriting an existing GDS/OAS file."""
+def _backup_existing_layout(target_path: Path) -> tuple[str, str]:
+    """Create a timestamped safety backup before overwriting an existing GDS/OAS file.
+
+    Returns (backup_path, error_message). Never silently swallows failures!
+    """
     if not target_path.is_file():
-        return ""
+        return "", ""
     try:
         from datetime import datetime
         import shutil
@@ -439,31 +618,75 @@ def _backup_existing_layout(target_path: Path) -> str:
             bpath = bdir / ("%s.bak_%s_%d%s" % (target_path.stem, stamp, idx, target_path.suffix))
             idx += 1
         shutil.copy2(str(target_path), str(bpath))
-        return str(bpath)
-    except Exception:
-        return ""
+        if not bpath.is_file():
+            return "", "备份文件写入后未确认落盘"
+        return str(bpath), ""
+    except Exception as exc:
+        return "", str(exc)
 
 
 def _preview_save(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
-    path = str(args.get("path") or ctx.layout_path or "当前打开文件")
-    will_backup = bool(args.get("backup_existing", True)) and bool(path) and Path(path).is_file()
+    live_file = ""
+    try:
+        info = ctx.call_klink("layout.info", {"verbosity": "summary"}, 2.5) or {}
+        if isinstance(info, dict):
+            live_file = str(info.get("file") or "").strip()
+    except Exception:
+        live_file = ""
+    active_file = live_file or (ctx.layout_path if ctx.layout_path and ctx.layout_path != "unsaved" else "")
+    explicit_path = str(args.get("path") or "").strip()
+    resolved_path = explicit_path or active_file
+    will_backup = bool(args.get("backup_existing", True)) and bool(resolved_path) and Path(resolved_path).is_file()
     note = "（覆盖前将自动备份原文件至 .klayout_agent_backups/）" if will_backup else ""
-    return {"summary": "将当前版图写入磁盘：%s%s" % (path, note), "affected_cell": ctx.active_cell or "顶层"}
+    return {
+        "summary": "将当前版图写入磁盘：%s%s" % (resolved_path or "当前打开文件", note),
+        "affected_cell": ctx.active_cell or "顶层",
+        "resolved_path": resolved_path,
+        "expected_active_file": active_file,
+    }
 
 
 def _handle_save_layout(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
-    info = ctx.refresh_layout_meta()
-    path = str(args.get("path") or info.get("file") or "").strip()
+    from ..session_store import normalize_layout_path
+
+    info = ctx.refresh_layout_meta() or {}
+    live_file = str(info.get("file") or "").strip()
+
+    # Guard against active tab/document switch between preview approval and execution!
+    exp_active = str(args.get("_approved_active_file") or "").strip()
+    if exp_active:
+        norm_exp = normalize_layout_path(exp_active)
+        norm_live = normalize_layout_path(live_file or ctx.layout_path)
+        if norm_exp and norm_live and norm_exp.lower() != norm_live.lower():
+            return ToolResult.failure(
+                "等待保存确认期间活动版图已切换（确认时：%s，当前：%s），已中止写入以防误覆写其他文件。"
+                % (Path(norm_exp).name, Path(norm_live).name)
+            )
+    exp_target = str(args.get("_approved_target_path") or "").strip()
+    path = str(args.get("path") or exp_target or live_file or "").strip()
+    if exp_target and path:
+        if normalize_layout_path(path).lower() != normalize_layout_path(exp_target).lower():
+            return ToolResult.failure(
+                "保存目标路径与审批确认时不一致（确认：%s，当前：%s），已中止写入。" % (exp_target, path)
+            )
     if not path:
         return ToolResult.failure("当前版图尚未命名，请指定保存路径 path（如 D:/work/out.gds）。")
     target = Path(path)
     backup_path = ""
     if bool(args.get("backup_existing", True)) and target.is_file():
-        backup_path = _backup_existing_layout(target)
+        backup_path, backup_err = _backup_existing_layout(target)
+        if backup_err or not backup_path:
+            return ToolResult.failure(
+                "覆盖原文件前的安全备份失败（%s），已中止写入以保护原版图；请检查目录权限/磁盘空间，或显式另存为新路径。"
+                % (backup_err or "未知错误")
+            )
 
     allowlist = args.get("allowlist_layers")
     if isinstance(allowlist, list) and allowlist:
-        resolved_allow = [_resolve_ld_str(x, ctx) for x in allowlist]
+        try:
+            resolved_allow = [_resolve_ld_str(x, ctx) for x in allowlist]
+        except ValueError as exc:
+            return ToolResult.failure(str(exc))
         params: dict[str, Any] = {"path": path, "allowlist_layers": resolved_allow}
         if args.get("cells"):
             params["cells"] = [str(c) for c in args["cells"]]

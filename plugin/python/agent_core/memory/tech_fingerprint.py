@@ -46,8 +46,16 @@ def jaccard_similarity(a: list[str], b: list[str]) -> float:
 
 
 def _slugify(name: str) -> str:
-    cleaned = re.sub(r"[^a-zA-Z0-9_\-]+", "_", (name or "").strip().lower()).strip("_")
-    return cleaned[:40] or "custom"
+    raw = (name or "").strip()
+    cleaned = re.sub(r"[^a-zA-Z0-9_\-]+", "_", raw.lower()).strip("_")
+    # Preserve clean ASCII slugs (e.g. 'sky130'), while guaranteeing non-ASCII / Chinese tech names
+    # (e.g. '工艺甲' vs '工艺乙') get distinct stable cryptographic hashes instead of colliding on 'custom'!
+    has_non_ascii = any(ord(ch) > 127 for ch in raw)
+    if has_non_ascii or not cleaned:
+        h = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:10]
+        prefix = (cleaned[:24] + "_") if cleaned else ""
+        return (prefix + h)[:40]
+    return cleaned[:40]
 
 
 def _read_explicit_tech_name(layout_path: str) -> str:
@@ -104,6 +112,10 @@ def resolve_tech_identity(
     layers = extract_layer_set(live_info)
 
     explicit = _read_explicit_tech_name(layout_path)
+    if not explicit and isinstance(live_info, dict):
+        raw_tech = str(live_info.get("technology") or live_info.get("tech_name") or "").strip()
+        if raw_tech and raw_tech.lower() not in ("default", "none", "unknown"):
+            explicit = raw_tech
     if explicit:
         return {
             "tech_id": "tech_" + _slugify(explicit),
