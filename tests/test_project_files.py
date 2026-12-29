@@ -6,11 +6,15 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
+from unittest.mock import patch
 
 import atexit
 import shutil
 import tempfile
+
+from acp_test_utils import run_acp_exchange
 
 ROOT = Path(__file__).resolve().parents[1]
 PY_DIR = ROOT / "plugin" / "python"
@@ -98,7 +102,7 @@ def test_rejects_escape_and_gds():
     assert "HEADER" not in body
 
 
-def _run_v3_acp(messages, env_extra=None, timeout=12):
+def _run_v3_acp(messages, env_extra=None, timeout=12, *, on_message=None, command=None):
     env = os.environ.copy()
     env["PYTHONUNBUFFERED"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
@@ -107,38 +111,20 @@ def _run_v3_acp(messages, env_extra=None, timeout=12):
     env["AGENT_CHANNEL_DEEPSEEK_FAKE"] = "已根据工具结果整理说明。"
     if env_extra:
         env.update(env_extra)
-    proc = subprocess.Popen(
-        [sys.executable, "-u", str(PY_DIR / "agent_core" / "acp_server.py")],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        encoding="utf-8",
-        cwd=str(PY_DIR),
-        env=env,
-        bufsize=1,
-    )
-    lines = []
-    try:
+
+    def exchange(connection):
         for msg in messages:
-            proc.stdin.write(json.dumps(msg, ensure_ascii=False) + "\n")
-            proc.stdin.flush()
-        while True:
-            line = proc.stdout.readline()
-            if not line:
-                break
-            try:
-                parsed = json.loads(line)
-                lines.append(parsed)
-                if parsed.get("id") == 3:
-                    break
-            except json.JSONDecodeError:
-                pass
-    finally:
-        proc.kill()
-        err = proc.stderr.read() if proc.stderr else ""
-        proc.wait(timeout=3)
-    return lines, err, proc.returncode
+            connection.send(msg)
+        return connection.read_until_id(3, on_message=on_message)
+
+    return run_acp_exchange(
+        command if command is not None else
+        [sys.executable, "-u", str(PY_DIR / "agent_core" / "acp_server.py")],
+        env,
+        exchange,
+        timeout=timeout,
+        cwd=str(PY_DIR),
+    )
 
 
 def _handshake(prompt, access="approve"):
@@ -191,65 +177,79 @@ def test_local_mode_reads_without_permission():
 
 
 def test_approve_mode_asks_permission():
-    proc = subprocess.Popen(
-        [sys.executable, "-u", str(PY_DIR / "agent_core" / "acp_server.py")],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        encoding="utf-8",
-        cwd=str(PY_DIR),
-        env={
-            **os.environ,
-            "PYTHONUNBUFFERED": "1",
-            "PYTHONIOENCODING": "utf-8",
-            "AGENT_CHANNEL_SKIP_KLINK": "1",
-            "AGENT_CHANNEL_LAYOUT": str(GDS),
+    def reject_permission(msg):
+        if msg.get("method") == "session/request_permission":
+            return {
+                "jsonrpc": "2.0",
+                "id": msg["id"],
+                "result": {"outcome": {"outcome": "selected", "optionId": "reject-once"}},
+            }
+        return None
+
+    lines, err, _code = _run_v3_acp(
+        _handshake("读一下当前工程源码", "approve"),
+        env_extra={
             "AGENT_CHANNEL_DEEPSEEK_FAKE": "已拒绝。",
             "AGENT_CHANNEL_FAKE_TOOLS": "project_read",
         },
-        bufsize=1,
+        on_message=reject_permission,
     )
-    try:
-        for msg in _handshake("读一下当前工程源码", "approve"):
-            proc.stdin.write(json.dumps(msg, ensure_ascii=False) + "\n")
-            proc.stdin.flush()
-        perm = None
-        while True:
-            line = proc.stdout.readline()
-            if not line:
-                break
-            msg = json.loads(line)
-            if msg.get("method") == "session/request_permission":
-                perm = msg
-                break
-        assert perm is not None
-        title = ((perm.get("params") or {}).get("toolCall") or {}).get("title") or ""
-        assert "工程" in title, perm
-        proc.stdin.write(
-            json.dumps(
-                {
-                    "jsonrpc": "2.0",
-                    "id": perm["id"],
-                    "result": {"outcome": {"outcome": "selected", "optionId": "reject-once"}},
-                }
+    perm = next((m for m in lines if m.get("method") == "session/request_permission"), None)
+    assert perm is not None, (lines, err)
+    title = ((perm.get("params") or {}).get("toolCall") or {}).get("title") or ""
+    assert "工程" in title, perm
+
+
+def test_acp_stalled_response_times_out_and_reaps_child():
+    # Fill more than a typical stderr pipe buffer, emit a UTF-8 partial
+    # transcript, then deliberately never send the final ACP response.
+    script = (
+        "import json, sys, time\n"
+        "sys.stdin.readline()\n"
+        "print(json.dumps({'jsonrpc': '2.0', 'id': 1, 'result': '初始化'}, ensure_ascii=False), flush=True)\n"
+        "print('x' * 131072, file=sys.stderr, flush=True)\n"
+        "print('stalled ACP 诊断', file=sys.stderr, flush=True)\n"
+        "time.sleep(30)\n"
+    )
+    processes = []
+    popen = subprocess.Popen
+
+    def capture_proc(*args, **kwargs):
+        proc = popen(*args, **kwargs)
+        processes.append(proc)
+        return proc
+
+    start = time.monotonic()
+    with patch.object(subprocess, "Popen", side_effect=capture_proc):
+        try:
+            _run_v3_acp(
+                [{"jsonrpc": "2.0", "id": 1, "method": "initialize"}],
+                timeout=2,
+                command=[sys.executable, "-u", "-c", script],
             )
-            + "\n"
+        except AssertionError as exc:
+            assert "ACP timed out after 2s" in str(exc), exc
+            assert "初始化" in str(exc), exc
+            assert "stalled ACP 诊断" in str(exc), exc
+        else:
+            raise AssertionError("Expected the stalled ACP exchange to time out")
+    assert time.monotonic() - start < 8
+    assert len(processes) == 1 and processes[0].poll() is not None
+    assert processes[0].stdin.closed and processes[0].stdout.closed
+
+
+def test_acp_premature_exit_reports_diagnostics():
+    script = "import sys; sys.stdin.readline(); print('ACP failed 诊断', file=sys.stderr); sys.exit(7)"
+    try:
+        _run_v3_acp(
+            [{"jsonrpc": "2.0", "id": 1, "method": "initialize"}],
+            command=[sys.executable, "-u", "-c", script],
         )
-        proc.stdin.flush()
-        saw = False
-        while True:
-            line = proc.stdout.readline()
-            if not line:
-                break
-            msg = json.loads(line)
-            if msg.get("id") == 3:
-                saw = True
-                break
-        assert saw
-    finally:
-        proc.kill()
-        proc.wait(timeout=3)
+    except AssertionError as exc:
+        assert "ACP stdout closed before response id=3" in str(exc), exc
+        assert "ACP failed 诊断" in str(exc), exc
+    else:
+        raise AssertionError("Expected failure when ACP exits before the final response")
 
 
 def test_secure_mode_denies_web():
@@ -273,5 +273,7 @@ if __name__ == "__main__":
     test_rejects_escape_and_gds()
     test_local_mode_reads_without_permission()
     test_approve_mode_asks_permission()
+    test_acp_stalled_response_times_out_and_reaps_child()
+    test_acp_premature_exit_reports_diagnostics()
     test_secure_mode_denies_web()
     print("ok")

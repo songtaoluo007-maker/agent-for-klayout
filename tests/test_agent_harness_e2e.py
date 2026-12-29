@@ -4,11 +4,10 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
 import sys
-import threading
-import time
 from pathlib import Path
+
+from acp_test_utils import run_acp_exchange
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "plugin" / "python"))
 
@@ -242,32 +241,10 @@ def test_acp_stdio_server_streaming_and_graceful_cancel(tmp_path):
     env = dict(os.environ)
     env["AGENT_CHANNEL_HOME"] = str(tmp_path)
     env["AGENT_CHANNEL_DEEPSEEK_FAKE"] = "这是一条真流式测试回复，分成多个片段到达。"
-    proc = subprocess.Popen(
-        [sys.executable, "-u", str(script)],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        encoding="utf-8",
-        env=env,
-    )
-    try:
-        def send(obj):
-            proc.stdin.write(json.dumps(obj, ensure_ascii=False) + "\n")
-            proc.stdin.flush()
 
-        def read_until_id(target_id, timeout=6.0):
-            msgs = []
-            deadline = time.time() + timeout
-            while time.time() < deadline:
-                line = proc.stdout.readline()
-                if not line:
-                    break
-                msg = json.loads(line)
-                msgs.append(msg)
-                if msg.get("id") == target_id:
-                    return msgs
-            raise AssertionError("timeout waiting for id=%s, got %s" % (target_id, msgs))
+    def exchange(connection):
+        send = connection.send
+        read_until_id = connection.read_until_id
 
         send({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1}})
         r1 = read_until_id(1)[-1]
@@ -303,7 +280,7 @@ def test_acp_stdio_server_streaming_and_graceful_cancel(tmp_path):
         send({"jsonrpc": "2.0", "id": 4, "method": "session/cancel", "params": {"sessionId": sid}})
         r4 = read_until_id(4)[-1]
         assert r4["result"]["cancelled"] is True
-        assert proc.poll() is None  # Still alive!
-    finally:
-        proc.kill()
-        proc.wait(timeout=3)
+        assert connection.proc.poll() is None  # Still alive!
+
+    # One deadline bounds initialization, streaming, and cancellation.
+    run_acp_exchange([sys.executable, "-u", str(script)], env, exchange, timeout=24)
