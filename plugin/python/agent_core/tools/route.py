@@ -306,6 +306,128 @@ def verify_bundle_geometry(
     }
 
 
+def _verify_post_write_routes(
+    planned_routes: list[dict[str, Any]],
+    *,
+    width_um: float,
+    route_layer_ld: tuple[int, int],
+    readback_shapes: Optional[list[dict[str, Any]]],
+    dbu: float,
+) -> dict[str, Any]:
+    """Independently verify committed route shapes 1-to-1 against planned layer, path vertices, width & bbox."""
+    expected = len(planned_routes)
+    if readback_shapes is None or len(readback_shapes) == 0:
+        return {
+            "status": "unverified",
+            "checked": False,
+            "verified": False,
+            "matched": 0,
+            "expected": expected,
+            "returned_shapes": 0,
+            "reason": "写后回读未返回目标层图形，写入结果尚未核实",
+        }
+
+    tol = max(0.05, 4.0 * float(dbu or 0.001))
+    l_exp, d_exp = route_layer_ld
+    used_indices: set[int] = set()
+    matched = 0
+    unmatched_nets: list[str] = []
+
+    def _pts_match(a: list[list[float]], b: list[list[float]]) -> bool:
+        if len(a) != len(b):
+            return False
+        fwd = all(abs(a[k][0] - b[k][0]) <= tol and abs(a[k][1] - b[k][1]) <= tol for k in range(len(a)))
+        if fwd:
+            return True
+        rev = all(
+            abs(a[k][0] - b[len(b) - 1 - k][0]) <= tol and abs(a[k][1] - b[len(b) - 1 - k][1]) <= tol
+            for k in range(len(a))
+        )
+        return rev
+
+    for r in planned_routes:
+        plan_pts = _dedup_pts([[float(p[0]), float(p[1])] for p in (r.get("points_um") or [])])
+        mboxes = _path_metal_boxes(plan_pts, width_um)
+        exp_bb = [
+            min(b[0] for b in mboxes),
+            min(b[1] for b in mboxes),
+            max(b[2] for b in mboxes),
+            max(b[3] for b in mboxes),
+        ] if mboxes else None
+
+        found_idx = -1
+        for idx, sh in enumerate(readback_shapes):
+            if idx in used_indices or not isinstance(sh, dict):
+                continue
+            # Check layer/datatype if returned explicitly on the shape dict
+            sh_ly = sh.get("layer")
+            if isinstance(sh_ly, str) and "/" in sh_ly:
+                if sh_ly.strip() != "%d/%d" % (l_exp, d_exp):
+                    continue
+            elif isinstance(sh_ly, int):
+                sh_dt = int(sh.get("datatype", 0))
+                if sh_ly != l_exp or sh_dt != d_exp:
+                    continue
+
+            stype = str(sh.get("type") or sh.get("kind") or "").strip().lower()
+            sh_pts_raw = sh.get("points_um")
+            if not isinstance(sh_pts_raw, list) and isinstance(sh.get("points_dbu"), list):
+                sh_pts_raw = [[float(p[0]) * dbu, float(p[1]) * dbu] for p in sh["points_dbu"] if isinstance(p, (list, tuple)) and len(p) >= 2]
+            sh_w = sh.get("width_um")
+            if sh_w is None and sh.get("width_dbu") is not None:
+                sh_w = float(sh["width_dbu"]) * dbu
+
+            if isinstance(sh_pts_raw, list) and len(sh_pts_raw) >= 2:
+                sh_pts = _dedup_pts([[float(p[0]), float(p[1])] for p in sh_pts_raw if isinstance(p, (list, tuple)) and len(p) >= 2])
+                if sh_w is not None and abs(float(sh_w) - float(width_um)) > tol:
+                    continue
+                if _pts_match(plan_pts, sh_pts):
+                    found_idx = idx
+                    break
+                continue
+
+            # Shapes without vertex list (e.g. bbox-only mock or straight box):
+            # A multi-bend path CANNOT be matched by a plain box, and bbox MUST match all 4 edges!
+            if stype == "box" and len(plan_pts) > 2:
+                continue
+            sh_bb = sh.get("bbox_um")
+            if not (isinstance(sh_bb, (list, tuple)) and len(sh_bb) == 4):
+                sh_bd = sh.get("bbox_dbu")
+                if isinstance(sh_bd, (list, tuple)) and len(sh_bd) == 4:
+                    sh_bb = [float(v) * dbu for v in sh_bd]
+            if exp_bb is not None and isinstance(sh_bb, (list, tuple)) and len(sh_bb) == 4:
+                if all(abs(float(sh_bb[k]) - exp_bb[k]) <= tol for k in range(4)):
+                    found_idx = idx
+                    break
+
+        if found_idx != -1:
+            used_indices.add(found_idx)
+            matched += 1
+        else:
+            unmatched_nets.append(str(r.get("net") or "?"))
+
+    if matched == expected:
+        return {
+            "status": "verified",
+            "checked": True,
+            "verified": True,
+            "matched": matched,
+            "expected": expected,
+            "returned_shapes": len(readback_shapes),
+        }
+    return {
+        "status": "mismatch",
+        "checked": True,
+        "verified": False,
+        "matched": matched,
+        "expected": expected,
+        "returned_shapes": len(readback_shapes),
+        "unmatched_nets": unmatched_nets,
+        "reason": "写后回读仅核实 %d/%d 条目标走线（位置、轮廓或线宽不符：%s）"
+        % (matched, expected, ", ".join(unmatched_nets[:5])),
+    }
+
+
 def compute_length_matched_manhattan_bundle(
     pairs: list[dict[str, Any]],
     *,
@@ -1075,24 +1197,34 @@ def _handle_route_auto(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
                 ]
                 ctx.call_klink("layer.ensure", {"layer": l_num, "datatype": d_num})
                 ctx.call_klink("shape.insert_many", {"cell": cell, "items": items})
-                # Independent post-write readback verification when host returns written shapes
-                post_readback: dict[str, Any] = {"checked": False}
+                # Independent post-write 1-to-1 geometric readback verification on `route_layer`
+                post_shapes: Optional[list[dict[str, Any]]] = None
                 try:
                     sq_post = ctx.call_klink("shape.query", {"cell": cell, "layers": [route_layer], "limit": 500}, 6.0) or {}
-                    post_shapes = sq_post.get("shapes") if isinstance(sq_post, dict) else None
-                    if isinstance(post_shapes, list) and len(post_shapes) > 0:
-                        post_readback = {
-                            "checked": True,
-                            "shapes_on_route_layer": len(post_shapes),
-                            "verified": len(post_shapes) >= len(items),
-                        }
-                        if len(post_shapes) < len(items):
-                            plan = dict(plan)
-                            plan["ok"] = False
-                            plan["error"] = "写后独立重读仅发现 %d/%d 条布线图形" % (len(post_shapes), len(items))
+                    if isinstance(sq_post, dict) and isinstance(sq_post.get("shapes"), list):
+                        post_shapes = sq_post["shapes"]
                 except Exception:
-                    pass
-                raw_result = {"ok": bool(plan.get("ok", True)), "route_count": len(items), "post_write_readback": post_readback, **plan}
+                    post_shapes = None
+                post_readback = _verify_post_write_routes(
+                    plan["routes"],
+                    width_um=snap_um(width_um, ctx.dbu),
+                    route_layer_ld=(l_num, d_num),
+                    readback_shapes=post_shapes,
+                    dbu=float(ctx.dbu or 0.001),
+                )
+                extra_meta["planning_verified"] = True
+                extra_meta["post_write_readback"] = post_readback
+                if post_readback["status"] == "mismatch":
+                    plan = dict(plan)
+                    plan["ok"] = False
+                    plan["error"] = post_readback["reason"]
+                raw_result = {
+                    "ok": bool(plan.get("ok", True)),
+                    "route_count": len(items),
+                    "planning_verified": True,
+                    "post_write_readback": post_readback,
+                    **plan,
+                }
             elif _gdsfactory_available():
                 from klink.routing.backends.gdsfactory.gdsfactory_ports import route_gdsfactory_ports
 
@@ -1164,6 +1296,8 @@ def _handle_route_auto(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         **({k: v for k, v in extra_meta.items() if k != "layers"}),
     }
     if not audit["clean"]:
+        rb = extra_meta.get("post_write_readback") if isinstance(extra_meta.get("post_write_readback"), dict) else None
+        is_rb_mismatch = bool(rb and rb.get("status") == "mismatch")
         summary = "布线存在告警（%s）：%s" % (backend_used, "；".join(audit["warnings"]))
         return ToolResult.success(
             payload,
@@ -1171,7 +1305,20 @@ def _handle_route_auto(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
             writes=max(0, route_count),
             undo_steps=1 if route_count > 0 else 0,
             touched_layers=touched,
-            verify_status="warning",
+            verify_status="failed" if is_rb_mismatch else "warning",
+            verify_summary=summary,
+        )
+
+    rb = extra_meta.get("post_write_readback") if isinstance(extra_meta.get("post_write_readback"), dict) else None
+    if rb and rb.get("status") == "unverified":
+        summary = "布线规划已通过并提交（%s，%d 条路径），但写后回读未核实" % (backend_used, route_count)
+        return ToolResult.success(
+            payload,
+            summary,
+            writes=max(1, route_count),
+            undo_steps=1,
+            touched_layers=touched,
+            verify_status="incomplete",
             verify_summary=summary,
         )
 

@@ -1,10 +1,10 @@
-# Agent Channel for KLayout (v5.2 · grain 0.5.2)
+# Agent Channel for KLayout (v5.3 · grain 0.5.3)
 
 [![CI](https://github.com/songtaoluo007-maker/agent-for-klayout/actions/workflows/ci.yml/badge.svg)](https://github.com/songtaoluo007-maker/agent-for-klayout/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB.svg)](https://www.python.org/)
 [![KLayout 0.28+](https://img.shields.io/badge/KLayout-0.28%2B-F59E0B.svg)](https://www.klayout.de/)
-[![Grain 0.5.2](https://img.shields.io/badge/Salt%20Grain-0.5.2-16A34A.svg)](plugin/grain.xml)
+[![Grain 0.5.3](https://img.shields.io/badge/Salt%20Grain-0.5.3-16A34A.svg)](plugin/grain.xml)
 
 嵌入 **KLayout** 侧栏的**垂直领域个性化自进化版图设计 Agent**。设计师留在画布上，用自然中文描述版图需求；Agent 遵循资深 IC / 光子 / MEMS / 显示面板版图设计师工作流，自主完成**真实工艺自动感知（`.lyp/.lyt/.drc`）→ 规划/澄清 → 层次化参数绘版与避障/等长自动布线 → `.lyrdb` 坐标级 DRC 自动修复与隔离层视觉巡检 → 一键定位与撤回**，并在日常使用中通过**玻璃盒三域记忆与后台反思机制**持续吸收设计师的习惯术语、工艺避坑经验与专属设计模板。
 
@@ -102,6 +102,7 @@ klayout -e
 ```
 
 > **快速阅读与图文文档**：
+> - **[v0.5.3 二轮红队 6 组边界缺陷全闭环报告](docs/red-team-remediation-v0.5.3.md)** · 针对 v0.5.2 独立复验指出的 6 组剩余边界场景逐项根治，147 项单测全通过 + KLayout 0.30.13 双未保存标签页与原生几何实机复验
 > - **[v0.5.2 独立红队复验](docs/red-team-retest-v0.5.2.md)** · 对照 12 组整改，列出 73 项原验收、25 项补测、原生几何结果与待复核场景
 > - **[v0.5.2 红队问题全量修复与原生复验报告](docs/red-team-remediation-v0.5.2.md)** · 针对 12 组红队缺陷的逐项闭环整改、141 项自动化回归与 KLayout 0.30.13 原生 `pya.Region`/`Manager`/Qt 实机复核
 > - **[V1–V5.1 红队复核报告（历史基线）](docs/red-team-review-v0.5.1.md)** · 多轮撤回、DRC、工艺记忆、自动布线及 100 个提交的基线复核记录
@@ -113,12 +114,12 @@ klayout -e
 
 ---
 
-## 仓库目录结构（v5.2）
+## 仓库目录结构（v5.3）
 
 ```text
 install.ps1 / install.sh            # Windows / Linux / macOS 一键安装与自检脚本
 plugin/
-├── grain.xml                       # Salt 插件清单 (0.5.2)
+├── grain.xml                       # Salt 插件清单 (0.5.3)
 ├── pymacros/agent_channel.lym      # KLayout autorun 入口与热重载
 └── python/
     ├── agent_core/                 # 垂直 Agent 运行时内核 (系统 Python 3.12)

@@ -353,11 +353,27 @@ def test_port_anchor_manage_and_route_auto(monkeypatch: pytest.MonkeyPatch):
     assert pm_tool.effective_risk({"action": "mark_ports"}) == "mutate"
 
     klink_calls: list[tuple[str, dict[str, Any]]] = []
+    inserted_by_layer: dict[str, list[dict[str, Any]]] = {}
 
     def fake_klink(method: str, params: dict[str, Any], timeout: float = 30.0):
         klink_calls.append((method, dict(params)))
         if method == "layout.info":
             return {"has_view": True, "cell": "TOP", "dbu": 0.001}
+        if method == "shape.insert_many":
+            for it in params.get("items") or []:
+                ld = "%d/%d" % (int(it.get("layer", 0)), int(it.get("datatype", 0)))
+                inserted_by_layer.setdefault(ld, []).append(
+                    {
+                        "type": it.get("kind", "path"),
+                        "layer": ld,
+                        "points_um": it.get("points_um"),
+                        "width_um": it.get("width_um"),
+                    }
+                )
+            return {"ok": True}
+        if method == "shape.query":
+            ly = (params.get("layers") or [""])[0]
+            return {"shapes": list(inserted_by_layer.get(ly, [])), "truncated": False}
         if method == "annotation.measure":
             return {
                 "measured": True,

@@ -114,7 +114,8 @@ _VERIFY_SEVERITY = {
     "passed": 1,
     "warning": 2,
     "incomplete": 3,
-    "failed": 4,
+    "needs_recheck": 4,
+    "failed": 5,
 }
 
 
@@ -141,7 +142,8 @@ def _recompute_checkpoint_verification(checkpoint: TurnCheckpoint) -> None:
                 bad_summaries.append(sm)
             else:
                 ok_summaries.append(sm)
-    checkpoint.verify_status = worst
+    # Any category awaiting re-check after a subsequent write prevents overall status from becoming "passed"
+    checkpoint.verify_status = "incomplete" if worst == "needs_recheck" else worst
     parts = bad_summaries + ok_summaries
     checkpoint.verify_summary = "；".join(parts[:3])
 
@@ -334,14 +336,14 @@ class AgentHarness:
         cur_rev = int(revs.get(doc_cache_key) or 0)
         drc_cache_map = self._session_state.setdefault("drc_cache", {})
         cached_drc = drc_cache_map.get(doc_cache_key)
-        if isinstance(cached_drc, dict) and cached_drc.get("report"):
-            if int(cached_drc.get("revision") or 0) == cur_rev:
+        if isinstance(cached_drc, dict):
+            if cached_drc.get("code"):
                 ctx.last_drc_code = str(cached_drc.get("code") or "")
+            if cached_drc.get("report") and int(cached_drc.get("revision") or 0) == cur_rev:
                 ctx.last_drc_report = cached_drc.get("report")
                 ctx.drc_repair_history = list(cached_drc.get("history") or [])
             else:
                 # Document was edited since cached DRC; preserve script for re-run, do not feed stale clusters
-                ctx.last_drc_code = str(cached_drc.get("code") or "")
                 ctx.last_drc_report = None
 
         # v4/v5 Three-Domain Glass-Box Memory + Automatic .lyp/.lyt/.drc Tech Ingest
@@ -695,12 +697,31 @@ class AgentHarness:
                         checkpoint.target_bbox_um = union_bboxes(all_bbs)
                     if res.saved:
                         checkpoint.saved = True
-                    # A new write invalidates prior verification categories (except drc_apply_fix which re-verifies DRC itself)
+                    # A new write bumps revision, invalidates same-turn & session DRC caches,
+                    # drops stale `passed` checks, and marks unresolved prior failures/warnings as `needs_recheck`
+                    # so a later passing check of another category can NEVER mask an unresolved DRC failure!
                     if did_write:
                         cur_rev += 1
                         revs[doc_cache_key] = cur_rev
                         if tool_def.name != "drc_apply_fix":
-                            checkpoint.verify_by_category.clear()
+                            ctx.last_drc_report = None
+                            if doc_cache_key in drc_cache_map and isinstance(drc_cache_map[doc_cache_key], dict):
+                                drc_cache_map[doc_cache_key]["report"] = None
+                                drc_cache_map[doc_cache_key]["stale"] = True
+                            retained: dict[str, dict[str, Any]] = {}
+                            for prev_cat, prev_rec in checkpoint.verify_by_category.items():
+                                prev_st = str(prev_rec.get("status") or "none")
+                                if prev_st in ("failed", "incomplete", "warning", "needs_recheck"):
+                                    prior_root = str(prev_rec.get("prior_status") or prev_st)
+                                    retained[prev_cat] = {
+                                        **prev_rec,
+                                        "status": "needs_recheck",
+                                        "prior_status": prior_root,
+                                        "stale": True,
+                                        "summary": "有新写入，原有 %s 未决项待复查（%s）"
+                                        % (prev_cat, str(prev_rec.get("summary") or prior_root)),
+                                    }
+                            checkpoint.verify_by_category = retained
                             _recompute_checkpoint_verification(checkpoint)
                     if res.verify_status:
                         cat = _VERIFY_CATEGORY_BY_TOOL.get(tool_def.name, tool_def.name)

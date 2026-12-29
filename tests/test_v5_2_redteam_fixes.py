@@ -774,6 +774,7 @@ def test_p1_fanout_bundle_four_redteam_scenarios_exact_metal_audit():
     def _run_case(pairs, *, obstacle_boxes=None, length_match=False, target_length_um=None):
         writes: list[dict[str, Any]] = []
         queried_layers: list[str] = []
+        committed_by_layer: dict[str, list[dict[str, Any]]] = {}
 
         def fake_klink(method: str, params=None, timeout: float = 10.0):
             params = params or {}
@@ -784,9 +785,19 @@ def test_p1_fanout_bundle_four_redteam_scenarios_exact_metal_audit():
                 queried_layers.append(ly)
                 if ly == "2/0" and obstacle_boxes:
                     return {"shapes": [{"type": "box", "bbox_um": b} for b in obstacle_boxes], "truncated": False}
-                return {"shapes": [], "truncated": False}
+                return {"shapes": list(committed_by_layer.get(ly, [])), "truncated": False}
             if method == "shape.insert_many":
                 writes.append(params)
+                for it in params.get("items") or []:
+                    ld = "%d/%d" % (int(it.get("layer", 0)), int(it.get("datatype", 0)))
+                    committed_by_layer.setdefault(ld, []).append(
+                        {
+                            "type": it.get("kind", "path"),
+                            "layer": ld,
+                            "points_um": it.get("points_um"),
+                            "width_um": it.get("width_um"),
+                        }
+                    )
                 return {"ok": True}
             return {"ok": True}
 
@@ -1181,3 +1192,449 @@ def test_p2_find_docks_ignores_foreign_agent_titled_dock(monkeypatch):
     found = ns["_find_docks"](_FakeMW())
     assert ours_by_name in found and ours_by_panel in found
     assert foreign not in found
+
+
+# ---------------------------------------------------------------------------
+# Round-2 Adversarial Red-Team Remediation Regression Suite (v0.5.3)
+# Covers all 6 edge cases from `docs/red-team-retest-v0.5.2.md`
+# ---------------------------------------------------------------------------
+
+
+def test_r2_undo_pauses_when_host_omits_undo_label_and_supports_explicit_force(tmp_path, monkeypatch):
+    gds = tmp_path / "NoLabel.gds"
+    gds.write_bytes(b"")
+    undo_calls = {"n": 0}
+    stack = ["TurnA", "TurnB", "ManualEdit"]
+
+    def fake_klink(method: str, params=None, timeout: float = 10.0):
+        if method == "layout.info":
+            return {"has_view": True, "file": str(gds), "cell": "TOP", "dbu": 0.001}
+        if method == "edit.status":
+            # Host omits `undo_label` completely!
+            return {"has_undo": bool(stack), "has_redo": False}
+        if method == "edit.undo":
+            undo_calls["n"] += 1
+            before = {"has_undo": bool(stack), "has_redo": False}
+            if stack:
+                stack.pop()
+            after = {"has_undo": bool(stack), "has_redo": True}
+            return {"action": "undo", "before": before, "after": after}
+        return {}
+
+    monkeypatch.setenv("AGENT_CHANNEL_HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("AGENT_CHANNEL_SKIP_KLINK", raising=False)
+    import agent_core.acp_server as acp_mod
+
+    monkeypatch.setattr(acp_mod, "call_klink", fake_klink)
+    srv = AcpAgentServer()
+    srv.store = srv.store.rebind(str(gds))
+    srv.memory.append_episode(EpisodeRecord(turn_id="turn_B", project_id=srv.store.project_id, user_text="画B", writes_count=1))
+    srv._turn_undo_stack[srv.store.project_id] = [
+        {"turn_id": "turn_B", "layout_path": str(gds), "undo_steps": 1, "undo_top_label": "", "reverted": False},
+    ]
+    replies: list[dict[str, Any]] = []
+    srv._send_result = lambda rid, res: replies.append(res)  # type: ignore[method-assign]
+
+    # 1. Without `force=True`, missing `undo_label` MUST pause automatic undo!
+    srv._handle_revert_turn(1, {"turnId": "turn_B", "steps": 1, "layoutPath": str(gds)})
+    r1 = replies[-1]
+    assert r1["ok"] is False
+    assert r1["status"] == "blocked_unverified_stack"
+    assert r1["requiresConfirm"] is True
+    assert r1["undone"] == 0
+    assert undo_calls["n"] == 0
+    assert stack == ["TurnA", "TurnB", "ManualEdit"]  # Manual edit untouched!
+    # Zero negative learning feedback recorded
+    eps = srv.memory.load_recent_episodes(srv.store.project_id, limit=10)
+    assert eps[-1]["undone"] is False
+
+    # 2. Explicit user confirmation (`force=True`) executes undo cleanly WITHOUT attributing negative feedback
+    srv._handle_revert_turn(2, {"turnId": "turn_B", "steps": 1, "layoutPath": str(gds), "force": True})
+    r2 = replies[-1]
+    assert r2["ok"] is True and r2["undone"] == 1 and r2["stackVerified"] is False
+    eps2 = srv.memory.load_recent_episodes(srv.store.project_id, limit=10)
+    assert eps2[-1]["undone"] is False
+
+
+def test_r2_unresolved_drc_becomes_needs_recheck_after_unrelated_write_and_blocks_passed(tmp_path):
+    gds = tmp_path / "recheck.gds"
+    gds.write_bytes(b"")
+    drc_viols = {"n": 1}
+
+    def fake_klink(method: str, params=None, timeout: float = 20.0):
+        if method == "layout.info":
+            return {"has_view": True, "file": str(gds), "cell": "TOP", "dbu": 0.001, "layers": ["3/0"]}
+        if method in ("layer.ensure", "shape.insert_many"):
+            return {"ok": True}
+        if method == "edit.status":
+            return {"has_undo": True, "has_redo": False, "undo_label": "draw_shapes", "redo_label": ""}
+        if method == "shape.query":
+            return {"shapes": [{"type": "box", "bbox_dbu": [0, 0, 10000, 10000]}], "truncated": False}
+        if method == "drc.run":
+            if drc_viols["n"] == 0:
+                return {"ok": True, "rdb_summary": {"total_items": 0, "categories": []}}
+            return {"ok": True, "rdb_summary": {"total_items": drc_viols["n"], "categories": [{"name": "M3.S", "count": drc_viols["n"]}]}}
+        return {}
+
+    reg = build_default_registry()
+
+    # Case 1: Write -> DRC(1 viol) -> Far Write -> layout_verify(pass) => MUST NOT BE "passed"!
+    prov1 = _ScriptedProvider(
+        [
+            ProviderTurn(tool_calls=[_tc("c1", "draw_shapes", {"cell": "TOP", "layer": "3/0", "bbox_um": [0, 0, 10, 10]})]),
+            ProviderTurn(tool_calls=[_tc("c2", "drc_run", {"code": "input(3,0).space(0.03.um).output('M3.S')"})]),
+            ProviderTurn(tool_calls=[_tc("c3", "draw_shapes", {"cell": "TOP", "layer": "3/0", "bbox_um": [100, 100, 110, 110]})]),
+            ProviderTurn(tool_calls=[_tc("c4", "layout_verify", {"cell": "TOP", "layer": "3/0", "checks": ["grid_alignment"], "grid_um": 0.001})]),
+            ProviderTurn(content="完成"),
+        ]
+    )
+    h1 = AgentHarness(
+        provider=prov1,
+        registry=reg,
+        store=SessionStore(str(gds), root=tmp_path / "m1"),
+        klink_call=fake_klink,
+        emit_update=lambda _u: None,
+        request_permission=lambda _p: "allow-once",
+    )
+    out1 = h1.run_turn("写图检查再写远端再网格检", access_mode="local")
+    cp1 = out1["checkpoint"]
+    assert cp1["verify_status"] == "incomplete", f"Expected incomplete (needs_recheck), got {cp1}"
+    assert cp1["verify_by_category"]["drc"]["status"] == "needs_recheck"
+    assert cp1["verify_by_category"]["drc"]["prior_status"] == "failed"
+    assert cp1["verify_by_category"]["geometry"]["status"] == "passed"
+
+    # Case 2: Write -> DRC(1 viol) -> Far Write -> Re-run DRC(1 viol) -> layout_verify(pass) => "failed"
+    prov2 = _ScriptedProvider(
+        [
+            ProviderTurn(tool_calls=[_tc("c1", "draw_shapes", {"cell": "TOP", "layer": "3/0", "bbox_um": [0, 0, 10, 10]})]),
+            ProviderTurn(tool_calls=[_tc("c2", "drc_run", {"code": "input(3,0).space(0.03.um).output('M3.S')"})]),
+            ProviderTurn(tool_calls=[_tc("c3", "draw_shapes", {"cell": "TOP", "layer": "3/0", "bbox_um": [100, 100, 110, 110]})]),
+            ProviderTurn(tool_calls=[_tc("c4", "drc_run", {"code": "input(3,0).space(0.03.um).output('M3.S')"})]),
+            ProviderTurn(tool_calls=[_tc("c5", "layout_verify", {"cell": "TOP", "layer": "3/0", "checks": ["grid_alignment"], "grid_um": 0.001})]),
+            ProviderTurn(content="完成"),
+        ]
+    )
+    h2 = AgentHarness(
+        provider=prov2,
+        registry=reg,
+        store=SessionStore(str(gds), root=tmp_path / "m2"),
+        klink_call=fake_klink,
+        emit_update=lambda _u: None,
+        request_permission=lambda _p: "allow-once",
+    )
+    out2 = h2.run_turn("写图复查仍失败", access_mode="local")
+    assert out2["checkpoint"]["verify_status"] == "failed"
+
+    # Case 3: After fixing + re-running DRC cleanly (0 viols) -> "passed"
+    drc_viols["n"] = 0
+    prov3 = _ScriptedProvider(
+        [
+            ProviderTurn(tool_calls=[_tc("c1", "draw_shapes", {"cell": "TOP", "layer": "3/0", "bbox_um": [0, 0, 10, 10]})]),
+            ProviderTurn(tool_calls=[_tc("c2", "drc_run", {"code": "input(3,0).space(0.03.um).output('M3.S')"})]),
+            ProviderTurn(tool_calls=[_tc("c3", "layout_verify", {"cell": "TOP", "layer": "3/0", "checks": ["grid_alignment"], "grid_um": 0.001})]),
+            ProviderTurn(content="全部通过"),
+        ]
+    )
+    h3 = AgentHarness(
+        provider=prov3,
+        registry=reg,
+        store=SessionStore(str(gds), root=tmp_path / "m3"),
+        klink_call=fake_klink,
+        emit_update=lambda _u: None,
+        request_permission=lambda _p: "allow-once",
+    )
+    out3 = h3.run_turn("修复后复查通过", access_mode="local")
+    assert out3["checkpoint"]["verify_status"] == "passed"
+
+
+def test_r2_empty_rdb_summary_dict_rejected_not_zero_violations():
+    reg = build_default_registry()
+    drc_tool = reg.get("drc_run")
+    assert drc_tool is not None
+
+    # 1. Empty `{}` rdb_summary MUST FAIL CLOSED (NEVER 0 violations!)
+    ctx_empty_dict = ToolContext(
+        klink_call=lambda m, p=None, t=10.0: (
+            {"has_view": True, "cell": "TOP", "dbu": 0.001}
+            if m == "layout.info"
+            else {"ok": True, "rdb_summary": {}}
+        ),
+        active_cell="TOP",
+    )
+    r_empty = drc_tool.handler({"code": "input(1,0).space(2.um).output('S1')"}, ctx_empty_dict)
+    assert r_empty.ok is False and r_empty.verify_status == "failed"
+
+    # 2. Summary with only empty categories list and NO explicit total count MUST FAIL CLOSED!
+    ctx_no_total = ToolContext(
+        klink_call=lambda m, p=None, t=10.0: (
+            {"has_view": True, "cell": "TOP", "dbu": 0.001}
+            if m == "layout.info"
+            else {"ok": True, "rdb_summary": {"categories": []}}
+        ),
+        active_cell="TOP",
+    )
+    r_nt = drc_tool.handler({"code": "input(1,0).space(2.um).output('S1')"}, ctx_no_total)
+    assert r_nt.ok is False and r_nt.verify_status == "failed"
+
+    # 3. Explicit `total_items: 0` passes cleanly!
+    ctx_zero = ToolContext(
+        klink_call=lambda m, p=None, t=10.0: (
+            {"has_view": True, "cell": "TOP", "dbu": 0.001}
+            if m == "layout.info"
+            else {"ok": True, "rdb_summary": {"total_items": 0, "categories": []}}
+        ),
+        active_cell="TOP",
+    )
+    r_ok = drc_tool.handler({"code": "input(1,0).space(2.um).output('S1')"}, ctx_zero)
+    assert r_ok.ok is True and r_ok.verify_status == "passed"
+
+
+def test_r2_same_turn_edit_invalidates_drc_cache_and_refreshes_repair_plan(tmp_path):
+    gds = tmp_path / "same_turn_drc.gds"
+    gds.write_bytes(b"")
+    state = {"filled": False, "drc_calls": 0}
+    rdb_viol = """<?xml version="1.0" encoding="utf-8"?>
+<report-database>
+  <categories><category><name>M1.S.1</name><description>Min space 2.0 um</description></category></categories>
+  <cells><cell><name>TOP</name></cell></cells>
+  <items>
+    <item><category>M1.S.1</category><cell>TOP</cell><values><value>edge-pair: (0,0;0,10)/(1,0;1,10)</value></values></item>
+  </items>
+</report-database>"""
+
+    def fake_klink(method: str, params=None, timeout: float = 20.0):
+        params = params or {}
+        if method == "layout.info":
+            return {"has_view": True, "file": str(gds), "cell": "TOP", "dbu": 0.001, "layers": ["1/0"]}
+        if method == "shape.insert_many":
+            state["filled"] = True
+            return {"ok": True}
+        if method == "drc.run":
+            state["drc_calls"] += 1
+            if state["filled"]:
+                return {"ok": True, "rdb_summary": {"total_items": 0, "categories": []}}
+            out_p = Path(params.get("output_rdb") or (tmp_path / "v.lyrdb"))
+            out_p.write_text(rdb_viol, encoding="utf-8")
+            return {"ok": True, "output_rdb": str(out_p)}
+        if method == "shape.query":
+            return {"shapes": [{"type": "box", "bbox_dbu": [0, 0, 1000, 10000]}], "truncated": False}
+        return {"ok": True}
+
+    updates: list[dict[str, Any]] = []
+    # Single turn: drc_run(1 viol) -> draw_shapes(fills gap) -> drc_repair_plan (SAME TURN!)
+    prov = _ScriptedProvider(
+        [
+            ProviderTurn(tool_calls=[_tc("d1", "drc_run", {"code": "input(1,0).space(2.um).output('M1.S.1')", "output_rdb": str(tmp_path / "s.lyrdb")})]),
+            ProviderTurn(tool_calls=[_tc("w1", "draw_shapes", {"cell": "TOP", "layer": "1/0", "bbox_um": [0.0, 0.0, 1.0, 10.0]})]),
+            ProviderTurn(tool_calls=[_tc("p1", "drc_repair_plan", {"cluster_id": "C01"})]),
+            ProviderTurn(content="同轮已复查，无残余违例"),
+        ]
+    )
+    h = AgentHarness(
+        provider=prov,
+        registry=build_default_registry(),
+        store=SessionStore(str(gds), root=tmp_path / "mem"),
+        klink_call=fake_klink,
+        emit_update=lambda u: updates.append(u),
+        request_permission=lambda _p: "allow-once",
+    )
+    h.run_turn("检查后填合断口再看修复计划", access_mode="local")
+    # MUST have re-run DRC automatically on the new revision (2 DRC calls total!) and returned NO stale repair candidates!
+    assert state["drc_calls"] == 2
+    plan_updates = [u for u in updates if u.get("toolCallId") == "p1" and u.get("status") in ("completed", "failed")]
+    assert plan_updates and "0 违例" in str(plan_updates[-1].get("summary") or "")
+
+
+def test_r2_fanout_bundle_post_write_readback_distinguishes_verified_empty_and_unrelated_shapes():
+    reg = build_default_registry()
+    rt = reg.get("route_auto")
+    assert rt is not None
+    pairs = [
+        {"net": "N1", "start_um": [0.0, 0.0], "end_um": [0.0, 100.0]},
+        {"net": "N2", "start_um": [20.0, 0.0], "end_um": [20.0, 100.0]},
+    ]
+    base_args = {
+        "strategy": "fanout_bundle",
+        "cell": "TOP",
+        "route_layer": "1/0",
+        "width_um": 2.0,
+        "spacing_um": 3.0,
+        "pairs": pairs,
+    }
+
+    # Case A: Host echoes back the exact 2 paths -> verified=True, verify_status="passed"
+    stored: list[dict[str, Any]] = []
+
+    def klink_exact(method: str, params=None, timeout: float = 10.0):
+        params = params or {}
+        if method == "layout.info":
+            return {"has_view": True, "cell": "TOP", "dbu": 0.001}
+        if method == "shape.insert_many":
+            for it in params.get("items") or []:
+                stored.append({"type": "path", "layer": "1/0", "points_um": it["points_um"], "width_um": it["width_um"]})
+            return {"ok": True}
+        if method == "shape.query":
+            return {"shapes": list(stored), "truncated": False}
+        return {"ok": True}
+
+    r_ok = rt.handler(base_args, ToolContext(klink_call=klink_exact, active_cell="TOP", dbu=0.001))
+    d_ok = json.loads(r_ok.model_text)
+    assert r_ok.verify_status == "passed"
+    assert d_ok["planning_verified"] is True
+    assert d_ok["post_write_readback"]["verified"] is True and d_ok["post_write_readback"]["matched"] == 2
+
+    # Case B: Host returns empty readback `shapes: []` -> planning_verified=True, verify_status="incomplete" (NEVER "passed"!)
+    def klink_empty(method: str, params=None, timeout: float = 10.0):
+        if method == "layout.info":
+            return {"has_view": True, "cell": "TOP", "dbu": 0.001}
+        if method == "shape.query":
+            return {"shapes": [], "truncated": False}
+        return {"ok": True}
+
+    r_emp = rt.handler(base_args, ToolContext(klink_call=klink_empty, active_cell="TOP", dbu=0.001))
+    d_emp = json.loads(r_emp.model_text)
+    assert r_emp.verify_status == "incomplete"
+    assert d_emp["planning_verified"] is True
+    assert d_emp["post_write_readback"]["status"] == "unverified"
+    assert d_emp["post_write_readback"]["verified"] is False
+
+    # Case C: Host returns 2 UNRELATED boxes at [500..510, 500..510] -> verified=False, verify_status="failed"!
+    def klink_unrelated(method: str, params=None, timeout: float = 10.0):
+        if method == "layout.info":
+            return {"has_view": True, "cell": "TOP", "dbu": 0.001}
+        if method == "shape.query":
+            return {
+                "shapes": [
+                    {"type": "box", "layer": "1/0", "bbox_um": [500.0, 500.0, 510.0, 510.0]},
+                    {"type": "box", "layer": "1/0", "bbox_um": [600.0, 600.0, 610.0, 610.0]},
+                ],
+                "truncated": False,
+            }
+        return {"ok": True}
+
+    r_bad = rt.handler(base_args, ToolContext(klink_call=klink_unrelated, active_cell="TOP", dbu=0.001))
+    d_bad = json.loads(r_bad.model_text)
+    assert r_bad.verify_status == "failed"
+    assert d_bad["ok"] is False
+    assert d_bad["post_write_readback"]["status"] == "mismatch"
+    assert d_bad["post_write_readback"]["verified"] is False
+    assert d_bad["post_write_readback"]["matched"] == 0
+
+
+def test_r2_dock_two_unsaved_views_isolated_even_with_identical_cell_names(tmp_path, monkeypatch):
+    import ast
+
+    dock_src = (PY_DIR / "agent_channel" / "dock.py").read_text(encoding="utf-8")
+    tree = ast.parse(dock_src)
+    fn_srcs: dict[str, str] = {}
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef) and node.name in ("_resolve_unsaved_doc_id", "_pya_canvas_state"):
+            fn_srcs[node.name] = ast.get_source_segment(dock_src, node) or ""
+    assert "_resolve_unsaved_doc_id" in fn_srcs and "_pya_canvas_state" in fn_srcs
+
+    class _FakeCell:
+        def __init__(self, name: str) -> None:
+            self._name = name
+
+        def name(self) -> str:
+            return self._name
+
+    class _FakeLayout:
+        pass
+
+    class _FakeCV:
+        def __init__(self, layout: Any, cell_name: str, filename: str = "") -> None:
+            self._layout = layout
+            self._cell = _FakeCell(cell_name)
+            self._filename = filename
+
+        def is_valid(self) -> bool:
+            return True
+
+        def filename(self) -> str:
+            return self._filename
+
+        def cell(self) -> Any:
+            return self._cell
+
+        def layout(self) -> Any:
+            return self._layout
+
+    class _FakeView:
+        def __init__(self, cv: _FakeCV) -> None:
+            self._cv = cv
+
+        def active_cellview(self) -> _FakeCV:
+            return self._cv
+
+    lay_1 = _FakeLayout()
+    lay_2 = _FakeLayout()
+    cv_1_top = _FakeCV(lay_1, "TOP")
+    cv_1_sub = _FakeCV(lay_1, "SUB")
+    cv_2_top = _FakeCV(lay_2, "TOP")  # Identical cell name "TOP" in a SECOND unsaved tab!
+
+    view_1 = _FakeView(cv_1_top)
+    view_2 = _FakeView(cv_2_top)
+    cur_view = {"v": view_1}
+
+    class _FakeMW:
+        def views(self) -> int:
+            return 2
+
+        def current_view(self) -> Any:
+            return cur_view["v"]
+
+    class _FakeApp:
+        def main_window(self) -> Any:
+            return _FakeMW()
+
+    class _FakePya:
+        class Application:
+            @staticmethod
+            def instance():
+                return _FakeApp()
+
+    ns: dict[str, Any] = {
+        "pya": _FakePya,
+        "qt_get": lambda obj, name, default="": getattr(obj, name)() if callable(getattr(obj, name, None)) else default,
+        "Any": Any,
+    }
+    exec(fn_srcs["_resolve_unsaved_doc_id"] + "\n" + fn_srcs["_pya_canvas_state"], ns)
+    canvas_state = ns["_pya_canvas_state"]
+
+    # 1. Unsaved Doc 1 [TOP]
+    s1_top = canvas_state()
+    assert s1_top["file"] == "" and s1_top["doc_id"]
+
+    # 2. Switch cell within Unsaved Doc 1 [TOP -> SUB] -> MUST preserve exact same doc_id!
+    view_1._cv = cv_1_sub
+    s1_sub = canvas_state()
+    assert s1_sub["doc_id"] == s1_top["doc_id"]
+
+    # 3. Switch to Unsaved Doc 2 [TOP] (identical cell name "TOP"!) -> MUST get distinct doc_id!
+    cur_view["v"] = view_2
+    s2_top = canvas_state()
+    assert s2_top["file"] == "" and s2_top["doc_id"]
+    assert s2_top["doc_id"] != s1_top["doc_id"]
+
+    # 4. Feed through real AcpAgentServer `_bind_layout` -> distinct project_ids & isolated records,
+    #    while switching back to Doc 1 restores Doc 1's exact project_id!
+    monkeypatch.setenv("AGENT_CHANNEL_HOME", str(tmp_path / "home"))
+    srv = AcpAgentServer()
+    srv._bind_layout({"layoutPath": s1_top["file"], "docId": s1_top["doc_id"]})
+    pid_1_top = srv.store.project_id
+    srv.store.append_record("user", "文档1的笔记")
+
+    srv._bind_layout({"layoutPath": s1_sub["file"], "docId": s1_sub["doc_id"]})
+    assert srv.store.project_id == pid_1_top  # Same unsaved doc, different cell -> keeps record!
+
+    srv._bind_layout({"layoutPath": s2_top["file"], "docId": s2_top["doc_id"]})
+    pid_2 = srv.store.project_id
+    assert pid_2 != pid_1_top
+    assert srv.store.load_records() == []  # Zero bleed from Doc 1!
+
+    # Switch back to Doc 1 -> restores Doc 1's record!
+    srv._bind_layout({"layoutPath": s1_top["file"], "docId": s1_top["doc_id"]})
+    assert srv.store.project_id == pid_1_top
+    assert len(srv.store.load_records()) == 1
+

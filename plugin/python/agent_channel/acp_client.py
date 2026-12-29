@@ -12,7 +12,7 @@ from .backends import klink_mcp_server
 CLIENT_INFO = {
     "name": "klayout-agent-channel",
     "title": "KLayout Vertical Agent Dock",
-    "version": "0.5.2",
+    "version": "0.5.3",
 }
 
 EXTERNAL_SYSTEM_PROMPT = (
@@ -32,6 +32,7 @@ class AcpClient:
         self.busy = False
         self.backend_id = ""
         self.layout_path = ""
+        self.doc_id = ""
         self.klink_port = ""
         self.access_mode = "approve"
         self.thinking = False
@@ -180,6 +181,8 @@ class AcpClient:
             "prompt": [{"type": "text", "text": text}],
             "layoutPath": self.layout_path or "",
         }
+        if self.doc_id and not self.layout_path:
+            params["docId"] = self.doc_id
         if self.klink_port:
             params["klinkPort"] = self.klink_port
         if self.access_mode:
@@ -279,7 +282,9 @@ class AcpClient:
         *,
         turn_id: str = "",
         layout_path: str = "",
+        doc_id: str = "",
         expected_undo_label: str = "",
+        force: bool = False,
     ) -> None:
         if not self.running():
             if callback:
@@ -290,8 +295,13 @@ class AcpClient:
             params["turnId"] = str(turn_id)
         if layout_path:
             params["layoutPath"] = str(layout_path)
+        eff_doc_id = str(doc_id or (self.doc_id if not layout_path else "")).strip()
+        if eff_doc_id:
+            params["docId"] = eff_doc_id
         if expected_undo_label:
             params["expectedUndoLabel"] = str(expected_undo_label)
+        if force:
+            params["force"] = True
         self._request("session/revert_turn", params, callback or (lambda _m: None))
 
     def focus_bbox(self, bbox_um: list[float], callback: Optional[Callable[[dict], None]] = None) -> None:
@@ -299,9 +309,17 @@ class AcpClient:
             return
         self._request("session/focus_bbox", {"bbox_um": list(bbox_um)}, callback or (lambda _m: None))
 
-    def sync_context(self, *, layout_path: str = "", active_cell: str = "", klink_port: str = "") -> None:
-        """Push live KLayout canvas file/cell/port changes immediately to the backend."""
+    def sync_context(
+        self,
+        *,
+        layout_path: str = "",
+        active_cell: str = "",
+        klink_port: str = "",
+        doc_id: str = "",
+    ) -> None:
+        """Push live KLayout canvas file/doc_id/cell/port changes immediately to the backend."""
         self.layout_path = str(layout_path or "").strip()
+        self.doc_id = "" if self.layout_path else str(doc_id or "").strip()
         if klink_port:
             self.klink_port = str(klink_port).strip()
         if not self.running() or not self.session_id or self.backend_id == "agy":
@@ -311,6 +329,8 @@ class AcpClient:
             "layoutPath": self.layout_path,
             "activeCell": str(active_cell or "").strip(),
         }
+        if self.doc_id:
+            params["docId"] = self.doc_id
         if self.klink_port:
             params["klinkPort"] = self.klink_port
         try:
@@ -366,6 +386,8 @@ class AcpClient:
             "mcpServers": [klink_mcp_server()] if spec_mcp else [],
             "layoutPath": self.layout_path or "",
         }
+        if self.doc_id and not self.layout_path:
+            params["docId"] = self.doc_id
         if self.klink_port:
             params["klinkPort"] = self.klink_port
         if self.access_mode:

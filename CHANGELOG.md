@@ -4,6 +4,29 @@ All notable changes to **Agent Channel for KLayout (`agent-for-klayout`)** are d
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), aligned with `plugin/grain.xml` versions.
 
+## [0.5.3] - 2026-12-29
+
+### Fixed (Round-2 Red-Team Edge-Case Closure against `docs/red-team-retest-v0.5.2.md`)
+- **Fail-Closed Undo When Host Omits Transaction Label (`acp_server.py`, `acp_client.py`, `dock.py`)**:
+  - When `edit.status` fails or omits `undo_label` (or the checkpoint lacks `expected_undo_label`), `_handle_revert_turn()` now pauses automatic revert with `status="blocked_unverified_stack", requiresConfirm=True, undone=0` instead of blindly popping a potential manual edit or attributing negative learning feedback.
+  - Added explicit `force=True` confirmation flow (`QMessageBox.question` in `dock.py` `_revert_checkpoint()`) that preserves `stackVerified=False` and skips negative learning feedback when stack ownership could not be verified; also hardened `_revert_checkpoint()` against isolated calls without module-level `_pya_layout_path` and added unsaved `docId` mismatch checks.
+- **Unresolved DRC `needs_recheck` Preservation Across Subsequent Writes (`harness.py`)**:
+  - Subsequent writes within the same turn no longer delete unresolved `failed`/`incomplete`/`warning` verification categories: prior `passed` categories are dropped, while unresolved categories transition to `status="needs_recheck"` (`prior_status` preserved), blocking overall `verify_status` from becoming `"passed"` (`"incomplete"`) even if an unrelated `layout_verify` passes afterwards, until the unresolved category is re-verified.
+- **Empty `rdb_summary: {}` Rejection (`tools/rdb_parser.py`)**:
+  - `parse_klink_rdb_summary()` now requires verifiable violation count evidence (an explicit non-negative integer total field such as `total_items`/`total_violations`/`total`/`count` or non-empty `categories`/`items`); empty `{}` or `{"categories": []}` without an explicit total fails closed instead of passing as `0 violations`.
+- **Same-Turn Edit DRC Cache Invalidation (`harness.py`, `tools/drc_repair.py`)**:
+  - Any write tool (`did_write`, except `drc_apply_fix`) now immediately clears `ctx.last_drc_report = None` and marks the session DRC cache stale while preserving `ctx.last_drc_code` (including across subsequent turns), so calling `drc_repair_plan` right after a same-turn edit automatically re-runs DRC on the new revision instead of returning stale repair candidates.
+- **1-to-1 Geometric Post-Write Route Readback Verification (`tools/route.py`)**:
+  - Added `_verify_post_write_routes()` separating `planning_verified` from `post_write_readback` by verifying each committed path's layer, vertex polyline (forward or reversed), width, and 4-edge bounding box 1-to-1 against `shape.query` on `route_layer`.
+  - Empty readbacks return `post_write_readback.status="unverified"` and `verify_status="incomplete"` (never `"passed"`); unrelated shapes with matching counts return `post_write_readback.status="mismatch", verified=False` and `verify_status="failed"`.
+- **End-to-End Unsaved Document Isolation in Dock & ACP Client (`dock.py`, `acp_client.py`, `acp_server.py`)**:
+  - Added `_resolve_unsaved_doc_id(view, cv)` deriving a stable per-layout/per-view `doc_id` (`unsaved_ly_<id>` / `unsaved_vw_<id>`) in `_pya_canvas_state()`, wired `doc_id` into `_last_canvas_sig`, `AcpClient.sync_context()` / `session/new` / `session/prompt` / `session/revert_turn`, and `SessionStore(..., doc_id=...)` transcript restoration & clearing.
+  - Switching cells within the same unsaved tab preserves its `doc_id` and history; switching between two unsaved tabs — even with identical cell names (`TOP`) — triggers distinct `doc_id`s and isolated timelines/project stores (live-verified on KLayout `0.30.13` with two real unsaved tabs).
+
+### Added
+- **Round-2 Adversarial Regression Tests & Closure Report (`tests/test_v5_2_redteam_fixes.py`, `docs/red-team-remediation-v0.5.3.md`)**:
+  - Added 6 targeted round-2 adversarial tests covering all 6 remaining re-audit scenarios (`147` total pytest tests passing, plus live KLayout `0.30.13` native `pya.Region`, `pya.Manager`, two-unsaved-tabs, and Qt GUI verification).
+
 ## [0.5.2] - 2026-12-29
 
 ### Fixed (Full 12-Group Red-Team Remediation against `docs/red-team-review-v0.5.1.md`)

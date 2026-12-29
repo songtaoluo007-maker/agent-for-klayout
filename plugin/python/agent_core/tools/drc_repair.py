@@ -457,12 +457,16 @@ def _handle_drc_repair_plan(args: dict[str, Any], ctx: ToolContext) -> ToolResul
 
     ctx.refresh_layout_meta()
     cluster = _find_cluster(args, ctx)
+    auto_refreshed = False
     if cluster is None and ctx.last_drc_report is None and ctx.last_drc_code:
-        # Cross-turn cache was invalidated by a newer edit; auto-refresh DRC with last known script!
+        # Cross-turn or same-turn post-edit cache was invalidated; auto-refresh DRC with last known script!
         ref_res = _handle_drc_run({"code": ctx.last_drc_code, "highlight_violations": False, "emit_ui_card": False}, ctx)
+        auto_refreshed = True
         if ref_res.ok:
             cluster = _find_cluster(args, ctx)
     if cluster is None:
+        if auto_refreshed and isinstance(ctx.last_drc_report, dict) and int(ctx.last_drc_report.get("total_violations") or 0) == 0:
+            return ToolResult.failure("最新 DRC 复查结果为 0 违例，当前已无待修复的违例簇。")
         return ToolResult.failure("当前会话没有缓存的 DRC 违例簇，请先运行 drc_run 或显式传入 cluster。")
 
     cell = str(cluster.get("cell") or ctx.resolve_cell(args.get("cell")) or "")

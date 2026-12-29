@@ -90,9 +90,44 @@ def _host_klink_port() -> str:
     return ""
 
 
+def _resolve_unsaved_doc_id(view: Any, cv: Any) -> str:
+    """Derive a stable per-document identifier for an unsaved KLayout layout/view.
+
+    Switching cells within the same unsaved layout keeps the exact same `doc_id`;
+    switching to a different unsaved tab or layout always yields a distinct `doc_id`.
+    """
+    if cv is not None:
+        layout_obj = None
+        try:
+            layout_obj = qt_get(cv, "layout", None)
+        except Exception:
+            layout_obj = None
+        if layout_obj is not None:
+            explicit = getattr(layout_obj, "_agent_doc_id", None)
+            if explicit:
+                return str(explicit)
+            return "unsaved_ly_%x" % id(layout_obj)
+    if view is not None:
+        explicit_v = getattr(view, "_agent_doc_id", None)
+        if explicit_v:
+            return str(explicit_v)
+        cv_idx = None
+        if cv is not None:
+            try:
+                raw_idx = qt_get(cv, "index", None)
+                if isinstance(raw_idx, int) and raw_idx >= 0:
+                    cv_idx = raw_idx
+            except Exception:
+                cv_idx = None
+        if cv_idx is not None:
+            return "unsaved_vw_%x_cv%d" % (id(view), cv_idx)
+        return "unsaved_vw_%x" % id(view)
+    return ""
+
+
 def _pya_canvas_state() -> dict[str, Any]:
     """Read authoritative live canvas state directly from this owning KLayout MainWindow."""
-    out: dict[str, Any] = {"has_view": False, "file": "", "cell": "", "views": 0}
+    out: dict[str, Any] = {"has_view": False, "file": "", "doc_id": "", "cell": "", "views": 0}
     try:
         app = pya.Application.instance()
         mw = app.main_window() if app is not None else None
@@ -117,6 +152,8 @@ def _pya_canvas_state() -> dict[str, Any]:
             if valid:
                 fn = qt_get(cv, "filename", "")
                 out["file"] = str(fn or "").strip()
+                if not out["file"]:
+                    out["doc_id"] = _resolve_unsaved_doc_id(view, cv)
                 try:
                     cell_obj = qt_get(cv, "cell", None)
                     if cell_obj is not None:
@@ -128,6 +165,8 @@ def _pya_canvas_state() -> dict[str, Any]:
                         out["cell"] = str(qt_get(cv, "cell_name", "") or "").strip()
                     except Exception:
                         pass
+        elif out["has_view"]:
+            out["doc_id"] = _resolve_unsaved_doc_id(view, None)
     except Exception:
         pass
     return out
@@ -243,7 +282,7 @@ class AgentChannelWidget(pya.QWidget):
         self._last_feed_w = 0
         self._poll_tick = 0
         self._connect_retries = 0
-        self._last_canvas_sig: tuple[bool, str, str, str] = (False, "", "", "")
+        self._last_canvas_sig: tuple[bool, str, str, str, str] = (False, "", "", "", "")
         self._seq = 0
 
         self._build_ui()
@@ -942,16 +981,23 @@ class AgentChannelWidget(pya.QWidget):
         state = _pya_canvas_state()
         has_view = bool(state.get("has_view"))
         path = str(state.get("file") or "")
+        doc_id = "" if path else str(state.get("doc_id") or "")
         cell = str(state.get("cell") or "")
         port = _host_klink_port()
 
-        sig = (has_view, path, cell, port)
-        prev_has_view, prev_path, _prev_cell, _prev_port = self._last_canvas_sig
-        changed = force_sync or (sig != self._last_canvas_sig)
+        sig = (has_view, path, doc_id, cell, port)
+        prev_sig = self._last_canvas_sig
+        if len(prev_sig) == 5:
+            prev_has_view, prev_path, prev_doc_id, _prev_cell, _prev_port = prev_sig
+        else:
+            prev_has_view, prev_path, _prev_cell, _prev_port = prev_sig[:4]
+            prev_doc_id = ""
+        changed = force_sync or (sig != prev_sig)
 
         if changed:
             self._last_canvas_sig = sig
             self.client.layout_path = path
+            self.client.doc_id = doc_id
             if port:
                 self.client.klink_port = port
             if path:
@@ -978,9 +1024,11 @@ class AgentChannelWidget(pya.QWidget):
                 self.layout_badge.style().polish(self.layout_badge)
             except Exception:
                 pass
-            self.client.sync_context(layout_path=path, active_cell=cell, klink_port=port)
-            # When designer switches to a different GDS while idle, isolate timelines cleanly per GDS
-            if not self._working and path and prev_path and path != prev_path:
+            self.client.sync_context(layout_path=path, active_cell=cell, klink_port=port, doc_id=doc_id)
+            # Isolate timelines cleanly per document — covering BOTH saved GDS files AND distinct unsaved tabs!
+            cur_doc_key = path or doc_id
+            prev_doc_key = prev_path or prev_doc_id
+            if not self._working and cur_doc_key and prev_doc_key and cur_doc_key != prev_doc_key:
                 self.perm_card.setVisible(False)
                 self.ask_card.setVisible(False)
                 self.memory_bar.clear_all()
@@ -992,10 +1040,11 @@ class AgentChannelWidget(pya.QWidget):
                 if not self._blocks:
                     self.stage.setCurrentWidget(self.empty)
                 else:
+                    disp_name = Path(path).name if path else "未保存版图"
                     self._append_block(
                         {
                             "kind": "sys",
-                            "text": "已切换至版图：%s%s" % (Path(path).name, (" [%s]" % cell) if cell else ""),
+                            "text": "已切换至版图：%s%s" % (disp_name, (" [%s]" % cell) if cell else ""),
                         }
                     )
             elif self._has_messages and not self._working and path and path != prev_path and prev_has_view:
@@ -1269,7 +1318,10 @@ class AgentChannelWidget(pya.QWidget):
         try:
             from agent_core.session_store import SessionStore
 
-            SessionStore(_pya_layout_path() or self.client.layout_path).clear_transcript()
+            SessionStore(
+                _pya_layout_path() or self.client.layout_path,
+                doc_id=getattr(self.client, "doc_id", "") or None,
+            ).clear_transcript()
         except Exception:
             pass
         self._blocks = []
@@ -1479,10 +1531,16 @@ class AgentChannelWidget(pya.QWidget):
                     return
                 steps = int(blk.get("undo_steps") or 1)
                 turn_id = str(blk.get("turn_id") or "")
-                layout_p = str(blk.get("layout_path") or _pya_layout_path() or self.client.layout_path or "")
+                layout_p = str(
+                    blk.get("layout_path")
+                    or getattr(self.client, "layout_path", "")
+                    or (_pya_layout_path() if "_pya_layout_path" in globals() else "")
+                    or ""
+                )
+                doc_id = str(blk.get("doc_id") or (getattr(self.client, "doc_id", "") if not layout_p or layout_p == "unsaved" else "") or "")
                 exp_label = str(blk.get("undo_top_label") or "")
 
-                def _done(msg: dict, b=blk, i=idx, req_steps=steps) -> None:
+                def _done(msg: dict, b=blk, i=idx, req_steps=steps, forced: bool = False) -> None:
                     res = (msg or {}).get("result") or {}
                     undone = int(res.get("undone", 0) if res.get("undone") is not None else 0)
                     st = str(res.get("status") or ("completed" if res.get("ok") else "error"))
@@ -1500,9 +1558,41 @@ class AgentChannelWidget(pya.QWidget):
                                     if prev_i < len(self._row_widgets):
                                         update_timeline_row(self._row_widgets[prev_i], pb, self._feed_width())
                                 break
-                        self._append_block({"kind": "sys", "text": "已核实撤回本轮 %d 步版图改动" % undone})
+                        note = "（手工确认强行执行）" if (forced and res.get("stackVerified") is False) else ""
+                        self._append_block({"kind": "sys", "text": "已核实撤回本轮 %d 步版图改动%s" % (undone, note)})
+                    elif st == "blocked_unverified_stack" and res.get("requiresConfirm") and not forced:
+                        # Pause automatic undo when host cannot verify stack-top ownership; offer manual confirmation
+                        confirmed = False
+                        try:
+                            yes_btn = qt_enum(pya.QMessageBox, "StandardButton", "Yes", 0x00004000)
+                            no_btn = qt_enum(pya.QMessageBox, "StandardButton", "No", 0x00010000)
+                            if hasattr(pya, "QMessageBox") and hasattr(pya.QMessageBox, "question"):
+                                ans = pya.QMessageBox.question(
+                                    self,
+                                    "无法核实撤销栈顶归属",
+                                    "%s\n\n是否仍要按 %d 步强制执行撤回？（若不确定，请选择「否」并在 KLayout 中用 Ctrl+Z 手工核对）"
+                                    % (str(res.get("error") or "宿主未返回事务标签"), req_steps),
+                                    yes_btn | no_btn,
+                                    no_btn,
+                                )
+                                confirmed = ans == yes_btn
+                        except Exception:
+                            confirmed = False
+                        if confirmed:
+                            self.client.revert_turn(
+                                req_steps,
+                                lambda m: _done(m, forced=True),
+                                turn_id=turn_id,
+                                layout_path=layout_p,
+                                doc_id=doc_id,
+                                expected_undo_label=exp_label,
+                                force=True,
+                            )
+                        else:
+                            err_txt = str(res.get("error") or "宿主未提供可核验的栈顶事务标签，已暂停自动撤回。")
+                            self._append_block({"kind": "error", "text": "已暂停撤回：%s" % err_txt, "retry": False})
                     else:
-                        if st.startswith("blocked_"):
+                        if st.startswith("blocked_") and st != "blocked_unverified_stack":
                             b["stale_reason"] = str(res.get("error") or "该轮已不在撤销栈顶")
                             if i < len(self._row_widgets):
                                 update_timeline_row(self._row_widgets[i], b, self._feed_width())
@@ -1514,6 +1604,7 @@ class AgentChannelWidget(pya.QWidget):
                     _done,
                     turn_id=turn_id,
                     layout_path=layout_p,
+                    doc_id=doc_id,
                     expected_undo_label=exp_label,
                 )
                 return
@@ -1769,7 +1860,10 @@ class AgentChannelWidget(pya.QWidget):
         try:
             from agent_core.session_store import SessionStore
 
-            turns = SessionStore(_pya_layout_path() or self.client.layout_path).display_turns(24)
+            turns = SessionStore(
+                _pya_layout_path() or self.client.layout_path,
+                doc_id=getattr(self.client, "doc_id", "") or None,
+            ).display_turns(24)
         except Exception:
             return
         if not turns:

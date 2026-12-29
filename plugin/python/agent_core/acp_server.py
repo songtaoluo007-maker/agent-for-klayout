@@ -639,7 +639,9 @@ class AcpAgentServer:
         steps = max(1, min(30, int(params.get("steps") or 1)))
         turn_id = str(params.get("turnId") or params.get("turn_id") or "").strip()
         req_layout = str(params.get("layoutPath") or params.get("layout_path") or "").strip()
+        req_doc_id = str(params.get("docId") or params.get("doc_id") or "").strip()
         expected_label = str(params.get("expectedUndoLabel") or params.get("expected_undo_label") or "").strip()
+        force = bool(params.get("force", False))
 
         # 1. Verify active document still matches requested checkpoint document
         live_layout = ""
@@ -666,6 +668,18 @@ class AcpAgentServer:
                     },
                 )
                 return
+        if req_doc_id and self.store.layout_path == "unsaved" and self.store.doc_id and req_doc_id != self.store.doc_id:
+            self._send_result(
+                req_id,
+                {
+                    "ok": False,
+                    "status": "blocked_layout_mismatch",
+                    "undone": 0,
+                    "requested": steps,
+                    "error": "当前活动未保存文档已切换，已拦截撤回以防误撤另一份未保存版图。",
+                },
+            )
+            return
 
         # 2. Verify target turn is still at the top of this document's tracked write stack
         stack_key = self.store.project_id
@@ -697,11 +711,12 @@ class AcpAgentServer:
             if not expected_label and tracked_entry is not None:
                 expected_label = str(tracked_entry.get("undo_top_label") or "")
 
-        # 3. Inspect KLayout's live undo stack top before popping to detect manual edits or empty stack
+        # 3. Inspect KLayout's live undo stack top before popping to detect manual edits, empty stack, or unverifiable ownership
         try:
             st = call_klink("edit.status", {}, timeout=3.0)
         except Exception:
             st = None
+        stack_verified = False
         if isinstance(st, dict):
             if st.get("has_undo") is False:
                 self._send_result(
@@ -716,21 +731,53 @@ class AcpAgentServer:
                 )
                 return
             cur_top_label = str(st.get("undo_label") or "").strip()
-            if expected_label and cur_top_label and cur_top_label != expected_label:
+            if expected_label and cur_top_label:
+                if cur_top_label != expected_label:
+                    self._send_result(
+                        req_id,
+                        {
+                            "ok": False,
+                            "status": "blocked_manual_edit",
+                            "undone": 0,
+                            "requested": steps,
+                            "expectedUndoLabel": expected_label,
+                            "currentUndoLabel": cur_top_label,
+                            "error": "检测到本轮之后存在新的画布操作（当前栈顶：「%s」，预期：「%s」），已拦截撤回以防误撤后续手工编辑。"
+                            % (cur_top_label, expected_label),
+                        },
+                    )
+                    return
+                stack_verified = True
+            elif not force:
+                # Host omitted `undo_label` or checkpoint lacked a verifiable stack-top label:
+                # Pause automatic revert rather than blindly popping a potential manual edit!
                 self._send_result(
                     req_id,
                     {
                         "ok": False,
-                        "status": "blocked_manual_edit",
+                        "status": "blocked_unverified_stack",
                         "undone": 0,
                         "requested": steps,
+                        "requiresConfirm": True,
                         "expectedUndoLabel": expected_label,
                         "currentUndoLabel": cur_top_label,
-                        "error": "检测到本轮之后存在新的画布操作（当前栈顶：「%s」，预期：「%s」），已拦截撤回以防误撤后续手工编辑。"
-                        % (cur_top_label, expected_label),
+                        "error": "当前宿主未提供可核验的撤销栈顶事务标签，无法证明栈顶仍是本轮改动；已暂停自动撤回以防误撤后续手工编辑（请核对画布后手工确认或使用 Ctrl+Z）。",
                     },
                 )
                 return
+        elif not force:
+            self._send_result(
+                req_id,
+                {
+                    "ok": False,
+                    "status": "blocked_unverified_stack",
+                    "undone": 0,
+                    "requested": steps,
+                    "requiresConfirm": True,
+                    "error": "无法读取 KLayout 撤销栈状态，无法核实栈顶事务归属；已暂停自动撤回以防误撤手工编辑。",
+                },
+            )
+            return
 
         # 4. Execute verified undo steps via KLink before/after receipt
         res = execute_verified_edit_steps(call_klink, "undo", steps, timeout=10.0)
@@ -743,13 +790,22 @@ class AcpAgentServer:
                 tracked_entry["reverted"] = True
             elif active_turns and not turn_id:
                 active_turns[-1]["reverted"] = True
-            try:
-                self.memory.mark_last_episode_undone(self.store.project_id, turn_id=turn_id)
-            except Exception:
-                pass
+            # Only attribute negative learning feedback when stack-top transaction ownership was verified!
+            if stack_verified:
+                try:
+                    self.memory.mark_last_episode_undone(self.store.project_id, turn_id=turn_id)
+                except Exception:
+                    pass
             self._send_result(
                 req_id,
-                {"ok": True, "status": "completed", "undone": done, "requested": steps, "turnId": turn_id},
+                {
+                    "ok": True,
+                    "status": "completed",
+                    "undone": done,
+                    "requested": steps,
+                    "turnId": turn_id,
+                    "stackVerified": stack_verified,
+                },
             )
             return
 

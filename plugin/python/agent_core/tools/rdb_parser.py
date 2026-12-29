@@ -335,10 +335,40 @@ def parse_lyrdb_file(path: str | Path, *, max_items: int = 500) -> dict[str, Any
 
 
 def parse_klink_rdb_summary(rdb_summary: Any, *, max_items: int = 200) -> dict[str, Any]:
-    """Fallback parser when only klink's JSON rdb_summary is available (e.g. unit tests)."""
-    if not isinstance(rdb_summary, dict):
-        return {"ok": False, "error": "rdb_summary 为空", "total_violations": 0, "categories": [], "items": [], "clusters": []}
+    """Fallback parser when only klink's JSON rdb_summary is available (e.g. unit tests).
+
+    Strictly requires verifiable violation count evidence (an explicit numeric total field or
+    non-empty categories/items) — an empty `{}` summary NEVER passes as 0 violations!
+    """
+    if not isinstance(rdb_summary, dict) or not rdb_summary:
+        return {"ok": False, "error": "rdb_summary 为空，缺少可核对的违例计数", "total_violations": 0, "categories": [], "items": [], "clusters": []}
+
+    explicit_total: Optional[int] = None
+    for tkey in ("total_items", "total_violations", "total", "item_count", "violation_count", "count"):
+        raw_val = rdb_summary.get(tkey)
+        if raw_val is not None and not isinstance(raw_val, bool):
+            try:
+                parsed_n = int(raw_val)
+            except (TypeError, ValueError):
+                return {"ok": False, "error": "rdb_summary.%s 不是有效整数" % tkey, "total_violations": 0, "categories": [], "items": [], "clusters": []}
+            if parsed_n < 0:
+                return {"ok": False, "error": "rdb_summary.%s 不能为负数" % tkey, "total_violations": 0, "categories": [], "items": [], "clusters": []}
+            explicit_total = parsed_n
+            break
+
     cats_raw = rdb_summary.get("categories") or []
+    items_raw = rdb_summary.get("items") or []
+    has_nonempty_evidence = (isinstance(cats_raw, list) and len(cats_raw) > 0) or (isinstance(items_raw, list) and len(items_raw) > 0)
+    if explicit_total is None and not has_nonempty_evidence:
+        return {
+            "ok": False,
+            "error": "rdb_summary 缺少明确违例总数（total_items/total_violations/total）且无分类/明细，无法确认 0 违例",
+            "total_violations": 0,
+            "categories": [],
+            "items": [],
+            "clusters": [],
+        }
+
     cat_desc_map: dict[str, str] = {}
     categories_out: list[dict[str, Any]] = []
     for c in cats_raw:
@@ -350,9 +380,11 @@ def parse_klink_rdb_summary(rdb_summary: Any, *, max_items: int = 200) -> dict[s
             if cnt > 0:
                 categories_out.append({"name": name, "description": desc, "count": cnt})
 
-    total = int(rdb_summary.get("total_items") or rdb_summary.get("total_violations") or 0)
+    total = explicit_total if explicit_total is not None else 0
     if total == 0 and categories_out:
         total = sum(int(c["count"]) for c in categories_out)
+    if total == 0 and isinstance(items_raw, list) and len(items_raw) > 0:
+        total = len(items_raw)
 
     items: list[dict[str, Any]] = []
     for idx, raw in enumerate((rdb_summary.get("items") or [])[:max_items]):
