@@ -1,10 +1,10 @@
-# Agent Channel for KLayout (v5.6 · grain 0.5.6)
+# Agent Channel for KLayout (v5.7 · grain 0.5.7)
 
 [![CI](https://github.com/songtaoluo007-maker/agent-for-klayout/actions/workflows/ci.yml/badge.svg)](https://github.com/songtaoluo007-maker/agent-for-klayout/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB.svg)](https://www.python.org/)
 [![KLayout 0.28+](https://img.shields.io/badge/KLayout-0.28%2B-F59E0B.svg)](https://www.klayout.de/)
-[![Grain 0.5.6](https://img.shields.io/badge/Salt%20Grain-0.5.6-16A34A.svg)](plugin/grain.xml)
+[![Grain 0.5.7](https://img.shields.io/badge/Salt%20Grain-0.5.7-16A34A.svg)](plugin/grain.xml)
 
 嵌入 **KLayout** 侧栏的**垂直领域个性化自进化版图设计 Agent**。设计师留在画布上，用自然中文描述版图需求；Agent 遵循资深 IC / 光子 / MEMS / 显示面板版图设计师工作流，自主完成**真实工艺自动感知（`.lyp/.lyt/.drc`）→ 规划/澄清 → 层次化参数绘版与避障/等长自动布线 → `.lyrdb` 坐标级 DRC 自动修复与隔离层视觉巡检 → 一键定位与撤回**，并在日常使用中通过**玻璃盒三域记忆与后台反思机制**持续吸收设计师的习惯术语、工艺避坑经验与专属设计模板。
 
@@ -102,6 +102,7 @@ klayout -e
 ```
 
 > **快速阅读与图文文档**：
+> - **[v0.5.7 六轮红队 5 组高压边界问题闭环报告](docs/red-team-remediation-v0.5.7.md)** · 写前超时缺前态严格拦截、部分撤回与重做失败如实播报、同轮手工改图即时刷新 DRC 且不污染下轮、无关同层图形与 101 实例空间过滤/截断保护、节点级错误与 Qt 卡片下界/簇数如实展示，162 项单测 + KLayout 0.30.13 实机全过
 > - **[v0.5.6 第六轮独立红队复验](docs/red-team-retest-v0.5.6.md)** · 复核第五轮 15 项未通过用例，记录 122 项新增检查，涵盖撤回恢复、层次版图、同轮改图与计数显示
 > - **[v0.5.6 五轮红队 3 组高危问题闭环报告](docs/red-team-remediation-v0.5.6.md)** · 逐写步事务链拦截穿插手改与读回超时、撤后前态核验 + 自动重做恢复防御事务重排、递归层次指纹与 `instance.query(parent=...)` 对齐、父子违例下界标注与逐分支严格校验，157 项单测 + KLayout 0.30.13 实机全过
 > - **[v0.5.5 第五轮独立红队复验](docs/red-team-retest-v0.5.5.md)** · 复跑前四轮验收，新增 82 项检查，记录多步撤回、层次版图 DRC 和子分类计数的复验结果
@@ -121,12 +122,12 @@ klayout -e
 
 ---
 
-## 仓库目录结构（v5.6）
+## 仓库目录结构（v5.7）
 
 ```text
 install.ps1 / install.sh            # Windows / Linux / macOS 一键安装与自检脚本
 plugin/
-├── grain.xml                       # Salt 插件清单 (0.5.6)
+├── grain.xml                       # Salt 插件清单 (0.5.7)
 ├── pymacros/agent_channel.lym      # KLayout autorun 入口与热重载
 └── python/
     ├── agent_core/                 # 垂直 Agent 运行时内核 (系统 Python 3.12)

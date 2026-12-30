@@ -337,43 +337,48 @@ class AgentHarness:
         revs = self._session_state.setdefault("revisions", {})
         cur_rev = int(revs.get(doc_cache_key) or 0)
         drc_cache_map = self._session_state.setdefault("drc_cache", {})
-        cached_drc = drc_cache_map.get(doc_cache_key)
-        if isinstance(cached_drc, dict):
-            if cached_drc.get("code"):
-                ctx.last_drc_code = str(cached_drc.get("code") or "")
-            cached_cell = str(cached_drc.get("cell") or "")
-            cur_cell = str(ctx.active_cell or "")
-            cell_matches = (not cached_cell) or (not cur_cell) or (cached_cell == cur_cell)
-            rev_matches = int(cached_drc.get("revision") or 0) == cur_rev
-            geom_matches = True
-            edit_matches = True
-            if cached_drc.get("report") and rev_matches and cell_matches and not os.environ.get("AGENT_CHANNEL_SKIP_KLINK"):
-                cached_ghash = str(cached_drc.get("geom_hash") or "")
-                if cached_drc.get("geom_complete") and cached_ghash:
-                    live_fp = capture_cell_geometry_fingerprint(self.klink_call, cur_cell or cached_cell)
+
+        def _check_drc_cache_fresh(cached_rec: dict[str, Any], active_cell: str) -> tuple[bool, bool]:
+            """Verify cached DRC report still matches live document revision, cell, geometry, and edit stack."""
+            cached_cell = str(cached_rec.get("cell") or "")
+            cur_c = str(active_cell or "")
+            cell_ok = (not cached_cell) or (not cur_c) or (cached_cell == cur_c)
+            rev_ok = int(cached_rec.get("revision") or 0) == cur_rev
+            geom_ok = True
+            edit_ok = True
+            if cached_rec.get("report") and rev_ok and cell_ok and not os.environ.get("AGENT_CHANNEL_SKIP_KLINK"):
+                cached_ghash = str(cached_rec.get("geom_hash") or "")
+                if cached_rec.get("geom_complete") and cached_ghash:
+                    live_fp = capture_cell_geometry_fingerprint(self.klink_call, cur_c or cached_cell)
                     if (
                         (not live_fp.get("available"))
                         or (not live_fp.get("complete"))
                         or (live_fp.get("hash") != cached_ghash)
                     ):
-                        geom_matches = False
-                elif cached_drc.get("geom_available"):
+                        geom_ok = False
+                elif cached_rec.get("geom_available"):
                     # Geometry fingerprint at DRC time was incomplete (e.g. instance.query failed, >64 cells, or truncated):
                     # never blindly serve stale hierarchical/large-cell DRC candidates without rechecking!
-                    geom_matches = False
-                cached_esig = cached_drc.get("edit_sig")
+                    geom_ok = False
+                cached_esig = cached_rec.get("edit_sig")
                 if cached_esig is not None:
                     live_esig = read_edit_status_sig(self.klink_call)
                     if live_esig is None or tuple(live_esig) != tuple(cached_esig):
-                        edit_matches = False
+                        edit_ok = False
+            return bool(rev_ok and cell_ok and geom_ok and edit_ok), bool(geom_ok and edit_ok)
 
-            if cached_drc.get("report") and rev_matches and cell_matches and geom_matches and edit_matches:
+        cached_drc = drc_cache_map.get(doc_cache_key)
+        if isinstance(cached_drc, dict):
+            if cached_drc.get("code"):
+                ctx.last_drc_code = str(cached_drc.get("code") or "")
+            is_fresh, live_ok = _check_drc_cache_fresh(cached_drc, ctx.active_cell)
+            if cached_drc.get("report") and is_fresh:
                 ctx.last_drc_report = cached_drc.get("report")
                 ctx.drc_repair_history = list(cached_drc.get("history") or [])
             else:
                 # Document was edited, reverted, or modified out-of-band; keep script for auto-refresh, drop stale clusters!
                 ctx.last_drc_report = None
-                if not (geom_matches and edit_matches):
+                if not live_ok:
                     cur_rev += 1
                     revs[doc_cache_key] = cur_rev
                     cached_drc["report"] = None
@@ -718,6 +723,7 @@ class AgentHarness:
                         chk_extra = list(prev_ws.get("extra_cells") or [])
                         mid_fp = capture_cell_geometry_fingerprint(self.klink_call, chk_cell, extra_cells=chk_extra)
                         mid_esig = read_edit_status_sig(self.klink_call)
+                        prev_geom_verified = False
                         if prev_ws.get("post_geom_complete") and prev_ws.get("post_geom_hash"):
                             if (
                                 (not mid_fp.get("available"))
@@ -725,10 +731,22 @@ class AgentHarness:
                                 or (mid_fp.get("hash") != prev_ws.get("post_geom_hash"))
                             ):
                                 checkpoint.turn_contiguous = False
+                            else:
+                                prev_geom_verified = True
                         elif prev_ws.get("post_geom_available"):
                             checkpoint.turn_contiguous = False
                         if prev_ws.get("post_edit_sig") is not None:
-                            if mid_esig is None or list(mid_esig) != list(prev_ws.get("post_edit_sig")):
+                            prev_sig = list(prev_ws.get("post_edit_sig"))
+                            if mid_esig is None:
+                                checkpoint.turn_contiguous = False
+                            elif prev_geom_verified:
+                                # When live geometry matches `post_geom_hash` identically, an intervening
+                                # manual edit that was immediately undone leaves only `has_redo/redo_label`
+                                # set while undo-stack top `(has_undo, undo_label)` is unchanged; the next
+                                # write discards the redo branch so the undo stack remains strictly contiguous!
+                                if (bool(mid_esig[0]), str(mid_esig[2])) != (bool(prev_sig[0]), str(prev_sig[2])):
+                                    checkpoint.turn_contiguous = False
+                            elif list(mid_esig) != prev_sig:
                                 checkpoint.turn_contiguous = False
                         if chk_cell == step_cell and chk_extra == step_extra_cells:
                             pre_step_fp = mid_fp
@@ -744,6 +762,21 @@ class AgentHarness:
                     if pre_step_esig is None:
                         pre_step_esig = read_edit_status_sig(self.klink_call)
 
+                # Before consuming cached DRC report in the SAME turn (e.g. `drc_run` -> host manual edit -> `drc_repair_plan`),
+                # re-verify live geometry & undo-stack boundary against the snapshot captured when that DRC report was produced!
+                if tool_def.name in ("drc_repair_plan", "drc_apply_fix") and ctx.last_drc_report is not None:
+                    cur_cached_drc = drc_cache_map.get(doc_cache_key)
+                    if isinstance(cur_cached_drc, dict) and cur_cached_drc.get("report"):
+                        is_fresh_now, live_ok_now = _check_drc_cache_fresh(cur_cached_drc, ctx.active_cell)
+                        if not is_fresh_now:
+                            ctx.last_drc_report = None
+                            if not live_ok_now:
+                                cur_rev += 1
+                                revs[doc_cache_key] = cur_rev
+                            cur_cached_drc["report"] = None
+                            cur_cached_drc["stale"] = True
+
+                report_before_tool = ctx.last_drc_report
                 try:
                     res = tool_def.handler(exec_args, ctx)
                 except Exception as exc:
@@ -801,9 +834,12 @@ class AgentHarness:
                                 "undo_steps": int(res.undo_steps),
                                 "pre_geom_hash": str(pre_step_fp.get("hash") or "") if pre_ok else "",
                                 "pre_geom_complete": pre_ok,
+                                "pre_geom_available": bool(isinstance(pre_step_fp, dict) and pre_step_fp.get("available")),
+                                "pre_geom_error": bool(isinstance(pre_step_fp, dict) and pre_step_fp.get("error")),
                                 "post_geom_hash": str(post_step_fp.get("hash") or "") if post_ok else "",
                                 "post_geom_complete": post_ok,
                                 "post_geom_available": bool(post_step_fp.get("available")),
+                                "post_geom_error": bool(post_step_fp.get("error")),
                                 "pre_edit_sig": list(pre_step_esig) if pre_step_esig is not None else None,
                                 "post_edit_sig": list(post_step_esig) if post_step_esig is not None else None,
                                 "post_undo_label": str(post_step_esig[2]) if post_step_esig is not None else "",
@@ -869,29 +905,39 @@ class AgentHarness:
                     }
                     _recompute_checkpoint_verification(checkpoint)
 
-                # Persist latest DRC report & code in session_state strictly bound to (project_id, cur_rev, cell, live geometry)
+                # Persist latest DRC report & code in session_state strictly bound to (project_id, cur_rev, cell, live geometry).
+                # IMPORTANT: ONLY re-stamp geometry/edit snapshots when DRC ACTUALLY ran (`drc_run`, `drc_apply_fix`, or
+                # `drc_repair_plan` auto-refresh producing a brand-new report object) — NEVER re-stamp an old report with a newer canvas!
                 if tool_def.name in ("drc_run", "drc_apply_fix", "drc_repair_plan") and ctx.last_drc_report is not None:
-                    drc_fp = (
-                        capture_cell_geometry_fingerprint(self.klink_call, ctx.active_cell)
-                        if not os.environ.get("AGENT_CHANNEL_SKIP_KLINK")
-                        else {"available": False, "complete": False, "hash": ""}
+                    drc_actually_ran = (
+                        tool_def.name in ("drc_run", "drc_apply_fix")
+                        or (ctx.last_drc_report is not report_before_tool)
+                        or (doc_cache_key not in drc_cache_map)
                     )
-                    drc_esig = (
-                        read_edit_status_sig(self.klink_call)
-                        if not os.environ.get("AGENT_CHANNEL_SKIP_KLINK")
-                        else None
-                    )
-                    drc_cache_map[doc_cache_key] = {
-                        "revision": cur_rev,
-                        "cell": str(ctx.active_cell or ""),
-                        "code": ctx.last_drc_code,
-                        "report": ctx.last_drc_report,
-                        "history": list(ctx.drc_repair_history),
-                        "geom_hash": str(drc_fp.get("hash") or "") if (drc_fp.get("available") and drc_fp.get("complete")) else "",
-                        "geom_complete": bool(drc_fp.get("available") and drc_fp.get("complete")),
-                        "geom_available": bool(drc_fp.get("available")),
-                        "edit_sig": list(drc_esig) if drc_esig is not None else None,
-                    }
+                    if drc_actually_ran:
+                        drc_fp = (
+                            capture_cell_geometry_fingerprint(self.klink_call, ctx.active_cell)
+                            if not os.environ.get("AGENT_CHANNEL_SKIP_KLINK")
+                            else {"available": False, "complete": False, "hash": ""}
+                        )
+                        drc_esig = (
+                            read_edit_status_sig(self.klink_call)
+                            if not os.environ.get("AGENT_CHANNEL_SKIP_KLINK")
+                            else None
+                        )
+                        drc_cache_map[doc_cache_key] = {
+                            "revision": cur_rev,
+                            "cell": str(ctx.active_cell or ""),
+                            "code": ctx.last_drc_code,
+                            "report": ctx.last_drc_report,
+                            "history": list(ctx.drc_repair_history),
+                            "geom_hash": str(drc_fp.get("hash") or "") if (drc_fp.get("available") and drc_fp.get("complete")) else "",
+                            "geom_complete": bool(drc_fp.get("available") and drc_fp.get("complete")),
+                            "geom_available": bool(drc_fp.get("available")),
+                            "edit_sig": list(drc_esig) if drc_esig is not None else None,
+                        }
+                    elif isinstance(drc_cache_map.get(doc_cache_key), dict):
+                        drc_cache_map[doc_cache_key]["history"] = list(ctx.drc_repair_history)
 
                 status = "completed" if res.ok else "failed"
                 if not is_meta_silent:

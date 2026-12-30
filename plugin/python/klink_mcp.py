@@ -64,7 +64,7 @@ def handle(msg: dict) -> None:
             {
                 "protocolVersion": "2024-11-05",
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "klayout-vertical-mcp", "version": "0.5.6"},
+                "serverInfo": {"name": "klayout-vertical-mcp", "version": "0.5.7"},
             },
         )
         return

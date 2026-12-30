@@ -476,30 +476,56 @@ def _handle_drc_repair_plan(args: dict[str, Any], ctx: ToolContext) -> ToolResul
 
     local_shapes = _query_local_shapes(cluster, cell, ctx)
 
-    # Cell-First hierarchy guard: if no flat shapes exist in `cell`, check whether violation lives inside a child instance
-    if not local_shapes and cell and isinstance(cluster.get("bbox_um"), list) and len(cluster["bbox_um"]) == 4:
-        try:
-            iq = ctx.call_klink("instance.query", {"parent": cell, "limit": 100})
-        except Exception as exc:
-            return ToolResult.failure(
-                "在顶层单元 %s 违例区域未查到直接扁平图形，且子实例查询（instance.query）失败（%s），无法确认违例归属；为防在错误单元层糊补丁，已拒绝生成顶层修复候选。"
-                % (cell, exc)
-            )
-        insts = iq.get("instances") if isinstance(iq, dict) and isinstance(iq.get("instances"), list) else []
-        hit_children: list[str] = []
+    # Cell-First hierarchy guard:
+    # Check whether ANY direct flat shape in `cell` ACTUALLY participates in the violation bbox
+    # (not merely an unrelated flat box sitting elsewhere inside the ±8 µm context window!).
+    # Also use KLink 0.7.0's spatial `bbox_um` filter + high `limit` on `instance.query`, and
+    # fail closed if instance enumeration is truncated (`truncated=true`)!
+    if cell and isinstance(cluster.get("bbox_um"), list) and len(cluster["bbox_um"]) == 4:
         vbb = [float(v) for v in cluster["bbox_um"]]
-        for inst in insts:
-            if not isinstance(inst, dict):
+        direct_pad = max((ctx.dbu or 0.001) * 2.0, 0.05)
+        cluster_layer_set = {str(x).strip() for x in (cluster.get("layers") or []) if str(x).strip()}
+        direct_hit_shapes = []
+        for sh in local_shapes:
+            kind_s = str(sh.get("type") or sh.get("kind") or "").strip().lower()
+            if kind_s == "text":
                 continue
-            ibb = _shape_bbox_um(inst, ctx.dbu)
-            child_name = str(inst.get("child") or inst.get("cell") or "")
-            if ibb and child_name and _boxes_overlap(ibb, vbb, pad=0.5) and child_name not in hit_children:
-                hit_children.append(child_name)
-        if hit_children:
-            return ToolResult.failure(
-                "违例簇 %s 位于子单元实例 %s 内部（顶层 %s 无扁平图形）；为守住 Cell-First 层次化原则，禁止在顶层糊补丁，请先切入对应子单元再执行修复。"
-                % (cluster.get("cluster_id") or "C01", ", ".join(hit_children[:4]), cell)
-            )
+            sh_ly = str(sh.get("layer") or "").strip()
+            if cluster_layer_set and sh_ly and sh_ly not in cluster_layer_set:
+                continue
+            sbb = _shape_bbox_um(sh, ctx.dbu)
+            if sbb and _boxes_overlap(sbb, vbb, pad=direct_pad):
+                direct_hit_shapes.append(sh)
+
+        if not direct_hit_shapes:
+            q_vbb = [vbb[0] - 0.5, vbb[1] - 0.5, vbb[2] + 0.5, vbb[3] + 0.5]
+            try:
+                iq = ctx.call_klink("instance.query", {"parent": cell, "bbox_um": q_vbb, "limit": 5000})
+            except Exception as exc:
+                return ToolResult.failure(
+                    "在顶层单元 %s 违例几何处未查到直接参与违例的扁平图形，且子实例查询（instance.query）失败（%s），无法确认违例归属；为防在错误单元层糊补丁，已拒绝生成顶层修复候选。"
+                    % (cell, exc)
+                )
+            insts = iq.get("instances") if isinstance(iq, dict) and isinstance(iq.get("instances"), list) else []
+            inst_truncated = bool(isinstance(iq, dict) and iq.get("truncated"))
+            hit_children: list[str] = []
+            for inst in insts:
+                if not isinstance(inst, dict):
+                    continue
+                ibb = _shape_bbox_um(inst, ctx.dbu)
+                child_name = str(inst.get("child") or inst.get("cell") or "")
+                if ibb and child_name and _boxes_overlap(ibb, vbb, pad=0.5) and child_name not in hit_children:
+                    hit_children.append(child_name)
+            if hit_children:
+                return ToolResult.failure(
+                    "违例簇 %s 位于子单元实例 %s 内部（顶层 %s 在违例几何处无直接参与的扁平图形）；为守住 Cell-First 层次化原则，禁止在顶层糊补丁，请先切入对应子单元再执行修复。"
+                    % (cluster.get("cluster_id") or "C01", ", ".join(hit_children[:4]), cell)
+                )
+            if inst_truncated:
+                return ToolResult.failure(
+                    "在顶层单元 %s 违例几何处未查到直接参与违例的扁平图形，且子实例查询结果被截断（truncated=true），无法排除违例源自未返回的子单元实例；已暂停生成顶层修复候选，请先在完整报告中确认违例归属单元。"
+                    % cell
+                )
 
     frozen_layers = []
     for fl in args.get("frozen_layers") or []:
@@ -715,21 +741,44 @@ def _handle_drc_batch_auto_fix(args: dict[str, Any], ctx: ToolContext) -> ToolRe
             continue
 
         local_shapes = _query_local_shapes(target_cluster, cell, ctx)
-        # Cell-First sub-cell hierarchy protection
-        if not local_shapes and cell:
-            try:
-                inst_res = ctx.call_klink(
-                    "instance.query",
-                    {"parent": cell, "bbox_um": target_cluster.get("context_window_um") or target_cluster.get("bbox_um"), "limit": 10},
-                ) or {}
-                if inst_res.get("instances"):
+        # Cell-First sub-cell hierarchy protection (check direct participation at violation bbox, not full ±8µm window!)
+        t_vbb = target_cluster.get("bbox_um")
+        if cell and isinstance(t_vbb, list) and len(t_vbb) == 4:
+            tvbb_f = [float(v) for v in t_vbb]
+            d_pad = max((ctx.dbu or 0.001) * 2.0, 0.05)
+            direct_hits = [
+                sh for sh in local_shapes if (lambda sbb: bool(sbb and _boxes_overlap(sbb, tvbb_f, pad=d_pad)))(_shape_bbox_um(sh, ctx.dbu))
+            ]
+            if not direct_hits:
+                q_tbb = [tvbb_f[0] - 0.5, tvbb_f[1] - 0.5, tvbb_f[2] + 0.5, tvbb_f[3] + 0.5]
+                try:
+                    inst_res = ctx.call_klink(
+                        "instance.query",
+                        {"parent": cell, "bbox_um": q_tbb, "limit": 5000},
+                    ) or {}
+                    inst_list = inst_res.get("instances") if isinstance(inst_res, dict) and isinstance(inst_res.get("instances"), list) else []
+                    has_hit_child = any(
+                        isinstance(ins, dict)
+                        and _shape_bbox_um(ins, ctx.dbu)
+                        and _boxes_overlap(_shape_bbox_um(ins, ctx.dbu), tvbb_f, pad=0.5)
+                        for ins in inst_list
+                    )
+                    if has_hit_child or bool(isinstance(inst_res, dict) and inst_res.get("truncated")):
+                        skipped_keys.add(target_key)
+                        skipped_log.append(
+                            {
+                                "cluster_id": cid,
+                                "rule_id": target_cluster.get("rule_id"),
+                                "reason": "违例源自子单元实例内部或实例查询截断（已按 Cell-First 原则跳过顶层硬补）",
+                            }
+                        )
+                        continue
+                except Exception:
                     skipped_keys.add(target_key)
                     skipped_log.append(
-                        {"cluster_id": cid, "rule_id": target_cluster.get("rule_id"), "reason": "违例源自子单元实例内部（已按 Cell-First 原则跳过顶层硬补）"}
+                        {"cluster_id": cid, "rule_id": target_cluster.get("rule_id"), "reason": "子实例归属查询失败，已按 Cell-First 原则跳过顶层硬补"}
                     )
                     continue
-            except Exception:
-                pass
 
         menu = generate_bounded_repair_menu(
             target_cluster,

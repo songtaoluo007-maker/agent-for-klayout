@@ -2882,5 +2882,488 @@ def test_r5_drc_summary_parent_child_lower_bound_per_branch_coverage_strict_bool
     assert d_ni["violations"] == 2 and d_ni["count_complete"] is True and d_ni["count_is_lower_bound"] is False
 
 
+# ---------------------------------------------------------------------------
+# Round-6 Adversarial Red-Team Remediation Regression Suite (v0.5.7)
+# Covers all 12 failing checks + Qt cluster card check in `docs/red-team-retest-v0.5.6.md`
+# ---------------------------------------------------------------------------
+
+
+def test_r6_prewrite_timeout_blocks_delete_redraw_misundo_and_manual_then_undo_passes(tmp_path, monkeypatch):
+    """P0: Pre-write shape.query timeout before B + delete/redraw A must fail closed; manual_then_undo stays clean."""
+    gds = tmp_path / "r6_prewrite_timeout.gds"
+    gds.write_bytes(b"")
+    monkeypatch.setenv("AGENT_CHANNEL_HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("AGENT_CHANNEL_SKIP_KLINK", raising=False)
+    import agent_core.acp_server as acp_mod
+
+    reg = build_default_registry()
+
+    # 1. P0 attack: Turn A clean, Turn B pre-write shape.query times out (post-write succeeds),
+    #    then delete A + redraw A at exact original coordinates with SAME_LBL -> click B MUST NOT delete A!
+    st1, fk1, add1, del1, _u1, _r1 = _make_stateful_klink_env(gds)
+    monkeypatch.setattr(acp_mod, "call_klink", fk1)
+    srv1 = AcpAgentServer()
+    srv1.store = srv1.store.rebind(str(gds))
+    fb1: list[str] = []
+    monkeypatch.setattr(srv1.memory, "mark_last_episode_undone", lambda pid, turn_id="": fb1.append(turn_id))
+    rep1: list[dict[str, Any]] = []
+    srv1._send_result = lambda rid, res: rep1.append(res)  # type: ignore[method-assign]
+
+    def _run_draw(srv, fk, tc_id: str, bbox: list[float]) -> dict[str, Any]:
+        h = AgentHarness(
+            provider=_ScriptedProvider(
+                [
+                    ProviderTurn(tool_calls=[_tc(tc_id, "draw_shapes", {"cell": "TOP", "layer": "3/0", "bbox_um": bbox})]),
+                    ProviderTurn(content="ok"),
+                ]
+            ),
+            registry=reg,
+            store=srv.store,
+            klink_call=fk,
+            emit_update=lambda _u: None,
+            request_permission=lambda _p: "allow-once",
+            session_state=srv._session_drc_cache,
+        )
+        cp = h.run_turn("draw", access_mode="local")["checkpoint"]
+        _push_checkpoint_to_server(srv, cp, gds)
+        return cp
+
+    _run_draw(srv1, fk1, "a1", [0, 0, 5, 5])
+    # Inject timeout RIGHT BEFORE writing B!
+    st1["timeout_next_shape_query"] = True
+    cp_b = _run_draw(srv1, fk1, "b1", [10, 0, 15, 5])
+    assert cp_b["pre_geom_complete"] is False and cp_b["post_geom_complete"] is True
+    assert cp_b["write_steps"][0]["pre_geom_error"] is True
+
+    # Delete A, then redraw A at [0,0,5,5] with SAME_LBL
+    del1("S1")
+    add1("REDRAW_A", 0.0, layer="3/0")
+    assert [t for t, _, _ in st1["shapes"]] == ["S2", "REDRAW_A"]
+
+    srv1._handle_revert_turn(1, {"turnId": cp_b["turn_id"], "steps": 1, "layoutPath": str(gds)})
+    assert rep1[-1]["ok"] is False and rep1[-1]["status"] == "blocked_unverified_stack"
+    assert rep1[-1]["undone"] == 0 and rep1[-1]["requiresConfirm"] is True
+    assert rep1[-1]["stackVerified"] is False and rep1[-1]["turnReverted"] is False
+    assert [t for t, _, _ in st1["shapes"]] == ["S2", "REDRAW_A"]  # Neither A nor B deleted!
+    assert fb1 == []
+
+    # Even if user clicks Yes (`force=True`), MUST stay forced_unverified with 0 negative feedback!
+    srv1._handle_revert_turn(2, {"turnId": cp_b["turn_id"], "steps": 1, "layoutPath": str(gds), "force": True})
+    assert rep1[-1]["status"] == "forced_unverified" and rep1[-1]["stackVerified"] is False and rep1[-1]["turnReverted"] is False
+    assert fb1 == []
+
+    # 2. Control (`manual_then_undo`): A -> Manual M -> immediate Undo M -> B in one turn -> stack is cleanly [A, B]!
+    st2, fk2, add2, _d2, undo2, _r2 = _make_stateful_klink_env(gds)
+    monkeypatch.setattr(acp_mod, "call_klink", fk2)
+    srv2 = AcpAgentServer()
+    srv2.store = srv2.store.rebind(str(gds))
+    rep2: list[dict[str, Any]] = []
+    srv2._send_result = lambda rid, res: rep2.append(res)  # type: ignore[method-assign]
+
+    class _ManualThenUndoProvider(_ScriptedProvider):
+        def __init__(self, turns):
+            super().__init__(turns)
+            self._r = 0
+
+        def stream_turn(self, messages, **kwargs):
+            self._r += 1
+            if self._r == 2:
+                add2("SLIP_M", 30.0, label="Manual slip M")
+                undo2()
+            return super().stream_turn(messages, **kwargs)
+
+    out_m = AgentHarness(
+        provider=_ManualThenUndoProvider(
+            [
+                ProviderTurn(tool_calls=[_tc("ma", "draw_shapes", {"cell": "TOP", "layer": "3/0", "bbox_um": [0, 0, 5, 5]})]),
+                ProviderTurn(tool_calls=[_tc("mb", "draw_shapes", {"cell": "TOP", "layer": "3/0", "bbox_um": [10, 0, 15, 5]})]),
+                ProviderTurn(content="done"),
+            ]
+        ),
+        registry=reg,
+        store=srv2.store,
+        klink_call=fk2,
+        emit_update=lambda _u: None,
+        request_permission=lambda _p: "allow-once",
+        session_state=srv2._session_drc_cache,
+    ).run_turn("draw two", access_mode="local")
+    cp_m = out_m["checkpoint"]
+    assert cp_m["turn_contiguous"] is True
+    _push_checkpoint_to_server(srv2, cp_m, gds)
+    srv2._handle_revert_turn(1, {"turnId": cp_m["turn_id"], "steps": 2, "layoutPath": str(gds)})
+    assert rep2[-1]["ok"] is True and rep2[-1]["status"] == "completed" and rep2[-1]["undone"] == 2
+    assert st2["shapes"] == []
+
+
+def test_r6_partial_undo_timeout_and_auto_redo_failure_messages_match_actual_canvas(tmp_path, monkeypatch):
+    """P1: (A) 2nd edit.undo timeout must report cumulative 1/2 progress; (B) edit.redo timeout must never claim restored."""
+    gds = tmp_path / "r6_timeout_msgs.gds"
+    gds.write_bytes(b"")
+    monkeypatch.setenv("AGENT_CHANNEL_HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("AGENT_CHANNEL_SKIP_KLINK", raising=False)
+    import agent_core.acp_server as acp_mod
+
+    reg = build_default_registry()
+
+    # Case A: 2-step turn -> 2nd edit.undo raises TimeoutError after 1st already popped B!
+    st_a, base_fk_a, _add_a, _del_a, _u_a, _r_a = _make_stateful_klink_env(gds)
+    undo_calls = [0]
+
+    def fk_a(method: str, params=None, timeout: float = 10.0):
+        if method == "edit.undo":
+            undo_calls[0] += 1
+            if undo_calls[0] == 2:
+                raise TimeoutError("simulated 2nd edit.undo timeout")
+        return base_fk_a(method, params, timeout)
+
+    monkeypatch.setattr(acp_mod, "call_klink", fk_a)
+    srv_a = AcpAgentServer()
+    srv_a.store = srv_a.store.rebind(str(gds))
+    rep_a: list[dict[str, Any]] = []
+    srv_a._send_result = lambda rid, res: rep_a.append(res)  # type: ignore[method-assign]
+
+    cp_2 = AgentHarness(
+        provider=_ScriptedProvider(
+            [
+                ProviderTurn(tool_calls=[_tc("u1", "draw_shapes", {"cell": "TOP", "layer": "3/0", "bbox_um": [0, 0, 5, 5]})]),
+                ProviderTurn(tool_calls=[_tc("u2", "draw_shapes", {"cell": "TOP", "layer": "3/0", "bbox_um": [10, 0, 15, 5]})]),
+                ProviderTurn(content="done"),
+            ]
+        ),
+        registry=reg,
+        store=srv_a.store,
+        klink_call=fk_a,
+        emit_update=lambda _u: None,
+        request_permission=lambda _p: "allow-once",
+        session_state=srv_a._session_drc_cache,
+    ).run_turn("two steps", access_mode="local")["checkpoint"]
+    _push_checkpoint_to_server(srv_a, cp_2, gds)
+
+    srv_a._handle_revert_turn(1, {"turnId": cp_2["turn_id"], "steps": 2, "layoutPath": str(gds)})
+    assert rep_a[-1]["ok"] is False and rep_a[-1]["status"] == "timeout"
+    assert rep_a[-1]["undone"] == 1 and rep_a[-1]["requested"] == 2
+    assert "1/2" in str(rep_a[-1].get("error") or "")
+    assert "超时" in str(rep_a[-1].get("error") or "")
+    assert len(st_a["shapes"]) == 1  # B removed, A remains
+
+    # Case B: Mismatch detected -> edit.redo raises TimeoutError -> error MUST NOT contradictorily claim restored/0 undone!
+    st_b, base_fk_b, add_b, del_b, _u_b, _r_b = _make_stateful_klink_env(gds)
+    fail_redo = [False]
+
+    def fk_b(method: str, params=None, timeout: float = 10.0):
+        if method == "edit.redo" and fail_redo[0]:
+            raise TimeoutError("simulated edit.redo timeout")
+        return base_fk_b(method, params, timeout)
+
+    monkeypatch.setattr(acp_mod, "call_klink", fk_b)
+    srv_b = AcpAgentServer()
+    srv_b.store = srv_b.store.rebind(str(gds))
+    rep_b: list[dict[str, Any]] = []
+    srv_b._send_result = lambda rid, res: rep_b.append(res)  # type: ignore[method-assign]
+
+    for tid, bb in (("rb1", [0, 0, 5, 5]), ("rb2", [10, 0, 15, 5])):
+        cp_x = AgentHarness(
+            provider=_ScriptedProvider(
+                [
+                    ProviderTurn(tool_calls=[_tc(tid, "draw_shapes", {"cell": "TOP", "layer": "3/0", "bbox_um": bb})]),
+                    ProviderTurn(content="ok"),
+                ]
+            ),
+            registry=reg,
+            store=srv_b.store,
+            klink_call=fk_b,
+            emit_update=lambda _u: None,
+            request_permission=lambda _p: "allow-once",
+            session_state=srv_b._session_drc_cache,
+        ).run_turn("draw", access_mode="local")["checkpoint"]
+        _push_checkpoint_to_server(srv_b, cp_x, gds)
+        cp_last = cp_x
+
+    del_b("S1")
+    add_b("REDRAW_A", 0.0, layer="3/0")
+    fail_redo[0] = True
+    srv_b._handle_revert_turn(1, {"turnId": cp_last["turn_id"], "steps": 1, "layoutPath": str(gds)})
+    assert rep_b[-1]["ok"] is False and rep_b[-1]["status"] == "recovery_failed"
+    assert rep_b[-1]["restoredViaRedo"] is False and rep_b[-1]["undone"] == 1
+    err_b = str(rep_b[-1].get("error") or "")
+    assert "恢复原状" not in err_b and "净撤回 0 步" not in err_b
+    assert "自动重做恢复失败" in err_b and "净撤回 1 步" in err_b
+    assert len(st_b["shapes"]) == 1  # Honest match with actual canvas (1 shape missing)
+
+
+def test_r6_same_turn_manual_edit_after_drc_refreshes_immediately_and_does_not_poison_next_turn(tmp_path, monkeypatch):
+    """P1: Manual fill (1->0) or manual undo (0->1) BETWEEN drc_run and drc_repair_plan in the SAME turn must auto-refresh."""
+    gds = tmp_path / "r6_same_turn_drc.gds"
+    gds.write_bytes(b"")
+    rdb_viol = """<?xml version="1.0" encoding="utf-8"?>
+<report-database>
+  <categories><category><name>M3.S</name><description>Min space 0.03 um</description></category></categories>
+  <cells><cell><name>TOP</name></cell></cells>
+  <items>
+    <item><category>M3.S</category><cell>TOP</cell><values><value>edge-pair: (0,0;0,10)/(0.02,0;0.02,10)</value></values></item>
+  </items>
+</report-database>"""
+
+    canvas: dict[str, Any] = {
+        "has_gap": True,
+        "shapes": [[-1000, 0, 0, 10000], [20, 0, 1020, 10000]],
+        "drc_calls": 0,
+        "edit_seq": 0,
+    }
+
+    def _set_gap(has_gap: bool) -> None:
+        canvas["has_gap"] = has_gap
+        canvas["edit_seq"] += 1
+        canvas["shapes"] = (
+            [[-1000, 0, 0, 10000], [20, 0, 1020, 10000]] if has_gap else [[-1000, 0, 1020, 10000]]
+        )
+
+    def fk(method: str, params=None, timeout: float = 20.0):
+        params = params or {}
+        if method == "layout.info":
+            return {"has_view": True, "file": str(gds), "cell": "TOP", "dbu": 0.001, "layers": ["3/0"]}
+        if method == "shape.query":
+            return {"shapes": [{"type": "box", "layer": "3/0", "bbox_dbu": b} for b in canvas["shapes"]], "truncated": False}
+        if method == "instance.query":
+            if "parent" not in params:
+                raise KeyError("parent")
+            return {"parent": params["parent"], "instances": [], "truncated": False}
+        if method == "edit.status":
+            return {"has_undo": canvas["edit_seq"] > 0, "has_redo": False, "undo_label": f"seq_{canvas['edit_seq']}", "redo_label": ""}
+        if method == "drc.run":
+            canvas["drc_calls"] += 1
+            if not canvas["has_gap"]:
+                return {"ok": True, "rdb_summary": {"total_items": 0, "categories": []}}
+            out_p = Path(params.get("output_rdb") or (tmp_path / f"st_{canvas['drc_calls']}.lyrdb"))
+            out_p.write_text(rdb_viol, encoding="utf-8")
+            return {"ok": True, "output_rdb": str(out_p)}
+        return {"ok": True}
+
+    monkeypatch.setenv("AGENT_CHANNEL_HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("AGENT_CHANNEL_SKIP_KLINK", raising=False)
+    reg = build_default_registry()
+    srv = AcpAgentServer()
+    srv.store = srv.store.rebind(str(gds))
+    shared = srv._session_drc_cache
+
+    def _run_seq(tool_list: list[dict[str, Any]], *, hook_before_round2=None):
+        evs: list[dict[str, Any]] = []
+
+        class _HProv(_ScriptedProvider):
+            def __init__(self, turns):
+                super().__init__(turns)
+                self._r = 0
+
+            def stream_turn(self, messages, **kwargs):
+                self._r += 1
+                if self._r == 2 and hook_before_round2 is not None:
+                    hook_before_round2()
+                return super().stream_turn(messages, **kwargs)
+
+        AgentHarness(
+            provider=_HProv([ProviderTurn(tool_calls=[t]) for t in tool_list] + [ProviderTurn(content="ok")]),
+            registry=reg,
+            store=srv.store,
+            klink_call=fk,
+            emit_update=lambda u: evs.append(u),
+            request_permission=lambda _p: "allow-once",
+            session_state=shared,
+        ).run_turn("seq", access_mode="local")
+        return evs
+
+    # Direction 1 (1 -> 0): Same-turn drc_run(1 viol) -> host manual fill -> SAME-TURN drc_repair_plan!
+    evs1 = _run_seq(
+        [
+            _tc("d1", "drc_run", {"code": "input(3,0).space(0.03.um).output('M3.S')", "output_rdb": str(tmp_path / "d1.lyrdb")}),
+            _tc("p1", "drc_repair_plan", {"cluster_id": "C01"}),
+        ],
+        hook_before_round2=lambda: _set_gap(False),
+    )
+    p1_done = [u for u in evs1 if u.get("toolCallId") == "p1" and u.get("status") in ("completed", "failed")][-1]
+    assert canvas["drc_calls"] == 2  # Auto-refreshed INSIDE the same turn!
+    assert p1_done["status"] == "failed" and "0 违例" in str(p1_done.get("summary") or "")
+
+    # Next turn drc_repair_plan MUST NOT see stale 1-viol candidates either!
+    evs1_next = _run_seq([_tc("p1_next", "drc_repair_plan", {"cluster_id": "C01"})])
+    p1_next_done = [u for u in evs1_next if u.get("toolCallId") == "p1_next" and u.get("status") in ("completed", "failed")][-1]
+    assert p1_next_done["status"] == "failed"
+
+    # Direction 2 (0 -> 1): Same-turn drc_run(0 viol) -> host manual undo (re-opens gap) -> SAME-TURN drc_repair_plan!
+    evs2 = _run_seq(
+        [
+            _tc("d2", "drc_run", {"code": "input(3,0).space(0.03.um).output('M3.S')"}),
+            _tc("p2", "drc_repair_plan", {"cluster_id": "C01"}),
+        ],
+        hook_before_round2=lambda: _set_gap(True),
+    )
+    p2_done = [u for u in evs2 if u.get("toolCallId") == "p2" and u.get("status") in ("completed", "failed")][-1]
+    assert canvas["drc_calls"] == 4  # Auto-refreshed INSIDE the same turn!
+    assert p2_done["status"] == "completed"
+
+    # Next turn drc_repair_plan reuses the fresh 1-viol report cleanly!
+    evs2_next = _run_seq([_tc("p2_next", "drc_repair_plan", {"cluster_id": "C01"})])
+    p2_next_done = [u for u in evs2_next if u.get("toolCallId") == "p2_next" and u.get("status") in ("completed", "failed")][-1]
+    assert p2_next_done["status"] == "completed"
+
+
+def test_r6_hierarchical_unrelated_same_layer_shape_and_101_instances_block_top_level_candidates():
+    """P1: (A) Unrelated flat box in ±8µm window on same layer; (B) 101 instances (target #101); (C) truncated instances."""
+    reg = build_default_registry()
+    plan_tool = reg.get("drc_repair_plan")
+    assert plan_tool is not None
+
+    cluster_sub = {
+        "cluster_id": "C01",
+        "cell": "TOP",
+        "primary_kind": "min_space",
+        "layers": ["3/0"],
+        "categories": ["M3.S"],
+        "bbox_um": [1.00, 0.0, 1.02, 10.0],
+        "context_window_um": [-7.0, -8.0, 9.02, 18.0],
+        "worst_actual_um": 0.02,
+        "required_um": 0.03,
+        "count": 1,
+    }
+
+    # Case A: TOP has an UNRELATED 3/0 rectangle at x=4..5 µm (inside ±8 µm window) while violation is at x=1.00..1.02 µm in SUB!
+    def fk_unrelated(method: str, params=None, timeout: float = 10.0):
+        params = params or {}
+        if method == "layout.info":
+            return {"has_view": True, "cell": "TOP", "dbu": 0.001, "layers": ["3/0"]}
+        if method == "layer.list":
+            return {"layers": [{"layer_index": 0, "layer": 3, "datatype": 0}]}
+        if method == "shape.query":
+            return {"shapes": [{"type": "box", "layer": "3/0", "bbox_dbu": [4000, 0, 5000, 10000]}], "truncated": False}
+        if method == "instance.query":
+            if "parent" not in params:
+                raise KeyError("parent")
+            return {"parent": "TOP", "instances": [{"child": "SUB", "bbox_dbu": [0, 0, 2020, 10000]}], "truncated": False}
+        return {"ok": True}
+
+    ctx_a = ToolContext(klink_call=fk_unrelated, active_cell="TOP", dbu=0.001)
+    ctx_a.last_drc_report = {"total_violations": 1, "clusters": [cluster_sub], "categories": []}
+    res_a = plan_tool.handler({"cluster_id": "C01"}, ctx_a)
+    assert res_a.ok is False and "SUB" in res_a.ui_summary
+
+    # Case B: 101 direct instances in TOP where target SUB is #101 (filtered by bbox_um & limit >= 1000!)
+    all_101 = [{"child": f"DUMMY_{i}", "bbox_dbu": [100000 + i * 5000, 0, 102000 + i * 5000, 5000]} for i in range(100)]
+    all_101.append({"child": "SUB_101", "bbox_dbu": [0, 0, 2020, 10000]})
+    seen_iq_params: list[dict[str, Any]] = []
+
+    def fk_101(method: str, params=None, timeout: float = 10.0):
+        params = params or {}
+        if method == "layout.info":
+            return {"has_view": True, "cell": "TOP", "dbu": 0.001, "layers": ["3/0"]}
+        if method == "shape.query":
+            return {"shapes": [], "truncated": False}
+        if method == "instance.query":
+            if "parent" not in params:
+                raise KeyError("parent")
+            seen_iq_params.append(dict(params))
+            limit = int(params.get("limit") or 100)
+            qbb = params.get("bbox_um")
+            matched = []
+            for ins in all_101:
+                ibb = [v * 0.001 for v in ins["bbox_dbu"]]
+                if qbb is not None and not (ibb[0] <= qbb[2] and qbb[0] <= ibb[2] and ibb[1] <= qbb[3] and qbb[1] <= ibb[3]):
+                    continue
+                matched.append(ins)
+            return {"parent": "TOP", "instances": matched[:limit], "truncated": len(matched) > limit}
+        return {"ok": True}
+
+    ctx_b = ToolContext(klink_call=fk_101, active_cell="TOP", dbu=0.001)
+    ctx_b.last_drc_report = {"total_violations": 1, "clusters": [cluster_sub], "categories": []}
+    res_b = plan_tool.handler({"cluster_id": "C01"}, ctx_b)
+    assert res_b.ok is False and "SUB_101" in res_b.ui_summary
+    assert seen_iq_params and seen_iq_params[-1].get("bbox_um") is not None and int(seen_iq_params[-1].get("limit", 0)) >= 1000
+
+    # Case C: instance.query returns `truncated=True` without finding matching child -> MUST FAIL CLOSED!
+    def fk_trunc(method: str, params=None, timeout: float = 10.0):
+        params = params or {}
+        if method == "layout.info":
+            return {"has_view": True, "cell": "TOP", "dbu": 0.001}
+        if method == "shape.query":
+            return {"shapes": [], "truncated": False}
+        if method == "instance.query":
+            return {"parent": "TOP", "instances": [], "truncated": True}
+        return {"ok": True}
+
+    ctx_c = ToolContext(klink_call=fk_trunc, active_cell="TOP", dbu=0.001)
+    ctx_c.last_drc_report = {"total_violations": 1, "clusters": [cluster_sub], "categories": []}
+    res_c = plan_tool.handler({"cluster_id": "C01"}, ctx_c)
+    assert res_c.ok is False and "截断" in res_c.ui_summary
+
+
+def test_r6_drc_summary_node_errors_missing_node_count_and_drc_cluster_event_lower_bound_and_counts():
+    """P2: Missing node count with children:[], node-level error/items_error, and drc_clusters event lower-bound & totalClusters."""
+    reg = build_default_registry()
+    drc_tool = reg.get("drc_run")
+    assert drc_tool is not None
+
+    def _run_summary(summary: dict[str, Any]):
+        emitted: list[dict[str, Any]] = []
+        ctx = ToolContext(
+            klink_call=lambda m, p=None, t=10.0: (
+                {"has_view": True, "cell": "TOP", "dbu": 0.001}
+                if m == "layout.info"
+                else {"ok": True, "rdb_summary": summary}
+            ),
+            active_cell="TOP",
+            emit_update=lambda u: emitted.append(u),
+        )
+        return drc_tool.handler({"code": "input(1,0).space(2.um).output('Metal')"}, ctx), emitted
+
+    # 1 & 2. Missing node count even when declaring empty `children: []` (top-level & nested child) -> MUST FAIL CLOSED!
+    r_miss_top, _ = _run_summary({"total_items": 0, "categories": [{"name": "Metal", "children": []}]})
+    assert r_miss_top.ok is False and r_miss_top.verify_status in ("failed", "incomplete")
+    r_miss_child, _ = _run_summary(
+        {"total_items": 0, "categories": [{"name": "Metal", "count": 0, "children": [{"name": "Spacing", "children": []}]}]}
+    )
+    assert r_miss_child.ok is False and r_miss_child.verify_status in ("failed", "incomplete")
+
+    # 3 & 4. Category or child node carrying `error` or `items_error` -> MUST FAIL CLOSED!
+    r_node_err, _ = _run_summary(
+        {"total_items": 0, "categories": [{"name": "Metal", "count": 0, "children": [], "error": "category read failed"}]}
+    )
+    assert r_node_err.ok is False and r_node_err.verify_status == "failed"
+    r_child_ierr, _ = _run_summary(
+        {
+            "total_items": 0,
+            "categories": [
+                {"name": "Metal", "count": 0, "children": [{"name": "Spacing", "count": 0, "children": [], "items_error": "iter err"}]}
+            ],
+        }
+    )
+    assert r_child_ierr.ok is False and r_child_ierr.verify_status == "failed"
+
+    # 5. Lower-bound summary WITH located item -> emitted `drc_clusters` event MUST carry `countIsLowerBound=True`!
+    r_lb, ev_lb = _run_summary(
+        {
+            "total_items": 1,
+            "categories": [{"name": "Metal", "count": 1}],
+            "items": [{"category": "Metal", "cell": "TOP", "text": "edge-pair: (0,0;0,5)/(1,0;1,5)"}],
+        }
+    )
+    assert r_lb.ok is True and r_lb.verify_status == "failed"
+    drc_cards_lb = [e for e in ev_lb if e.get("sessionUpdate") == "drc_clusters"]
+    assert drc_cards_lb and drc_cards_lb[-1]["countIsLowerBound"] is True and drc_cards_lb[-1]["unverifiedSubcategories"] is True
+    assert drc_cards_lb[-1]["totalViolations"] == 1 and drc_cards_lb[-1]["totalClusters"] == 1
+
+    # 6. 12 separated clusters -> emitted `drc_clusters` event reports totalClusters=12, shownClusters=8!
+    twelve_items = [
+        {"category": "Metal", "cell": "TOP", "text": f"edge-pair: ({i * 30},0;{i * 30},5)/({i * 30 + 1},0;{i * 30 + 1},5)"}
+        for i in range(12)
+    ]
+    r_12, ev_12 = _run_summary(
+        {"total_items": 12, "rdb_num_items": 12, "categories": [{"name": "Metal", "count": 12, "children": []}], "items": twelve_items}
+    )
+    assert r_12.ok is True and r_12.verify_status == "failed"
+    drc_cards_12 = [e for e in ev_12 if e.get("sessionUpdate") == "drc_clusters"]
+    assert drc_cards_12 and drc_cards_12[-1]["totalViolations"] == 12
+    assert drc_cards_12[-1]["totalClusters"] == 12 and drc_cards_12[-1]["shownClusters"] == 8
+    assert len(drc_cards_12[-1]["clusters"]) == 8 and drc_cards_12[-1]["countIsLowerBound"] is False
+
+
+
 
 

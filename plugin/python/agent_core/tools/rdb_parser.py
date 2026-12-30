@@ -434,6 +434,20 @@ def parse_klink_rdb_summary(rdb_summary: Any, *, max_items: int = 200) -> dict[s
         raw_name = str(node.get("name") or "").strip()
         full_name = ("%s.%s" % (prefix, raw_name)) if (prefix and raw_name) else (raw_name or prefix)
         desc = str(node.get("description") or "")
+        for err_key in ("error", "items_error", "categories_error"):
+            if node.get(err_key):
+                return (
+                    {
+                        "ok": False,
+                        "error": "rdb_summary 分类 '%s' 包含读取错误（%s）：%s"
+                        % (full_name or "未命名分类", err_key, str(node.get(err_key))),
+                        "total_violations": 0,
+                        "categories": [],
+                        "items": [],
+                        "clusters": [],
+                    },
+                    False,
+                )
         if full_name:
             cat_desc_map[full_name] = desc
             if not prefix:
@@ -447,9 +461,11 @@ def parse_klink_rdb_summary(rdb_summary: Any, *, max_items: int = 200) -> dict[s
                 sub_list = node.get(skey)
                 break
 
+        has_own_count = False
         if "count" not in node or node.get("count") is None:
-            if sub_list is None:
-                missing_cat_counts += 1
+            # Every category node MUST declare its own non-negative integer count (even if `children: []` is present,
+            # because parent categories in KLayout can hold direct items of their own!).
+            missing_cat_counts += 1
         else:
             cnt = _parse_strict_nonneg_int(node.get("count"))
             if cnt is None:
@@ -464,11 +480,12 @@ def parse_klink_rdb_summary(rdb_summary: Any, *, max_items: int = 200) -> dict[s
                     },
                     False,
                 )
+            has_own_count = True
             valid_cat_counts += 1
             if cnt > 0:
                 categories_out.append({"name": full_name, "description": desc, "count": cnt})
 
-        branch_ok = has_explicit_sub_list
+        branch_ok = has_explicit_sub_list and has_own_count
         if sub_list:
             for sub in sub_list:
                 err_res, sub_ok = _walk_cat(sub, full_name)
@@ -484,10 +501,24 @@ def parse_klink_rdb_summary(rdb_summary: Any, *, max_items: int = 200) -> dict[s
             return err_res
         branch_verified_flags.append(branch_ok)
 
+    for raw_it in items_list:
+        if isinstance(raw_it, dict):
+            for err_key in ("error", "items_error", "categories_error"):
+                if raw_it.get(err_key):
+                    return {
+                        "ok": False,
+                        "error": "rdb_summary 明细项包含读取错误（%s）：%s" % (err_key, str(raw_it.get(err_key))),
+                        "total_violations": 0,
+                        "categories": [],
+                        "items": [],
+                        "clusters": [],
+                    }
+
     if missing_cat_counts > 0 and (explicit_total is None or explicit_total == 0):
         return {
             "ok": False,
-            "error": "rdb_summary 中有 %d 个分类缺少有效 count 字段，无法确认 0 违例" % missing_cat_counts,
+            "unverified_subcategories": True,
+            "error": "rdb_summary 中有 %d 个分类节点缺少自身有效 count 字段，无法确认 0 违例" % missing_cat_counts,
             "total_violations": 0,
             "categories": [],
             "items": [],
@@ -512,6 +543,17 @@ def parse_klink_rdb_summary(rdb_summary: Any, *, max_items: int = 200) -> dict[s
         total = len(items_list)
     if rdb_num_items is not None and rdb_num_items > total:
         total = rdb_num_items
+
+    if total == 0 and missing_cat_counts > 0:
+        return {
+            "ok": False,
+            "unverified_subcategories": True,
+            "error": "rdb_summary 中有 %d 个分类节点缺少自身有效 count 字段，无法确认 0 违例" % missing_cat_counts,
+            "total_violations": 0,
+            "categories": [],
+            "items": [],
+            "clusters": [],
+        }
 
     # 4. Guard against KLink 0.7.0 top-level-only summary dropping nested sub-category items:
     #    - Only accept strict Python boolean `True` for `subcategories_checked` / `recursive_categories` (reject "false"!).

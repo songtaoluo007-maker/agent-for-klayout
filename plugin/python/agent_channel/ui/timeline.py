@@ -716,8 +716,19 @@ def update_timeline_row(row: dict[str, Any], block: dict[str, Any], max_width: i
 
     elif kind == "drc_clusters":
         total = int(block.get("totalViolations") or 0)
-        clusters = block.get("clusters") or []
-        row["head"].setText("⚠  DRC 检出 %d 项违例（聚为 %d 个可定位违例簇）" % (total, len(clusters)))
+        clusters = [c for c in (block.get("clusters") or []) if isinstance(c, dict)]
+        shown_list = clusters[:8]
+        shown_n = len(shown_list)
+        total_clusters = int(block.get("totalClusters") or len(clusters))
+        if total_clusters < shown_n:
+            total_clusters = shown_n
+        is_lb = bool(block.get("countIsLowerBound") or block.get("unverifiedSubcategories"))
+        viol_str = ("至少 %d 项违例（总数待核实）" % total) if is_lb else ("%d 项违例" % total)
+        if total_clusters > shown_n:
+            cluster_str = "共 %d 个违例簇，当前展示前 %d 个" % (total_clusters, shown_n)
+        else:
+            cluster_str = "聚为 %d 个可定位违例簇" % total_clusters
+        row["head"].setText("⚠  DRC 检出 %s（%s）" % (viol_str, cluster_str))
         try:
             row["head"].setMaximumWidth(inner_w)
         except Exception:
@@ -733,9 +744,7 @@ def update_timeline_row(row: dict[str, Any], block: dict[str, Any], max_width: i
             "enclosure": "包边不足",
             "min_area": "面积不足",
         }
-        for c in clusters[:6]:
-            if not isinstance(c, dict):
-                continue
+        for c in shown_list:
             cid = str(c.get("cluster_id") or "")
             k_lbl = kind_cn.get(str(c.get("primary_kind") or ""), str(c.get("primary_kind") or "DRC"))
             cats = "/".join(str(x) for x in (c.get("categories") or [])[:2])

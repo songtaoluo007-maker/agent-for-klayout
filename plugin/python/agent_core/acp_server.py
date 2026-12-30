@@ -958,20 +958,65 @@ class AcpAgentServer:
         # 4. Execute verified undo steps via KLink before/after receipt.
         #    When `stack_verified` is True and per-step or turn pre-state fingerprints exist,
         #    verify each step's post-undo geometry against its recorded `pre_geom_hash`.
-        #    If transaction order changed (e.g. delete+redraw A, or undo 2 -> redraw B then A),
-        #    IMMEDIATELY auto-redo to restore the canvas untouched and return `blocked_transaction_mismatch`!
+        #    CRITICAL P0 GUARD: If this host supports geometry snapshots (e.g. `post_geom_complete` /
+        #    `post_geom_available` is True) yet ANY write step is missing its `pre_geom_hash` (e.g.
+        #    pre-write `shape.query` timed out!), we CANNOT verify post-undo ownership against
+        #    delete+redraw/reorder attacks -> FAIL CLOSED BEFORE POPPING ANYTHING!
         raw_write_steps = list(tracked_entry.get("write_steps") or []) if tracked_entry is not None else []
+        top_pre_hash = (
+            str(tracked_entry.get("pre_geom_hash") or "")
+            if (tracked_entry is not None and tracked_entry.get("pre_geom_complete"))
+            else ""
+        )
+        missing_pre_evidence = False
+        if raw_write_steps:
+            host_has_geom = bool(
+                expected_geom_hash
+                or any(
+                    ws.get("post_geom_available")
+                    or ws.get("post_geom_complete")
+                    or ws.get("post_geom_error")
+                    or ws.get("pre_geom_available")
+                    or ws.get("pre_geom_error")
+                    for ws in raw_write_steps
+                )
+            )
+            if host_has_geom and any(
+                not (ws.get("pre_geom_complete") and ws.get("pre_geom_hash")) for ws in raw_write_steps
+            ):
+                missing_pre_evidence = True
+        elif (
+            tracked_entry is not None
+            and expected_geom_hash
+            and "pre_geom_complete" in tracked_entry
+            and not top_pre_hash
+        ):
+            missing_pre_evidence = True
+
+        if missing_pre_evidence:
+            stack_verified = False
+            if not force:
+                self._send_result(
+                    req_id,
+                    {
+                        "ok": False,
+                        "status": "blocked_unverified_stack",
+                        "undone": 0,
+                        "requested": steps,
+                        "requiresConfirm": True,
+                        "stackVerified": False,
+                        "turnReverted": False,
+                        "error": "本轮写入前未能读取完整画布几何快照（可能发生读图超时或图形超限），缺少撤后前态核验依据，无法排除删除重画或事务顺序变化；已暂停自动撤回以防误撤其他图形，请核对画布后决定是否继续。",
+                    },
+                )
+                return
+
         use_step_chain = (
             stack_verified
             and not force
             and bool(raw_write_steps)
             and sum(max(1, int(ws.get("undo_steps") or 1)) for ws in raw_write_steps) == steps
-            and any(bool(ws.get("pre_geom_complete") and ws.get("pre_geom_hash")) for ws in raw_write_steps)
-        )
-        top_pre_hash = (
-            str(tracked_entry.get("pre_geom_hash") or "")
-            if (tracked_entry is not None and tracked_entry.get("pre_geom_complete"))
-            else ""
+            and all(bool(ws.get("pre_geom_complete") and ws.get("pre_geom_hash")) for ws in raw_write_steps)
         )
 
         def _invalidate_drc_cache() -> None:
@@ -982,7 +1027,12 @@ class AcpAgentServer:
                 drc_cache_map[stack_key]["report"] = None
                 drc_cache_map[stack_key]["stale"] = True
 
-        def _auto_redo_and_reply(popped_n: int, reason_msg: str) -> None:
+        def _auto_redo_and_reply(popped_n: int, cause_msg: str) -> None:
+            """Attempt lossless `edit.redo` recovery after a post-undo ownership mismatch.
+
+            NEVER claims canvas was restored or net undone == 0 until BOTH `edit.redo` AND
+            post-redo geometry readback confirm the exact pre-click canvas!
+            """
             if tracked_entry is not None:
                 tracked_entry["order_mismatch_detected"] = True
             if popped_n <= 0:
@@ -997,7 +1047,7 @@ class AcpAgentServer:
                         "restoredViaRedo": True,
                         "stackVerified": False,
                         "turnReverted": False,
-                        "error": reason_msg,
+                        "error": "%s；未执行任何撤回（净撤回 0 步，未标为已撤回）。" % cause_msg,
                     },
                 )
                 return
@@ -1009,13 +1059,18 @@ class AcpAgentServer:
                 if (isinstance(pre_revert_fp, dict) and pre_revert_fp.get("available") and pre_revert_fp.get("complete"))
                 else expected_geom_hash
             )
+            readback_reason = ""
             if restored and pre_rev_hash:
                 chk_fp = capture_cell_geometry_fingerprint(call_klink, req_cell, extra_cells=req_extra_cells)
                 if not (chk_fp.get("available") and chk_fp.get("complete") and chk_fp.get("hash") == pre_rev_hash):
                     restored = False
+                    readback_reason = "重做后画布几何回读未通过核验"
             if not restored:
                 _invalidate_drc_cache()
+                if tracked_entry is not None:
+                    tracked_entry["force_attempted"] = True
                 net_undone = max(0, popped_n - redone)
+                redo_err = str(redo_res.get("error") or readback_reason or ("重做状态：%s" % str(redo_res.get("status") or "error")))
                 self._send_result(
                     req_id,
                     {
@@ -1026,8 +1081,8 @@ class AcpAgentServer:
                         "restoredViaRedo": False,
                         "stackVerified": False,
                         "turnReverted": False,
-                        "error": "%s（自动重做恢复未完全确认，实际净变动 %d 步，请立即在 KLayout 中核对画布！）"
-                        % (reason_msg, net_undone),
+                        "error": "%s；尝试自动重做恢复失败（%s），当前实际净撤回 %d 步（已撤回 %d 步、仅重做恢复 %d 步），画布已发生变动且未标为已撤回，请立即在 KLayout 中核对画布与撤销栈！"
+                        % (cause_msg, redo_err, net_undone, popped_n, redone),
                     },
                 )
                 return
@@ -1042,7 +1097,7 @@ class AcpAgentServer:
                     "restoredViaRedo": True,
                     "stackVerified": False,
                     "turnReverted": False,
-                    "error": reason_msg,
+                    "error": "%s；已自动重做并经画布读回核实恢复原状（净撤回 0 步，未标为已撤回）。" % cause_msg,
                 },
             )
 
@@ -1068,14 +1123,14 @@ class AcpAgentServer:
                     if not isinstance(mid_st, dict) or mid_st.get("has_undo") is False:
                         _auto_redo_and_reply(
                             popped_total,
-                            "多步撤回中途撤销栈已空或不可读，已自动重做恢复画布原状（实际净撤回 0 步，未标为已撤回）。",
+                            "多步撤回中途撤销栈已空或不可读",
                         )
                         return
                     mid_lbl = str(mid_st.get("undo_label") or "").strip()
                     if ws_post_lbl and mid_lbl and mid_lbl != ws_post_lbl:
                         _auto_redo_and_reply(
                             popped_total,
-                            "多步撤回中途检测到栈顶事务不匹配（当前：「%s」，预期：「%s」），已自动重做恢复画布原状（实际净撤回 0 步，未标为已撤回）。"
+                            "多步撤回中途检测到栈顶事务不匹配（当前：「%s」，预期：「%s」）"
                             % (mid_lbl, ws_post_lbl),
                         )
                         return
@@ -1084,7 +1139,7 @@ class AcpAgentServer:
                         if (not mid_fp.get("available")) or (not mid_fp.get("complete")) or (mid_fp.get("hash") != ws_post_hash):
                             _auto_redo_and_reply(
                                 popped_total,
-                                "多步撤回中途检测到画布几何与预期中间态不符（可能存在穿插编辑或事务顺序变化），已自动重做恢复画布原状（实际净撤回 0 步，未标为已撤回）。",
+                                "多步撤回中途检测到画布几何与预期中间态不符（可能存在穿插编辑或事务顺序变化）",
                             )
                             return
 
@@ -1094,11 +1149,34 @@ class AcpAgentServer:
                 if not (bool(step_res.get("ok")) and step_done == ws_steps):
                     if popped_total > 0:
                         _invalidate_drc_cache()
+                        if tracked_entry is not None:
+                            tracked_entry["force_attempted"] = True
                     st_fail = str(step_res.get("status") or "error")
-                    err_fail = str(step_res.get("error") or ("撤回未完成（已确认 %d/%d 步）。" % (popped_total, steps)))
+                    step_num = len(raw_write_steps) - step_idx
+                    sub_err = str(step_res.get("error") or "").strip()
+                    err_fail = (
+                        "整轮撤回中断（已累计完成 %d/%d 步%s；第 %d/%d 写步撤回%s：%s）"
+                        % (
+                            popped_total,
+                            steps,
+                            "，画布已变动，请先核对画布避免重复撤回" if popped_total > 0 else "",
+                            step_num,
+                            len(raw_write_steps),
+                            "超时" if st_fail == "timeout" else "失败",
+                            sub_err or ("本步仅确认 %d/%d 步" % (step_done, ws_steps)),
+                        )
+                    )
                     self._send_result(
                         req_id,
-                        {"ok": False, "status": st_fail, "undone": popped_total, "requested": steps, "error": err_fail},
+                        {
+                            "ok": False,
+                            "status": st_fail,
+                            "undone": popped_total,
+                            "requested": steps,
+                            "stackVerified": False,
+                            "turnReverted": False,
+                            "error": err_fail,
+                        },
                     )
                     return
 
@@ -1108,13 +1186,13 @@ class AcpAgentServer:
                     if (not after_fp.get("available")) or (not after_fp.get("complete")):
                         _auto_redo_and_reply(
                             popped_total,
-                            "撤回后读取画布几何快照失败或超时，无法确认撤回对象归属，已自动重做恢复画布原状（实际净撤回 0 步，未标为已撤回）。",
+                            "撤回后读取画布几何快照失败或超时，无法确认撤回对象归属",
                         )
                         return
                     if after_fp.get("hash") != ws_pre_hash:
                         _auto_redo_and_reply(
                             popped_total,
-                            "检测到撤回后画布与本轮写入前状态不符（事务顺序可能已改变、或原图形曾被删除重画），已自动重做恢复画布原状（实际净撤回 0 步，未标为已撤回）。",
+                            "检测到撤回后画布与本轮写入前状态不符（事务顺序可能已改变、或原图形曾被删除重画）",
                         )
                         return
 
@@ -1131,7 +1209,7 @@ class AcpAgentServer:
                 if (not after_fp.get("available")) or (not after_fp.get("complete")) or (after_fp.get("hash") != top_pre_hash):
                     _auto_redo_and_reply(
                         int(res.get("done") or 0),
-                        "检测到撤回后画布与本轮写入前状态不符（事务顺序可能已改变、或原图形曾被删除重画），已自动重做恢复画布原状（实际净撤回 0 步，未标为已撤回）。",
+                        "检测到撤回后画布与本轮写入前状态不符（事务顺序可能已改变、或原图形曾被删除重画）",
                     )
                     return
 

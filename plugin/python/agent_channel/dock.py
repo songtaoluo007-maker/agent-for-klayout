@@ -1622,6 +1622,9 @@ class AgentChannelWidget(pya.QWidget):
                             if i < len(self._row_widgets):
                                 update_timeline_row(self._row_widgets[i], b, self._feed_width())
                         err_txt = str(res.get("error") or ("撤回未完成（实际 %d/%d 步）" % (undone, req_steps)))
+                        progress_tag = "%d/%d" % (undone, req_steps)
+                        if undone > 0 and progress_tag not in err_txt and ("净撤回 %d 步" % undone) not in err_txt:
+                            err_txt = "已累计执行 %s 步，请先核对画布避免重复撤回；%s" % (progress_tag, err_txt)
                         self._append_block({"kind": "error", "text": "撤回未完成：%s" % err_txt, "retry": False})
 
                 self.client.revert_turn(
@@ -2035,6 +2038,10 @@ class AgentChannelWidget(pya.QWidget):
                     {
                         "kind": "drc_clusters",
                         "totalViolations": int(payload.get("totalViolations") or len(clusters)),
+                        "totalClusters": int(payload.get("totalClusters") or len(clusters)),
+                        "shownClusters": int(payload.get("shownClusters") or len(clusters)),
+                        "countIsLowerBound": bool(payload.get("countIsLowerBound", False)),
+                        "unverifiedSubcategories": bool(payload.get("unverifiedSubcategories", False)),
                         "clusters": clusters,
                     }
                 )

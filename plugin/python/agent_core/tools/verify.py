@@ -414,7 +414,15 @@ def _handle_drc_run(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         try:
             from ..events import make_drc_clusters
 
-            ctx.emit_update(make_drc_clusters(total_v, clusters[:8]))
+            ctx.emit_update(
+                make_drc_clusters(
+                    total_v,
+                    clusters[:8],
+                    total_clusters=len(clusters),
+                    count_is_lower_bound=count_is_lower_bound,
+                    unverified_subcategories=unverified_subcategories,
+                )
+            )
         except Exception:
             pass
 
@@ -568,7 +576,7 @@ def capture_cell_geometry_fingerprint(
             sq = klink_call("shape.query", {"cell": cur_cell, "limit": int(limit)}, timeout)
         except Exception:
             if cur_cell == cell_name:
-                return {"available": False, "complete": False, "cell": cell_name, "hash": ""}
+                return {"available": False, "complete": False, "error": True, "cell": cell_name, "hash": ""}
             complete = False
             cell_records.append({"cell": cur_cell, "shape_error": True, "shapes": [], "instances": []})
             continue
@@ -602,7 +610,7 @@ def capture_cell_geometry_fingerprint(
         #    NEVER swallow instance.query failures as `complete=True`!
         inst_tokens: list[str] = []
         try:
-            iq = klink_call("instance.query", {"parent": cur_cell, "limit": 500}, min(timeout, 2.0))
+            iq = klink_call("instance.query", {"parent": cur_cell, "limit": 2000}, min(timeout, 2.0))
         except Exception:
             iq = None
             complete = False

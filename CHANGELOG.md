@@ -4,6 +4,30 @@ All notable changes to **Agent Channel for KLayout (`agent-for-klayout`)** are d
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), aligned with `plugin/grain.xml` versions.
 
+## [0.5.7] - 2026-12-30
+
+### Fixed (Round-6 Stress-Test Closure against `docs/red-team-retest-v0.5.6.md`)
+- **P0 — Fail-Closed on Missing Pre-Write Geometry Evidence (`harness.py`, `acp_server.py`, `tools/verify.py`)**:
+  - Tagged `shape.query` exceptions with `error=True` in `capture_cell_geometry_fingerprint()` and recorded `pre_geom_available` / `pre_geom_error` / `post_geom_error` on every `write_steps` entry.
+  - When a host supports geometry snapshots (or experienced a `shape.query` error/timeout) and ANY write step in the turn lacks verified `pre_geom_hash` (e.g., pre-write `shape.query` timed out before writing B, then A was deleted and redrawn in-place with the same label), `_handle_revert_turn()` now fails closed BEFORE popping any step (`status="blocked_unverified_stack", undone=0, requiresConfirm=True, stackVerified=False, turnReverted=False`), preserving both A and B with zero false revert marks and zero negative learning feedback.
+  - Also refined mid-turn contiguity checks so a manual slip immediately undone (`A → M → undo M → B`, leaving live geometry equal to `post_geom_hash` and `(has_undo, undo_label)` intact) remains contiguous cleanly.
+- **P1 — Truthful Partial-Undo & Auto-Redo Failure Messaging (`acp_server.py`, `dock.py`)**:
+  - Mid-chain `edit.undo` timeouts now report cumulative turn progress (`已累计完成 X/Y 步`) alongside the failing step detail (and set `force_attempted=True`), with a matching safety prefix in `dock.py` so partial canvas changes are never hidden as `0/1`.
+  - `_auto_redo_and_reply()` now passes only the cause string and emits "已自动重做并经画布读回核实恢复原状（净撤回 0 步）" ONLY after BOTH `edit.redo` AND post-redo geometry readback confirm `restored=True`; on `recovery_failed` it outputs a single consistent net-change warning (`自动重做恢复失败…当前实际净撤回 N 步`) with zero self-contradiction.
+- **P1 — Same-Turn Manual Edit DRC Cache Validation & No Stale Re-Stamping (`harness.py`)**:
+  - Extracted `_check_drc_cache_fresh()` and invoked it BOTH at turn start AND immediately before `drc_repair_plan` / `drc_apply_fix` within the SAME turn, automatically invalidating stale reports and triggering fresh DRC in both `1 → 0` (manual fill) and `0 → 1` (manual undo) directions.
+  - Stopped `drc_repair_plan` from overwriting `drc_cache[project_id]`'s `geom_hash` / `edit_sig` unless DRC actually re-ran (`ctx.last_drc_report is not report_before_tool`), eliminating next-turn stale candidate carry-over.
+- **P1 — Direct-Participation & Spatial-Filtered `instance.query` Hierarchy Guard (`tools/drc_repair.py`, `tools/verify.py`)**:
+  - Restricted top-level participation check in `drc_repair_plan` and `drc_batch_auto_fix` from the ±8 µm `context_window_um` to flat shapes that actually touch/overlap the violation `bbox_um` (excluding texts and mismatched layers), preventing unrelated same-layer rectangles in `TOP` from masking `SUB` violations.
+  - Passed spatial filter `bbox_um` (violation bbox ± 0.5 µm) and `limit=5000` to `instance.query` (catching instance #101+), raised fingerprint `instance.query` `limit` to `2000`, and failed closed whenever `instance.query` returns `truncated=True` without finding a direct flat participant.
+- **P2 — Recursive Node-Level Error/Count Validation & Honest Qt DRC Cluster Card (`tools/rdb_parser.py`, `events.py`, `tools/verify.py`, `dock.py`, `ui/timeline.py`, `session_store.py`)**:
+  - `parse_klink_rdb_summary()` now checks `error` / `items_error` / `categories_error` on every category node, descendant node, and item entry, and requires every category node to carry its own non-negative integer `count` even when `children: []` is declared.
+  - `make_drc_clusters()` now transmits `totalClusters`, `shownClusters`, `countIsLowerBound`, and `unverifiedSubcategories` through `dock.py` into `timeline.py`, so Qt DRC cards accurately display both partial cluster truncation (`共 12 个违例簇，当前展示前 8 个`) and lower-bound counts (`至少 1 项违例（总数待核实）`).
+
+### Added
+- **Round-6 Adversarial Regression Suite & Closure Report (`tests/test_v5_2_redteam_fixes.py`, `docs/red-team-remediation-v0.5.7.md`)**:
+  - Added 5 comprehensive round-6 regression suites (`162` total pytest tests passing) plus live KLayout `0.30.13` native verification of pre-write timeout blocking, 101-instance + unrelated same-layer box hierarchy protection, and live Qt `MainWindow` DRC cluster card headers.
+
 ## [0.5.6] - 2026-12-30
 
 ### Fixed (Round-5 Deep Integrity Closure against `docs/red-team-retest-v0.5.5.md`)

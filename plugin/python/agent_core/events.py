@@ -226,7 +226,14 @@ def make_moved_project_notice(from_meta: dict[str, Any], to_project_id: str) -> 
     }
 
 
-def make_drc_clusters(total_violations: int, clusters: list[dict[str, Any]]) -> dict:
+def make_drc_clusters(
+    total_violations: int,
+    clusters: list[dict[str, Any]],
+    *,
+    total_clusters: Optional[int] = None,
+    count_is_lower_bound: bool = False,
+    unverified_subcategories: bool = False,
+) -> dict:
     compact = []
     for c in (clusters or [])[:8]:
         if not isinstance(c, dict):
@@ -245,8 +252,15 @@ def make_drc_clusters(total_violations: int, clusters: list[dict[str, Any]]) -> 
                 "max_deficit_um": c.get("max_deficit_um"),
             }
         )
+    tot_c = int(total_clusters) if total_clusters is not None else len(clusters or [])
+    if tot_c < len(compact):
+        tot_c = len(compact)
     return {
         "sessionUpdate": "drc_clusters",
         "totalViolations": int(total_violations or 0),
+        "totalClusters": tot_c,
+        "shownClusters": len(compact),
+        "countIsLowerBound": bool(count_is_lower_bound),
+        "unverifiedSubcategories": bool(unverified_subcategories),
         "clusters": compact,
     }

@@ -458,7 +458,11 @@ def render_transcript_markdown(
         elif kind == "drc_clusters":
             clusters = blk.get("clusters") or []
             tot = int(blk.get("totalViolations") or len(clusters))
-            lines.append("### DRC 违例聚簇摘要（共 %d 处）" % tot)
+            is_lb = bool(blk.get("countIsLowerBound") or blk.get("unverifiedSubcategories"))
+            if is_lb:
+                lines.append("### DRC 违例聚簇摘要（至少 %d 处，总数待核实）" % tot)
+            else:
+                lines.append("### DRC 违例聚簇摘要（共 %d 处）" % tot)
             for c in clusters:
                 if not isinstance(c, dict):
                     continue
