@@ -479,24 +479,27 @@ def _handle_drc_repair_plan(args: dict[str, Any], ctx: ToolContext) -> ToolResul
     # Cell-First hierarchy guard: if no flat shapes exist in `cell`, check whether violation lives inside a child instance
     if not local_shapes and cell and isinstance(cluster.get("bbox_um"), list) and len(cluster["bbox_um"]) == 4:
         try:
-            iq = ctx.call_klink("instance.query", {"cell": cell, "limit": 100}) or {}
-            insts = iq.get("instances") if isinstance(iq, dict) else []
-            hit_children: list[str] = []
-            vbb = [float(v) for v in cluster["bbox_um"]]
-            for inst in insts or []:
-                if not isinstance(inst, dict):
-                    continue
-                ibb = _shape_bbox_um(inst, ctx.dbu)
-                child_name = str(inst.get("child") or inst.get("cell") or "")
-                if ibb and child_name and _boxes_overlap(ibb, vbb, pad=0.5) and child_name not in hit_children:
-                    hit_children.append(child_name)
-            if hit_children:
-                return ToolResult.failure(
-                    "违例簇 %s 位于子单元实例 %s 内部（顶层 %s 无扁平图形）；为守住 Cell-First 层次化原则，禁止在顶层糊补丁，请先切入对应子单元再执行修复。"
-                    % (cluster.get("cluster_id") or "C01", ", ".join(hit_children[:4]), cell)
-                )
-        except Exception:
-            pass
+            iq = ctx.call_klink("instance.query", {"parent": cell, "limit": 100})
+        except Exception as exc:
+            return ToolResult.failure(
+                "在顶层单元 %s 违例区域未查到直接扁平图形，且子实例查询（instance.query）失败（%s），无法确认违例归属；为防在错误单元层糊补丁，已拒绝生成顶层修复候选。"
+                % (cell, exc)
+            )
+        insts = iq.get("instances") if isinstance(iq, dict) and isinstance(iq.get("instances"), list) else []
+        hit_children: list[str] = []
+        vbb = [float(v) for v in cluster["bbox_um"]]
+        for inst in insts:
+            if not isinstance(inst, dict):
+                continue
+            ibb = _shape_bbox_um(inst, ctx.dbu)
+            child_name = str(inst.get("child") or inst.get("cell") or "")
+            if ibb and child_name and _boxes_overlap(ibb, vbb, pad=0.5) and child_name not in hit_children:
+                hit_children.append(child_name)
+        if hit_children:
+            return ToolResult.failure(
+                "违例簇 %s 位于子单元实例 %s 内部（顶层 %s 无扁平图形）；为守住 Cell-First 层次化原则，禁止在顶层糊补丁，请先切入对应子单元再执行修复。"
+                % (cluster.get("cluster_id") or "C01", ", ".join(hit_children[:4]), cell)
+            )
 
     frozen_layers = []
     for fl in args.get("frozen_layers") or []:

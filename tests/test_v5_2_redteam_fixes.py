@@ -2265,4 +2265,622 @@ def test_r4_drc_summary_errors_and_klink_subcategory_ambiguity_fail_closed_while
         assert json.loads(r_xml.model_text)["violations"] == expect_v
 
 
+# ---------------------------------------------------------------------------
+# Round-5 Adversarial Red-Team Remediation Regression Suite (v0.5.6)
+# Covers all 15 failing assertions across 3 groups in `docs/red-team-retest-v0.5.5.md`
+# ---------------------------------------------------------------------------
+
+
+def _make_stateful_klink_env(gds_path: Path, same_label: str = "klink: insert 1 mixed shapes on TOP"):
+    """Stateful KLayout + pya.Manager simulator supporting multi-layer shapes, undo/redo, and failure injection."""
+    state: dict[str, Any] = {
+        "shapes": [],  # list of (tag, layer_str, bbox_dbu)
+        "undo": [],  # list of (label, snapshot_before)
+        "redo": [],  # list of (label, snapshot_after)
+        "timeout_next_shape_query": False,
+        "after_first_insert_hook": None,
+        "insert_count": 0,
+    }
+
+    def commit_shapes(label: str, new_shapes: list[tuple[str, str, list[int]]]) -> None:
+        state["undo"].append((label, list(state["shapes"])))
+        state["redo"].clear()
+        state["shapes"] = list(new_shapes)
+
+    def add_box(tag: str, x_um: float, layer: str = "3/0", label: str = same_label) -> None:
+        x = int(round(x_um * 1000))
+        nxt = list(state["shapes"]) + [(tag, layer, [x, 0, x + 5000, 5000])]
+        commit_shapes(label, nxt)
+
+    def delete_tag(tag: str, label: str = "klink: delete 1 shapes") -> None:
+        nxt = [item for item in state["shapes"] if item[0] != tag]
+        commit_shapes(label, nxt)
+
+    def native_undo() -> bool:
+        if not state["undo"]:
+            return False
+        lbl, prev_shapes = state["undo"].pop()
+        state["redo"].append((lbl, list(state["shapes"])))
+        state["shapes"] = list(prev_shapes)
+        return True
+
+    def native_redo() -> bool:
+        if not state["redo"]:
+            return False
+        lbl, next_shapes = state["redo"].pop()
+        state["undo"].append((lbl, list(state["shapes"])))
+        state["shapes"] = list(next_shapes)
+        return True
+
+    def status_dict() -> dict[str, Any]:
+        return {
+            "has_undo": bool(state["undo"]),
+            "has_redo": bool(state["redo"]),
+            "undo_label": state["undo"][-1][0] if state["undo"] else "",
+            "redo_label": state["redo"][-1][0] if state["redo"] else "",
+        }
+
+    def fake_klink(method: str, params=None, timeout: float = 10.0):
+        params = params or {}
+        if method == "layout.info":
+            return {"has_view": True, "file": str(gds_path), "cell": "TOP", "dbu": 0.001, "layers": ["1/0", "2/0", "3/0"]}
+        if method == "shape.query":
+            if state["timeout_next_shape_query"]:
+                state["timeout_next_shape_query"] = False
+                raise TimeoutError("simulated shape.query timeout")
+            return {
+                "shapes": [
+                    {"type": "box", "layer": ly, "bbox_dbu": bb}
+                    for _tag, ly, bb in state["shapes"]
+                ],
+                "truncated": False,
+            }
+        if method == "instance.query":
+            if "parent" not in params:
+                raise KeyError("parent")
+            return {"parent": params["parent"], "instances": [], "truncated": False}
+        if method == "shape.insert_many":
+            items = params.get("items") or []
+            nxt = list(state["shapes"])
+            for it in items:
+                ly = f"{it.get('layer', 3)}/{it.get('datatype', 0)}"
+                bb_um = it.get("bbox_um") or [0, 0, 5, 5]
+                bb_dbu = [int(round(float(v) * 1000)) for v in bb_um]
+                state["insert_count"] += 1
+                nxt.append((f"S{state['insert_count']}", ly, bb_dbu))
+            commit_shapes(same_label, nxt)
+            hook = state.get("after_first_insert_hook")
+            if callable(hook):
+                state["after_first_insert_hook"] = None
+                hook()
+            return {"ok": True, "inserted": len(items)}
+        if method == "edit.status":
+            return status_dict()
+        if method == "edit.undo":
+            before = status_dict()
+            native_undo()
+            after = status_dict()
+            return {"action": "undo", "before": before, "after": after}
+        if method == "edit.redo":
+            before = status_dict()
+            native_redo()
+            after = status_dict()
+            return {"action": "redo", "before": before, "after": after}
+        return {"ok": True}
+
+    return state, fake_klink, add_box, delete_tag, native_undo, native_redo
+
+
+def _push_checkpoint_to_server(srv: AcpAgentServer, cp: dict[str, Any], gds_path: Path) -> None:
+    srv._turn_undo_stack.setdefault(srv.store.project_id, []).append(
+        {
+            "turn_id": str(cp.get("turn_id") or ""),
+            "layout_path": str(cp.get("layout_path") or gds_path),
+            "cell": str(cp.get("active_cell") or "TOP"),
+            "undo_steps": int(cp.get("undo_steps") or 1),
+            "undo_top_label": str(cp.get("undo_top_label") or ""),
+            "expected_has_redo": cp.get("expected_has_redo"),
+            "pre_geom_hash": str(cp.get("pre_geom_hash") or ""),
+            "pre_geom_complete": bool(cp.get("pre_geom_complete", False)),
+            "post_geom_hash": str(cp.get("post_geom_hash") or ""),
+            "post_geom_complete": bool(cp.get("post_geom_complete", False)),
+            "post_geom_incomplete": bool(cp.get("post_geom_incomplete", False)),
+            "turn_contiguous": bool(cp.get("turn_contiguous", True)),
+            "write_steps": [dict(ws) for ws in (cp.get("write_steps") or [])],
+            "force_attempted": False,
+            "reverted": False,
+        }
+    )
+
+
+def test_r5_interleaved_manual_edit_and_midturn_undo_blocked_while_clean_multistep_passes(tmp_path, monkeypatch):
+    """P0 Group 1A: A -> M -> B, A -> M -> B -> C, and pre-turn P + A -> undo A -> B must block with 0 steps popped."""
+    gds = tmp_path / "r5_interleaved.gds"
+    gds.write_bytes(b"")
+    monkeypatch.setenv("AGENT_CHANNEL_HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("AGENT_CHANNEL_SKIP_KLINK", raising=False)
+    import agent_core.acp_server as acp_mod
+
+    reg = build_default_registry()
+
+    def _run_case(
+        tool_calls: list[dict[str, Any]],
+        *,
+        pre_box: Optional[tuple[str, float]] = None,
+        mid_hook=None,
+        race_hook=None,
+    ):
+        state, fake_klink, add_box, _del, native_undo, _redo = _make_stateful_klink_env(gds)
+        if pre_box is not None:
+            add_box(pre_box[0], pre_box[1], label="klink: pre-turn box")
+        if race_hook is not None:
+            state["after_first_insert_hook"] = lambda: race_hook(add_box, native_undo)
+        monkeypatch.setattr(acp_mod, "call_klink", fake_klink)
+        srv = AcpAgentServer()
+        srv.store = srv.store.rebind(str(gds))
+        neg_feedback_calls: list[str] = []
+        monkeypatch.setattr(srv.memory, "mark_last_episode_undone", lambda pid, turn_id="": neg_feedback_calls.append(turn_id))
+        replies: list[dict[str, Any]] = []
+        srv._send_result = lambda rid, res: replies.append(res)  # type: ignore[method-assign]
+
+        turns = [ProviderTurn(tool_calls=[tc]) for tc in tool_calls] + [ProviderTurn(content="done")]
+
+        class _HookedProvider(_ScriptedProvider):
+            def __init__(self, t):
+                super().__init__(t)
+                self._round = 0
+
+            def stream_turn(self, messages, **kwargs):
+                self._round += 1
+                if self._round == 2 and mid_hook is not None:
+                    mid_hook(add_box, native_undo)
+                return super().stream_turn(messages, **kwargs)
+
+        h = AgentHarness(
+            provider=_HookedProvider(turns),
+            registry=reg,
+            store=srv.store,
+            klink_call=fake_klink,
+            emit_update=lambda _u: None,
+            request_permission=lambda _p: "allow-once",
+            session_state=srv._session_drc_cache,
+        )
+        out = h.run_turn("draw batch", access_mode="local")
+        cp = out["checkpoint"]
+        _push_checkpoint_to_server(srv, cp, gds)
+        return srv, state, cp, replies, neg_feedback_calls
+
+    # 1A-1: Single turn A -> Manual M -> B (2 agent writes, M interleaved between A and B)
+    srv1, st1, cp1, rep1, fb1 = _run_case(
+        [
+            _tc("a1", "draw_shapes", {"cell": "TOP", "layer": "3/0", "bbox_um": [0, 0, 5, 5]}),
+            _tc("b1", "draw_shapes", {"cell": "TOP", "layer": "3/0", "bbox_um": [20, 0, 25, 5]}),
+        ],
+        mid_hook=lambda add_box, _undo: add_box("MANUAL_M", 10.0, label="GUI manual box M"),
+    )
+    assert cp1["turn_contiguous"] is False
+    assert [t for t, _, _ in st1["shapes"]] == ["S1", "MANUAL_M", "S2"]
+    srv1._handle_revert_turn(1, {"turnId": cp1["turn_id"], "steps": 2, "layoutPath": str(gds)})
+    assert rep1[-1]["ok"] is False and rep1[-1]["status"] == "blocked_interleaved_edit"
+    assert rep1[-1]["undone"] == 0 and rep1[-1]["requiresConfirm"] is True
+    assert rep1[-1]["stackVerified"] is False and rep1[-1]["turnReverted"] is False
+    assert [t for t, _, _ in st1["shapes"]] == ["S1", "MANUAL_M", "S2"]  # M, A, B ALL preserved!
+    assert fb1 == []
+
+    # Even if user explicitly confirms force=True, it must NOT mark turn reverted or record negative feedback!
+    srv1._handle_revert_turn(2, {"turnId": cp1["turn_id"], "steps": 2, "layoutPath": str(gds), "force": True})
+    assert rep1[-1]["status"] == "forced_unverified" and rep1[-1]["stackVerified"] is False and rep1[-1]["turnReverted"] is False
+    assert fb1 == []
+
+    # 1A-2: Single turn A -> Manual M -> B -> C (3 agent writes)
+    srv2, st2, cp2, rep2, fb2 = _run_case(
+        [
+            _tc("a2", "draw_shapes", {"cell": "TOP", "layer": "3/0", "bbox_um": [0, 0, 5, 5]}),
+            _tc("b2", "draw_shapes", {"cell": "TOP", "layer": "3/0", "bbox_um": [20, 0, 25, 5]}),
+            _tc("c2", "draw_shapes", {"cell": "TOP", "layer": "3/0", "bbox_um": [30, 0, 35, 5]}),
+        ],
+        mid_hook=lambda add_box, _undo: add_box("MANUAL_M", 10.0, label="GUI manual box M"),
+    )
+    assert cp2["turn_contiguous"] is False
+    srv2._handle_revert_turn(1, {"turnId": cp2["turn_id"], "steps": 3, "layoutPath": str(gds)})
+    assert rep2[-1]["ok"] is False and rep2[-1]["status"] == "blocked_interleaved_edit" and rep2[-1]["undone"] == 0
+    assert [t for t, _, _ in st2["shapes"]] == ["S1", "MANUAL_M", "S2", "S3"]
+    assert fb2 == []
+
+    # 1A-3: Pre-turn KLink graphic P -> turn writes A -> host externally undoes A -> turn writes B
+    srv3, st3, cp3, rep3, fb3 = _run_case(
+        [
+            _tc("a3", "draw_shapes", {"cell": "TOP", "layer": "3/0", "bbox_um": [10, 0, 15, 5]}),
+            _tc("b3", "draw_shapes", {"cell": "TOP", "layer": "3/0", "bbox_um": [20, 0, 25, 5]}),
+        ],
+        pre_box=("PRE_P", 0.0),
+        mid_hook=lambda _add, undo: undo(),
+    )
+    assert cp3["turn_contiguous"] is False
+    assert [t for t, _, _ in st3["shapes"]] == ["PRE_P", "S2"]
+    srv3._handle_revert_turn(1, {"turnId": cp3["turn_id"], "steps": 2, "layoutPath": str(gds)})
+    assert rep3[-1]["ok"] is False and rep3[-1]["status"] == "blocked_interleaved_edit" and rep3[-1]["undone"] == 0
+    assert [t for t, _, _ in st3["shapes"]] == ["PRE_P", "S2"]  # Pre-turn graphic P preserved!
+    assert fb3 == []
+
+    # 1A-4 (sub-millisecond race window): M injected immediately after shape.insert_many BEFORE post_step_fp runs!
+    # Even then, step-by-step post-undo pre_geom_hash check catches `{A} != {}` and auto-redoes BOTH B and M!
+    srv_r, st_r, cp_r, rep_r, fb_r = _run_case(
+        [
+            _tc("ar", "draw_shapes", {"cell": "TOP", "layer": "3/0", "bbox_um": [0, 0, 5, 5]}),
+            _tc("br", "draw_shapes", {"cell": "TOP", "layer": "3/0", "bbox_um": [20, 0, 25, 5]}),
+        ],
+        race_hook=lambda add_box, _undo: add_box("RACE_M", 10.0, label="GUI manual race M"),
+    )
+    srv_r._handle_revert_turn(1, {"turnId": cp_r["turn_id"], "steps": 2, "layoutPath": str(gds)})
+    assert rep_r[-1]["ok"] is False and rep_r[-1]["status"] == "blocked_transaction_mismatch"
+    assert rep_r[-1]["undone"] == 0 and rep_r[-1]["restoredViaRedo"] is True
+    assert [t for t, _, _ in st_r["shapes"]] == ["S1", "RACE_M", "S2"]  # ALL preserved!
+    assert fb_r == []
+
+    # Control: Uninterrupted 2-step turn A -> B reverts cleanly in 2 verified steps!
+    srv4, st4, cp4, rep4, fb4 = _run_case(
+        [
+            _tc("a4", "draw_shapes", {"cell": "TOP", "layer": "3/0", "bbox_um": [0, 0, 5, 5]}),
+            _tc("b4", "draw_shapes", {"cell": "TOP", "layer": "3/0", "bbox_um": [10, 0, 15, 5]}),
+        ],
+    )
+    assert cp4["turn_contiguous"] is True and len(cp4["write_steps"]) == 2
+    srv4._handle_revert_turn(1, {"turnId": cp4["turn_id"], "steps": 2, "layoutPath": str(gds)})
+    assert rep4[-1]["ok"] is True and rep4[-1]["status"] == "completed" and rep4[-1]["undone"] == 2
+    assert rep4[-1]["stackVerified"] is True and rep4[-1]["turnReverted"] is True
+    assert st4["shapes"] == []
+    assert fb4 == [cp4["turn_id"]]
+
+
+def test_r5_same_canvas_reordered_transactions_and_readback_timeout_blocked_with_auto_redo(tmp_path, monkeypatch):
+    """P0 Group 1B & 1C: Identical final canvas with reordered stack + shape.query timeout fail closed with 0 shapes lost."""
+    gds = tmp_path / "r5_reorder.gds"
+    gds.write_bytes(b"")
+    monkeypatch.setenv("AGENT_CHANNEL_HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("AGENT_CHANNEL_SKIP_KLINK", raising=False)
+    import agent_core.acp_server as acp_mod
+
+    reg = build_default_registry()
+
+    def _run_two_turns(layer_a: str, bbox_a: list[float], layer_b: str, bbox_b: list[float]):
+        state, fake_klink, add_box, delete_tag, native_undo, native_redo = _make_stateful_klink_env(gds)
+        monkeypatch.setattr(acp_mod, "call_klink", fake_klink)
+        srv = AcpAgentServer()
+        srv.store = srv.store.rebind(str(gds))
+        fb_calls: list[str] = []
+        monkeypatch.setattr(srv.memory, "mark_last_episode_undone", lambda pid, turn_id="": fb_calls.append(turn_id))
+        replies: list[dict[str, Any]] = []
+        srv._send_result = lambda rid, res: replies.append(res)  # type: ignore[method-assign]
+
+        def _one_turn(tc_id: str, layer: str, bbox: list[float]) -> dict[str, Any]:
+            h = AgentHarness(
+                provider=_ScriptedProvider(
+                    [
+                        ProviderTurn(tool_calls=[_tc(tc_id, "draw_shapes", {"cell": "TOP", "layer": layer, "bbox_um": bbox})]),
+                        ProviderTurn(content="ok"),
+                    ]
+                ),
+                registry=reg,
+                store=srv.store,
+                klink_call=fake_klink,
+                emit_update=lambda _u: None,
+                request_permission=lambda _p: "allow-once",
+                session_state=srv._session_drc_cache,
+            )
+            out = h.run_turn("draw", access_mode="local")
+            cp = out["checkpoint"]
+            _push_checkpoint_to_server(srv, cp, gds)
+            return cp
+
+        cp_a = _one_turn("ta", layer_a, bbox_a)
+        cp_b = _one_turn("tb", layer_b, bbox_b)
+        return srv, state, cp_a, cp_b, replies, fb_calls, add_box, delete_tag, native_undo, native_redo
+
+    # 1B-1: A, B written -> delete A -> redraw A at exact same coordinates -> click B!
+    srv1, st1, cp_a1, cp_b1, rep1, fb1, add_box1, del1, _u1, _r1 = _run_two_turns("3/0", [0, 0, 5, 5], "3/0", [10, 0, 15, 5])
+    del1("S1")
+    add_box1("REDRAW_A", 0.0, layer="3/0")
+    assert sorted([(ly, bb) for _, ly, bb in st1["shapes"]]) == [("3/0", [0, 0, 5000, 5000]), ("3/0", [10000, 0, 15000, 5000])]
+    srv1._handle_revert_turn(1, {"turnId": cp_b1["turn_id"], "steps": 1, "layoutPath": str(gds)})
+    assert rep1[-1]["ok"] is False and rep1[-1]["status"] == "blocked_transaction_mismatch"
+    assert rep1[-1]["undone"] == 0 and rep1[-1]["restoredViaRedo"] is True
+    assert rep1[-1]["stackVerified"] is False and rep1[-1]["turnReverted"] is False
+    assert [t for t, _, _ in st1["shapes"]] == ["S2", "REDRAW_A"]  # BOTH B and redrawn A preserved!
+    assert fb1 == []
+    # Even explicit force=True afterwards must stay unverified (never falsely mark B reverted or trigger feedback)
+    srv1._handle_revert_turn(2, {"turnId": cp_b1["turn_id"], "steps": 1, "layoutPath": str(gds), "force": True})
+    assert rep1[-1]["status"] == "forced_unverified" and rep1[-1]["stackVerified"] is False and rep1[-1]["turnReverted"] is False
+    assert fb1 == []
+
+    # 1B-2: Cross-layer same position (A on 1/0, B on 2/0 at [0,0,5,5]) -> delete A -> redraw A -> click B!
+    srv2, st2, _a2, cp_b2, rep2, fb2, add_box2, del2, _u2, _r2 = _run_two_turns("1/0", [0, 0, 5, 5], "2/0", [0, 0, 5, 5])
+    del2("S1")
+    add_box2("REDRAW_A1", 0.0, layer="1/0")
+    srv2._handle_revert_turn(1, {"turnId": cp_b2["turn_id"], "steps": 1, "layoutPath": str(gds)})
+    assert rep2[-1]["ok"] is False and rep2[-1]["status"] == "blocked_transaction_mismatch"
+    assert rep2[-1]["undone"] == 0 and rep2[-1]["restoredViaRedo"] is True
+    assert [t for t, _, _ in st2["shapes"]] == ["S2", "REDRAW_A1"]
+    assert fb2 == []
+
+    # 1B-3: Undo 2 steps -> redraw B then A (stack [B, A], identical final canvas {A, B}) -> click B!
+    srv3, st3, _a3, cp_b3, rep3, fb3, add_box3, _d3, undo3, _r3 = _run_two_turns("3/0", [0, 0, 5, 5], "3/0", [10, 0, 15, 5])
+    undo3()
+    undo3()
+    assert st3["shapes"] == []
+    add_box3("RE_B", 10.0, layer="3/0")
+    add_box3("RE_A", 0.0, layer="3/0")
+    srv3._handle_revert_turn(1, {"turnId": cp_b3["turn_id"], "steps": 1, "layoutPath": str(gds)})
+    assert rep3[-1]["ok"] is False and rep3[-1]["status"] == "blocked_transaction_mismatch"
+    assert rep3[-1]["undone"] == 0 and rep3[-1]["restoredViaRedo"] is True
+    assert [t for t, _, _ in st3["shapes"]] == ["RE_B", "RE_A"]  # Neither A nor B removed!
+    assert fb3 == []
+
+    # 1C: Native undo B (leaving A with identical label) + shape.query timeout right before revert -> MUST FAIL CLOSED!
+    srv4, st4, _a4, cp_b4, rep4, fb4, _add4, _d4, undo4, _r4 = _run_two_turns("3/0", [0, 0, 5, 5], "3/0", [10, 0, 15, 5])
+    undo4()
+    assert [t for t, _, _ in st4["shapes"]] == ["S1"]
+    st4["timeout_next_shape_query"] = True
+    srv4._handle_revert_turn(1, {"turnId": cp_b4["turn_id"], "steps": 1, "layoutPath": str(gds)})
+    assert rep4[-1]["ok"] is False and rep4[-1]["status"] == "blocked_unverified_stack"
+    assert rep4[-1]["undone"] == 0 and rep4[-1]["requiresConfirm"] is True
+    assert rep4[-1]["stackVerified"] is False and rep4[-1]["turnReverted"] is False
+    assert [t for t, _, _ in st4["shapes"]] == ["S1"]  # A preserved!
+    assert fb4 == []
+
+    # Controls: Cross-layer same-position normal revert + native undo/redo B then click B both pass cleanly!
+    srv5, st5, cp_a5, cp_b5, rep5, fb5, _add5, _d5, undo5, redo5 = _run_two_turns("1/0", [0, 0, 5, 5], "2/0", [0, 0, 5, 5])
+    undo5()
+    redo5()
+    srv5._handle_revert_turn(1, {"turnId": cp_b5["turn_id"], "steps": 1, "layoutPath": str(gds)})
+    assert rep5[-1]["ok"] is True and rep5[-1]["status"] == "completed" and rep5[-1]["turnReverted"] is True
+    assert [ly for _, ly, _ in st5["shapes"]] == ["1/0"]
+    srv5._handle_revert_turn(2, {"turnId": cp_a5["turn_id"], "steps": 1, "layoutPath": str(gds)})
+    assert rep5[-1]["ok"] is True and rep5[-1]["status"] == "completed" and rep5[-1]["turnReverted"] is True
+    assert st5["shapes"] == []
+    assert fb5 == [cp_b5["turn_id"], cp_a5["turn_id"]]
+
+
+def test_r5_hierarchical_layout_drc_cache_invalidation_and_instance_query_parent_guard(tmp_path, monkeypatch):
+    """P1 Group 2: Recursive sub-cell fingerprint invalidates TOP DRC cache on SUB edit/undo/redo + KLink `parent` guard."""
+    gds = tmp_path / "r5_hier.gds"
+    gds.write_bytes(b"")
+    rdb_viol = """<?xml version="1.0" encoding="utf-8"?>
+<report-database>
+  <categories><category><name>M3.S</name><description>Min space 0.03 um</description></category></categories>
+  <cells><cell><name>TOP</name></cell></cells>
+  <items>
+    <item><category>M3.S</category><cell>TOP</cell><values><value>edge-pair: (0,0;0,10)/(0.02,0;0.02,10)</value></values></item>
+  </items>
+</report-database>"""
+
+    # TOP has 0 direct shapes and 1 instance of SUB whose outer bbox stays [-1000, 0, 1020, 10000] throughout!
+    hier_state: dict[str, Any] = {
+        "has_gap": True,
+        "sub_shapes": [[-1000, 0, 0, 10000], [20, 0, 1020, 10000]],
+        "drc_calls": 0,
+        "fail_instance_query": False,
+        "instance_query_parents": [],
+    }
+
+    def fake_klink(method: str, params=None, timeout: float = 20.0):
+        params = params or {}
+        if method == "layout.info":
+            return {"has_view": True, "file": str(gds), "cell": "TOP", "dbu": 0.001, "layers": ["3/0"]}
+        if method == "shape.query":
+            cell = params.get("cell")
+            if cell == "TOP":
+                return {"shapes": [], "truncated": False}
+            if cell == "SUB":
+                return {
+                    "shapes": [{"type": "box", "layer": "3/0", "bbox_dbu": b} for b in hier_state["sub_shapes"]],
+                    "truncated": False,
+                }
+            return {"shapes": [], "truncated": False}
+        if method == "instance.query":
+            # Enforce real KLink 0.7.0 `instance_m.py` contract: `parent` is REQUIRED!
+            if "parent" not in params:
+                raise KeyError("parent")
+            if hier_state["fail_instance_query"]:
+                raise RuntimeError("simulated instance.query failure")
+            parent = params["parent"]
+            hier_state["instance_query_parents"].append(parent)
+            if parent == "TOP":
+                return {
+                    "parent": "TOP",
+                    "instances": [
+                        {
+                            "child": "SUB",
+                            "bbox_dbu": [-1000, 0, 1020, 10000],
+                            "trans": {"disp_dbu": [0, 0], "rot": 0, "mirror": False, "mag": 1.0},
+                        }
+                    ],
+                    "truncated": False,
+                }
+            return {"parent": parent, "instances": [], "truncated": False}
+        if method == "edit.status":
+            # Simulate constant edit.status (e.g. non-label-changing or cleared) so cache MUST rely on recursive geometry!
+            return {"has_undo": True, "has_redo": False, "undo_label": "SUB edit", "redo_label": ""}
+        if method == "drc.run":
+            hier_state["drc_calls"] += 1
+            if not hier_state["has_gap"]:
+                return {"ok": True, "rdb_summary": {"total_items": 0, "categories": []}}
+            out_p = Path(params.get("output_rdb") or (tmp_path / f"hier_{hier_state['drc_calls']}.lyrdb"))
+            out_p.write_text(rdb_viol, encoding="utf-8")
+            return {"ok": True, "output_rdb": str(out_p)}
+        return {"ok": True}
+
+    monkeypatch.setenv("AGENT_CHANNEL_HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("AGENT_CHANNEL_SKIP_KLINK", raising=False)
+    from agent_core.tools.verify import capture_cell_geometry_fingerprint
+
+    # Fingerprint of TOP MUST traverse SUB and change when SUB's inner metal changes (even with identical outer bbox!)
+    fp_gap = capture_cell_geometry_fingerprint(fake_klink, "TOP")
+    assert fp_gap["available"] is True and fp_gap["complete"] is True and fp_gap["cells_visited"] == 2
+    assert "TOP" in hier_state["instance_query_parents"] and "SUB" in hier_state["instance_query_parents"]
+
+    reg = build_default_registry()
+    srv = AcpAgentServer()
+    srv.store = srv.store.rebind(str(gds))
+    shared = srv._session_drc_cache
+
+    def _run_tool(tc_id: str, name: str, args: dict[str, Any]):
+        evs: list[dict[str, Any]] = []
+        h = AgentHarness(
+            provider=_ScriptedProvider([ProviderTurn(tool_calls=[_tc(tc_id, name, args)]), ProviderTurn(content="ok")]),
+            registry=reg,
+            store=srv.store,
+            klink_call=fake_klink,
+            emit_update=lambda u: evs.append(u),
+            request_permission=lambda _p: "allow-once",
+            session_state=shared,
+        )
+        h.run_turn(name, access_mode="local")
+        done_ev = [u for u in evs if u.get("toolCallId") == tc_id and u.get("status") in ("completed", "failed")]
+        return done_ev[-1] if done_ev else {}
+
+    # Step 20: Initial DRC on TOP sees 1 violation inside SUB
+    ev_d1 = _run_tool("d1", "drc_run", {"code": "input(3,0).space(0.03.um).output('M3.S')", "output_rdb": str(tmp_path / "h1.lyrdb")})
+    assert hier_state["drc_calls"] == 1 and ev_d1["status"] == "completed"
+
+    # Step 21: drc_repair_plan on TOP MUST return 0 top-level candidates and tell designer to enter SUB!
+    ev_p21 = _run_tool("p21", "drc_repair_plan", {"cluster_id": "C01"})
+    assert ev_p21["status"] == "failed" and "SUB" in str(ev_p21.get("summary") or "")
+    assert hier_state["drc_calls"] == 1  # Still valid cache before edit
+
+    # Step 22: Fill SUB gap (keeping SUB outer bbox identical!) -> MUST invalidate TOP DRC cache & auto-refresh!
+    hier_state["sub_shapes"] = [[-1000, 0, 1020, 10000]]
+    hier_state["has_gap"] = False
+    ev_p22 = _run_tool("p22", "drc_repair_plan", {"cluster_id": "C01"})
+    assert hier_state["drc_calls"] == 2
+    assert ev_p22["status"] == "failed" and "0 违例" in str(ev_p22.get("summary") or "")
+
+    # Step 33: Undo in SUB (re-opens gap) -> MUST invalidate TOP DRC cache & auto-refresh (still blocks TOP patching -> SUB)!
+    hier_state["sub_shapes"] = [[-1000, 0, 0, 10000], [20, 0, 1020, 10000]]
+    hier_state["has_gap"] = True
+    ev_p33 = _run_tool("p33", "drc_repair_plan", {"cluster_id": "C01"})
+    assert hier_state["drc_calls"] == 3
+    assert ev_p33["status"] == "failed" and "SUB" in str(ev_p33.get("summary") or "")
+
+    # Step 36: Redo in SUB (gap disappears again) -> MUST invalidate TOP DRC cache & auto-refresh to 0 violations!
+    hier_state["sub_shapes"] = [[-1000, 0, 1020, 10000]]
+    hier_state["has_gap"] = False
+    ev_p36 = _run_tool("p36", "drc_repair_plan", {"cluster_id": "C01"})
+    assert hier_state["drc_calls"] == 4
+    assert ev_p36["status"] == "failed" and "0 违例" in str(ev_p36.get("summary") or "")
+
+    # Honesty check: when instance.query fails, fingerprint MUST be `complete=False` and drc_repair_plan MUST fail closed!
+    hier_state["fail_instance_query"] = True
+    fp_fail = capture_cell_geometry_fingerprint(fake_klink, "TOP")
+    assert fp_fail["available"] is True and fp_fail["complete"] is False and fp_fail["instance_query_failed"] is True
+    hier_state["has_gap"] = True
+    ev_d_fail = _run_tool("d_fail", "drc_run", {"code": "input(3,0).space(0.03.um).output('M3.S')", "output_rdb": str(tmp_path / "h_fail.lyrdb")})
+    assert ev_d_fail["status"] == "completed"
+    # Even without editing, incomplete fingerprint forces re-check AND instance.query failure refuses blind top-level patches!
+    ev_p_fail = _run_tool("p_fail", "drc_repair_plan", {"cluster_id": "C01"})
+    assert ev_p_fail["status"] == "failed" and "instance.query" in str(ev_p_fail.get("summary") or "")
+
+
+def test_r5_drc_summary_parent_child_lower_bound_per_branch_coverage_strict_bool_and_rdb_num_items(tmp_path):
+    """P1 Group 3: All 5 Round-5 DRC summary counting edge cases."""
+    reg = build_default_registry()
+    drc_tool = reg.get("drc_run")
+    assert drc_tool is not None
+
+    def _run_summary(summary: dict[str, Any]):
+        ctx = ToolContext(
+            klink_call=lambda m, p=None, t=10.0: (
+                {"has_view": True, "cell": "TOP", "dbu": 0.001}
+                if m == "layout.info"
+                else {"ok": True, "rdb_summary": summary}
+            ),
+            active_cell="TOP",
+        )
+        return drc_tool.handler({"code": "input(1,0).space(2.um).output('Metal')"}, ctx)
+
+    # 1 & 2. Parent(1) + Child(1): KLink JSON-only summary & full paths produce total_items=1, categories=[{Metal, 1}].
+    #        Must report verify_status="failed", violations=1, AND explicitly flag lower-bound / unverified subcategories!
+    for payload in (
+        {"total_items": 1, "categories": [{"name": "Metal", "count": 1}]},
+        {
+            "total_items": 1,
+            "categories": [{"name": "Metal", "count": 1}],
+            "items": [{"category": "Metal", "cell": "TOP", "text": "edge-pair: (0,0;0,5)/(1,0;1,5)"}],
+        },
+    ):
+        r_lb = _run_summary(payload)
+        assert r_lb.ok is True and r_lb.verify_status == "failed"
+        d_lb = json.loads(r_lb.model_text)
+        assert d_lb["violations"] == 1
+        assert d_lb["count_complete"] is False
+        assert d_lb["count_is_lower_bound"] is True
+        assert d_lb["unverified_subcategories"] is True
+        assert "至少 1 项" in r_lb.ui_summary and "总数待核实" in r_lb.ui_summary
+
+    # Complete .lyrdb XML with BOTH parent Metal (1 item) and child Metal.Spacing (1 item) reads exact 2 (count_complete=True)!
+    xml_both = """<?xml version="1.0" encoding="utf-8"?>
+<report-database>
+  <categories><category><name>Metal</name><categories><category><name>Spacing</name></category></categories></category></categories>
+  <cells><cell><name>TOP</name></cell></cells>
+  <items>
+    <item><category>Metal</category><cell>TOP</cell><values><value>box: (0,0;1,1)</value></values></item>
+    <item><category>Metal.Spacing</category><cell>TOP</cell><values><value>edge-pair: (0,0;0,5)/(1,0;1,5)</value></values></item>
+  </items>
+</report-database>"""
+    out_xml = tmp_path / "parent_and_child.lyrdb"
+
+    def _klink_both(m, p=None, t=10.0):
+        if m == "layout.info":
+            return {"has_view": True, "cell": "TOP", "dbu": 0.001}
+        if m == "drc.run":
+            target = Path((p or {}).get("output_rdb") or out_xml)
+            target.write_text(xml_both, encoding="utf-8")
+            return {"ok": True, "output_rdb": str(target), "rdb_summary": {"total_items": 1, "categories": [{"name": "Metal", "count": 1}]}}
+        return {}
+
+    r_xml = drc_tool.handler({"code": "input(1,0).space(2.um).output('Metal.Spacing')", "output_rdb": str(out_xml)}, ToolContext(klink_call=_klink_both, active_cell="TOP"))
+    assert r_xml.ok is True and r_xml.verify_status == "failed"
+    d_xml = json.loads(r_xml.model_text)
+    assert d_xml["violations"] == 2 and d_xml["count_complete"] is True and d_xml["count_is_lower_bound"] is False
+
+    # 3. Two zero-count categories where ONLY ONE declares `children: []` and the other has unknown branch -> FAIL CLOSED!
+    r_partial_branch = _run_summary(
+        {"total_items": 0, "categories": [{"name": "A", "count": 0, "children": []}, {"name": "B", "count": 0}]}
+    )
+    assert r_partial_branch.ok is False and r_partial_branch.verify_status == "incomplete"
+    assert json.loads(r_partial_branch.model_text)["unverified_subcategories"] is True
+
+    # Control: Both branches explicitly declare `children: []` -> passes cleanly as 0 violations!
+    r_all_branches = _run_summary(
+        {"total_items": 0, "categories": [{"name": "A", "count": 0, "children": []}, {"name": "B", "count": 0, "children": []}]}
+    )
+    assert r_all_branches.ok is True and r_all_branches.verify_status == "passed"
+
+    # Deep unchecked grandchild (`A` has `children: [A1]`, `A1` lacks `children`) -> FAIL CLOSED!
+    r_deep_unchecked = _run_summary(
+        {"total_items": 0, "categories": [{"name": "A", "count": 0, "children": [{"name": "A1", "count": 0}]}]}
+    )
+    assert r_deep_unchecked.ok is False and r_deep_unchecked.verify_status == "incomplete"
+
+    # 4. `subcategories_checked: "false"` (non-boolean string!) -> MUST FAIL CLOSED!
+    r_str_false = _run_summary(
+        {"total_items": 0, "subcategories_checked": "false", "categories": [{"name": "Metal", "count": 0}]}
+    )
+    assert r_str_false.ok is False and r_str_false.verify_status == "incomplete"
+    assert json.loads(r_str_false.model_text)["unverified_subcategories"] is True
+
+    # Control: strict boolean True passes
+    r_bool_true = _run_summary(
+        {"total_items": 0, "subcategories_checked": True, "categories": [{"name": "Metal", "count": 0}]}
+    )
+    assert r_bool_true.ok is True and r_bool_true.verify_status == "passed"
+
+    # 5. `rdb_num_items=2` with `categories=[{"name": "Metal", "count": 1}]` and NO `total_items` -> MUST report 2!
+    r_num_items = _run_summary({"rdb_num_items": 2, "categories": [{"name": "Metal", "count": 1}]})
+    assert r_num_items.ok is True and r_num_items.verify_status == "failed"
+    d_ni = json.loads(r_num_items.model_text)
+    assert d_ni["violations"] == 2 and d_ni["count_complete"] is True and d_ni["count_is_lower_bound"] is False
+
+
+
 

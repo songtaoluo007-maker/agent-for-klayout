@@ -351,13 +351,20 @@ class AgentHarness:
                 cached_ghash = str(cached_drc.get("geom_hash") or "")
                 if cached_drc.get("geom_complete") and cached_ghash:
                     live_fp = capture_cell_geometry_fingerprint(self.klink_call, cur_cell or cached_cell)
-                    if live_fp.get("available"):
-                        if (not live_fp.get("complete")) or (live_fp.get("hash") != cached_ghash):
-                            geom_matches = False
+                    if (
+                        (not live_fp.get("available"))
+                        or (not live_fp.get("complete"))
+                        or (live_fp.get("hash") != cached_ghash)
+                    ):
+                        geom_matches = False
+                elif cached_drc.get("geom_available"):
+                    # Geometry fingerprint at DRC time was incomplete (e.g. instance.query failed, >64 cells, or truncated):
+                    # never blindly serve stale hierarchical/large-cell DRC candidates without rechecking!
+                    geom_matches = False
                 cached_esig = cached_drc.get("edit_sig")
                 if cached_esig is not None:
                     live_esig = read_edit_status_sig(self.klink_call)
-                    if live_esig is not None and tuple(live_esig) != tuple(cached_esig):
+                    if live_esig is None or tuple(live_esig) != tuple(cached_esig):
                         edit_matches = False
 
             if cached_drc.get("report") and rev_matches and cell_matches and geom_matches and edit_matches:
@@ -691,6 +698,52 @@ class AgentHarness:
                 exec_args = dict(args or {})
                 if isinstance(gate_res.get("approved_args_override"), dict):
                     exec_args.update(gate_res["approved_args_override"])
+
+                # Capture pre-write geometry & undo-stack boundary for mutating tools, and verify
+                # contiguity with any earlier write step in this same turn (catches interleaved manual edits!).
+                is_write_candidate = (
+                    tool_def.risk in (RISK_MUTATE, RISK_DESTRUCTIVE)
+                    or eff_risk in (RISK_MUTATE, RISK_DESTRUCTIVE)
+                    or tool_def.name in ("history_undo_redo", "drc_apply_fix")
+                )
+                pre_step_fp: Optional[dict[str, Any]] = None
+                pre_step_esig: Optional[tuple[bool, bool, str, str]] = None
+                target_cell = str(exec_args.get("cell") or exec_args.get("parent") or "").strip()
+                step_cell = str(ctx.active_cell or target_cell or "").strip()
+                step_extra_cells = [target_cell] if (target_cell and step_cell and target_cell != step_cell) else []
+                if is_write_candidate and not os.environ.get("AGENT_CHANNEL_SKIP_KLINK"):
+                    if checkpoint.write_steps:
+                        prev_ws = checkpoint.write_steps[-1]
+                        chk_cell = str(prev_ws.get("cell") or step_cell or "").strip()
+                        chk_extra = list(prev_ws.get("extra_cells") or [])
+                        mid_fp = capture_cell_geometry_fingerprint(self.klink_call, chk_cell, extra_cells=chk_extra)
+                        mid_esig = read_edit_status_sig(self.klink_call)
+                        if prev_ws.get("post_geom_complete") and prev_ws.get("post_geom_hash"):
+                            if (
+                                (not mid_fp.get("available"))
+                                or (not mid_fp.get("complete"))
+                                or (mid_fp.get("hash") != prev_ws.get("post_geom_hash"))
+                            ):
+                                checkpoint.turn_contiguous = False
+                        elif prev_ws.get("post_geom_available"):
+                            checkpoint.turn_contiguous = False
+                        if prev_ws.get("post_edit_sig") is not None:
+                            if mid_esig is None or list(mid_esig) != list(prev_ws.get("post_edit_sig")):
+                                checkpoint.turn_contiguous = False
+                        if chk_cell == step_cell and chk_extra == step_extra_cells:
+                            pre_step_fp = mid_fp
+                            pre_step_esig = mid_esig
+                    if pre_step_fp is None:
+                        pre_step_fp = capture_cell_geometry_fingerprint(
+                            self.klink_call, step_cell, extra_cells=step_extra_cells
+                        )
+                        if (not pre_step_fp.get("available")) and target_cell and step_cell != target_cell:
+                            step_cell = target_cell
+                            step_extra_cells = []
+                            pre_step_fp = capture_cell_geometry_fingerprint(self.klink_call, step_cell)
+                    if pre_step_esig is None:
+                        pre_step_esig = read_edit_status_sig(self.klink_call)
+
                 try:
                     res = tool_def.handler(exec_args, ctx)
                 except Exception as exc:
@@ -717,8 +770,46 @@ class AgentHarness:
                                 did_write = True
                         except Exception:
                             pass
+                    if tool_def.name == "history_undo_redo" and did_write and checkpoint.write_steps:
+                        checkpoint.turn_contiguous = False
                     checkpoint.writes_count += int(res.writes or 0)
                     checkpoint.undo_steps += int(res.undo_steps or 0)
+                    if int(res.undo_steps or 0) > 0 and not os.environ.get("AGENT_CHANNEL_SKIP_KLINK"):
+                        post_cell = str(step_cell or ctx.active_cell or "").strip()
+                        post_extra = list(step_extra_cells)
+                        post_step_fp = capture_cell_geometry_fingerprint(
+                            self.klink_call, post_cell, extra_cells=post_extra
+                        )
+                        if (not post_step_fp.get("available")) and ctx.active_cell and post_cell != ctx.active_cell:
+                            post_cell = str(ctx.active_cell).strip()
+                            post_extra = []
+                            post_step_fp = capture_cell_geometry_fingerprint(self.klink_call, post_cell)
+                        post_step_esig = read_edit_status_sig(self.klink_call)
+                        pre_ok = bool(
+                            isinstance(pre_step_fp, dict)
+                            and pre_step_fp.get("available")
+                            and pre_step_fp.get("complete")
+                            and (not step_cell or step_cell == post_cell)
+                            and post_extra == step_extra_cells
+                        )
+                        post_ok = bool(post_step_fp.get("available") and post_step_fp.get("complete"))
+                        checkpoint.write_steps.append(
+                            {
+                                "tool": tool_def.name,
+                                "cell": post_cell,
+                                "extra_cells": post_extra,
+                                "undo_steps": int(res.undo_steps),
+                                "pre_geom_hash": str(pre_step_fp.get("hash") or "") if pre_ok else "",
+                                "pre_geom_complete": pre_ok,
+                                "post_geom_hash": str(post_step_fp.get("hash") or "") if post_ok else "",
+                                "post_geom_complete": post_ok,
+                                "post_geom_available": bool(post_step_fp.get("available")),
+                                "pre_edit_sig": list(pre_step_esig) if pre_step_esig is not None else None,
+                                "post_edit_sig": list(post_step_esig) if post_step_esig is not None else None,
+                                "post_undo_label": str(post_step_esig[2]) if post_step_esig is not None else "",
+                                "post_has_redo": bool(post_step_esig[1]) if post_step_esig is not None else None,
+                            }
+                        )
                     for c in res.created_cells:
                         if c and c not in checkpoint.created_cells:
                             checkpoint.created_cells.append(c)
@@ -798,6 +889,7 @@ class AgentHarness:
                         "history": list(ctx.drc_repair_history),
                         "geom_hash": str(drc_fp.get("hash") or "") if (drc_fp.get("available") and drc_fp.get("complete")) else "",
                         "geom_complete": bool(drc_fp.get("available") and drc_fp.get("complete")),
+                        "geom_available": bool(drc_fp.get("available")),
                         "edit_sig": list(drc_esig) if drc_esig is not None else None,
                     }
 
@@ -860,7 +952,24 @@ class AgentHarness:
         if checkpoint.writes_count > 0 or checkpoint.undo_steps > 0:
             checkpoint.layout_path = ctx.layout_path or self.store.layout_path
             checkpoint.active_cell = str(ctx.active_cell or "")
-            if not os.environ.get("AGENT_CHANNEL_SKIP_KLINK"):
+            if checkpoint.write_steps:
+                # Derive exact turn boundaries from recorded per-write step chain so late manual edits
+                # made while the LLM finishes text output can NEVER be absorbed into this turn's snapshot!
+                first_ws = checkpoint.write_steps[0]
+                last_ws = checkpoint.write_steps[-1]
+                checkpoint.active_cell = str(last_ws.get("cell") or checkpoint.active_cell or "")
+                checkpoint.pre_geom_hash = str(first_ws.get("pre_geom_hash") or "")
+                checkpoint.pre_geom_complete = bool(first_ws.get("pre_geom_complete", False))
+                checkpoint.post_geom_hash = str(last_ws.get("post_geom_hash") or "")
+                checkpoint.post_geom_complete = bool(last_ws.get("post_geom_complete", False))
+                checkpoint.post_geom_incomplete = bool(
+                    last_ws.get("post_geom_available") and not last_ws.get("post_geom_complete")
+                )
+                if last_ws.get("post_undo_label"):
+                    checkpoint.undo_top_label = str(last_ws["post_undo_label"])
+                if last_ws.get("post_has_redo") is not None:
+                    checkpoint.expected_has_redo = bool(last_ws["post_has_redo"])
+            elif not os.environ.get("AGENT_CHANNEL_SKIP_KLINK"):
                 try:
                     est = self.klink_call("edit.status", {}, 2.0) or {}
                     if isinstance(est, dict):
@@ -875,6 +984,8 @@ class AgentHarness:
                     if post_fp.get("available") and post_fp.get("complete"):
                         checkpoint.post_geom_hash = str(post_fp.get("hash") or "")
                         checkpoint.post_geom_complete = True
+                    elif post_fp.get("available"):
+                        checkpoint.post_geom_incomplete = True
                 except Exception:
                     pass
             self.emit_update(make_turn_checkpoint(checkpoint))

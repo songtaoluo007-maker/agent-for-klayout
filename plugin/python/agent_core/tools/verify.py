@@ -378,6 +378,9 @@ def _handle_drc_run(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     total_v = int(parsed.get("total_violations") or 0)
     clusters = parsed.get("clusters") or []
     categories = parsed.get("categories") or []
+    count_complete = parsed.get("count_complete", True) is not False
+    count_is_lower_bound = bool(parsed.get("count_is_lower_bound", False))
+    unverified_subcategories = bool(parsed.get("unverified_subcategories", not count_complete))
 
     # Cache latest structured DRC report & full unclipped code in ToolContext for closed-loop DRC repair
     if not is_clipped:
@@ -387,6 +390,9 @@ def _handle_drc_run(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
             "categories": categories,
             "clusters": clusters,
             "items": parsed.get("items") or [],
+            "count_complete": count_complete,
+            "count_is_lower_bound": count_is_lower_bound,
+            "unverified_subcategories": unverified_subcategories,
         }
     elif not ctx.last_drc_code:
         ctx.last_drc_code = patched_code
@@ -416,12 +422,27 @@ def _handle_drc_run(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     scope_tag = "（局部窗口）" if is_clipped else ""
     if total_v == 0:
         summary = "DRC%s 检查通过（0 违例）" % scope_tag
+    elif count_is_lower_bound:
+        if clusters:
+            summary = "DRC%s 检出至少 %d 项违例（仅收到 KLink 顶层摘要，子分类未核实，总数待核实，聚为 %d 个违例簇；请查看完整 .lyrdb）" % (
+                scope_tag,
+                total_v,
+                len(clusters),
+            )
+        else:
+            summary = "DRC%s 检出至少 %d 项违例（仅收到 KLink 顶层摘要，子分类未核实，总数待核实，请查看完整 .lyrdb）" % (
+                scope_tag,
+                total_v,
+            )
     else:
         summary = "DRC%s 检出 %d 项违例（聚为 %d 个违例簇）" % (scope_tag, total_v, len(clusters))
     payload = {
         "ok": total_v == 0,
         "clipped": is_clipped,
         "violations": total_v,
+        "count_complete": count_complete,
+        "count_is_lower_bound": count_is_lower_bound,
+        "unverified_subcategories": unverified_subcategories,
         "categories": categories[:20],
         "cluster_count": len(clusters),
         "clusters": [
@@ -496,15 +517,19 @@ def capture_cell_geometry_fingerprint(
     klink_call: Any,
     cell: str,
     *,
+    extra_cells: Optional[list[str]] = None,
     limit: int = 2000,
+    max_cells: int = 64,
     timeout: float = 3.0,
 ) -> dict[str, Any]:
-    """Capture a deterministic SHA-256 geometry fingerprint of `cell` across all layers and child instances.
+    """Capture a deterministic recursive SHA-256 geometry fingerprint of `cell` and all reachable child cells.
 
     Used to:
-    1) Disambiguate identical transaction labels before `session/revert_turn`
-    2) Detect out-of-band manual edits / native undo / redo invalidating cached DRC reports
+    1) Verify exact pre/post geometry before and after `session/revert_turn` (catching same-label and reordered stacks)
+    2) Detect out-of-band manual edits / native undo / redo in BOTH flat cells and hierarchical sub-cells (`TOP -> SUB`)
     """
+    from collections import deque
+
     cell_name = str(cell or "").strip()
     if not cell_name:
         try:
@@ -516,61 +541,115 @@ def capture_cell_geometry_fingerprint(
     if not cell_name:
         return {"available": False, "complete": False, "cell": "", "hash": ""}
 
-    try:
-        sq = klink_call("shape.query", {"cell": cell_name, "limit": int(limit)}, timeout)
-    except Exception:
-        return {"available": False, "complete": False, "cell": cell_name, "hash": ""}
+    seed_cells = [cell_name]
+    for ec in extra_cells or []:
+        ec_s = str(ec or "").strip()
+        if ec_s and ec_s not in seed_cells:
+            seed_cells.append(ec_s)
+    queue: deque[str] = deque(seed_cells)
+    visited: set[str] = set()
+    cell_records: list[dict[str, Any]] = []
+    complete = True
+    inst_query_failed = False
+    total_shapes = 0
+    total_insts = 0
 
-    if not isinstance(sq, dict) or not isinstance(sq.get("shapes"), list):
-        return {"available": False, "complete": False, "cell": cell_name, "hash": ""}
-
-    shapes = sq["shapes"]
-    truncated = bool(sq.get("truncated"))
-    shape_tokens: list[str] = []
-    for sh in shapes:
-        if not isinstance(sh, dict):
+    while queue:
+        cur_cell = queue.popleft()
+        if cur_cell in visited:
             continue
-        ly_key = sh.get("layer") if sh.get("layer") is not None else sh.get("layer_index")
-        dt_key = sh.get("datatype", "")
-        st = str(sh.get("type") or sh.get("kind") or "")
-        bb = sh.get("bbox_dbu") or sh.get("bbox_um") or []
-        pts = sh.get("points_dbu") or sh.get("points_um") or []
-        w = sh.get("width_dbu") if sh.get("width_dbu") is not None else sh.get("width_um", "")
-        txt = sh.get("text", "")
-        tok = json.dumps([ly_key, dt_key, st, bb, pts, w, txt], separators=(",", ":"), ensure_ascii=False)
-        shape_tokens.append(tok)
-    shape_tokens.sort()
+        if len(visited) >= max(1, int(max_cells)):
+            complete = False
+            break
+        visited.add(cur_cell)
 
-    inst_tokens: list[str] = []
-    inst_truncated = False
-    try:
-        iq = klink_call("instance.query", {"cell": cell_name, "limit": 500}, min(timeout, 2.0))
-        if isinstance(iq, dict) and isinstance(iq.get("instances"), list):
-            inst_truncated = bool(iq.get("truncated"))
-            for inst in iq["instances"]:
-                if not isinstance(inst, dict):
-                    continue
-                tok = json.dumps(
-                    [
-                        inst.get("child") or inst.get("cell") or "",
-                        inst.get("bbox_dbu") or inst.get("bbox_um") or [],
-                        inst.get("trans") or inst.get("origin_dbu") or inst.get("origin_um") or [],
-                    ],
-                    separators=(",", ":"),
-                    ensure_ascii=False,
-                )
-                inst_tokens.append(tok)
-            inst_tokens.sort()
-    except Exception:
-        pass
+        # 1. Direct shapes in `cur_cell`
+        try:
+            sq = klink_call("shape.query", {"cell": cur_cell, "limit": int(limit)}, timeout)
+        except Exception:
+            if cur_cell == cell_name:
+                return {"available": False, "complete": False, "cell": cell_name, "hash": ""}
+            complete = False
+            cell_records.append({"cell": cur_cell, "shape_error": True, "shapes": [], "instances": []})
+            continue
 
-    complete = (not truncated) and (not inst_truncated)
+        if not isinstance(sq, dict) or not isinstance(sq.get("shapes"), list):
+            if cur_cell == cell_name:
+                return {"available": False, "complete": False, "cell": cell_name, "hash": ""}
+            complete = False
+            cell_records.append({"cell": cur_cell, "shape_error": True, "shapes": [], "instances": []})
+            continue
+
+        if bool(sq.get("truncated")):
+            complete = False
+        shape_tokens: list[str] = []
+        for sh in sq["shapes"]:
+            if not isinstance(sh, dict):
+                continue
+            ly_key = sh.get("layer") if sh.get("layer") is not None else sh.get("layer_index")
+            dt_key = sh.get("datatype", "")
+            st = str(sh.get("type") or sh.get("kind") or "")
+            bb = sh.get("bbox_dbu") or sh.get("bbox_um") or []
+            pts = sh.get("points_dbu") or sh.get("points_um") or []
+            w = sh.get("width_dbu") if sh.get("width_dbu") is not None else sh.get("width_um", "")
+            txt = sh.get("text", "")
+            tok = json.dumps([ly_key, dt_key, st, bb, pts, w, txt], separators=(",", ":"), ensure_ascii=False)
+            shape_tokens.append(tok)
+        shape_tokens.sort()
+        total_shapes += len(shape_tokens)
+
+        # 2. Direct child instances of `cur_cell` using KLink 0.7.0's required `parent` parameter.
+        #    NEVER swallow instance.query failures as `complete=True`!
+        inst_tokens: list[str] = []
+        try:
+            iq = klink_call("instance.query", {"parent": cur_cell, "limit": 500}, min(timeout, 2.0))
+        except Exception:
+            iq = None
+            complete = False
+            inst_query_failed = True
+
+        if iq is not None:
+            if isinstance(iq, dict) and isinstance(iq.get("instances"), list):
+                if bool(iq.get("truncated")):
+                    complete = False
+                for inst in iq["instances"]:
+                    if not isinstance(inst, dict):
+                        continue
+                    child_name = str(inst.get("child") or inst.get("cell") or "").strip()
+                    tok = json.dumps(
+                        [
+                            child_name,
+                            inst.get("bbox_dbu") or inst.get("bbox_um") or [],
+                            inst.get("trans") or inst.get("origin_dbu") or inst.get("origin_um") or [],
+                            inst.get("array"),
+                            inst.get("pcell"),
+                        ],
+                        separators=(",", ":"),
+                        ensure_ascii=False,
+                    )
+                    inst_tokens.append(tok)
+                    if child_name and child_name not in visited:
+                        queue.append(child_name)
+                inst_tokens.sort()
+                total_insts += len(inst_tokens)
+            else:
+                complete = False
+                inst_query_failed = True
+
+        cell_records.append(
+            {
+                "cell": cur_cell,
+                "shapes": shape_tokens,
+                "instances": inst_tokens,
+            }
+        )
+
+    cell_records.sort(key=lambda r: str(r.get("cell") or ""))
     payload = json.dumps(
         {
             "cell": cell_name,
             "complete": complete,
-            "shapes": shape_tokens,
-            "instances": inst_tokens,
+            "cells": cell_records,
         },
         separators=(",", ":"),
         ensure_ascii=False,
@@ -581,8 +660,10 @@ def capture_cell_geometry_fingerprint(
         "complete": complete,
         "cell": cell_name,
         "hash": digest,
-        "shape_count": len(shape_tokens),
-        "inst_count": len(inst_tokens),
+        "shape_count": total_shapes,
+        "inst_count": total_insts,
+        "cells_visited": len(visited),
+        "instance_query_failed": inst_query_failed,
     }
 
 

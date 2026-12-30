@@ -4,6 +4,26 @@ All notable changes to **Agent Channel for KLayout (`agent-for-klayout`)** are d
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), aligned with `plugin/grain.xml` versions.
 
+## [0.5.6] - 2026-12-30
+
+### Fixed (Round-5 Deep Integrity Closure against `docs/red-team-retest-v0.5.5.md`)
+- **P0 — Per-Write Transaction Chain, Interleaved-Edit Blocking, Post-Undo Pre-State Auto-Redo Recovery & Readback Timeout Fail-Closed (`events.py`, `harness.py`, `acp_server.py`, `dock.py`, `tools/verify.py`)**:
+  - Recorded per-write step snapshots (`write_steps`: `pre_geom_hash`, `post_geom_hash`, `pre_edit_sig`, `post_edit_sig`, `undo_steps`, `post_undo_label`) and `turn_contiguous` inside `AgentHarness` for every mutating tool call. If an external manual edit or external undo occurs between writes in the same turn (`A → Manual M → B`, `A → M → B → C`, or pre-turn `P` + `A → undo A → B`), `turn_contiguous` flips to `False` and `_handle_revert_turn()` blocks BEFORE popping any step (`status="blocked_interleaved_edit", undone=0, requiresConfirm=True, stackVerified=False, turnReverted=False`).
+  - Replaced blind multi-step undo loops with step-by-step verified rollback that checks live geometry AFTER each popped step against its recorded `pre_geom_hash`: when final canvas matches but transaction order changed (`A, B → delete A → redraw A`, cross-layer same-position redraw, `undo 2 → redraw B then A`, or sub-millisecond mid-write race), `_handle_revert_turn()` immediately executes `edit.redo` to restore the exact pre-click canvas untouched (`undone=0, restoredViaRedo=True, status="blocked_transaction_mismatch", stackVerified=False, turnReverted=False`, zero shapes lost, zero negative learning feedback). Explicit `force=True` confirmation after mismatch stays strictly `forced_unverified` (`stackVerified=False, turnReverted=False`).
+  - Fixed readback timeout fallthrough: when `expected_geom_hash` exists and `shape.query` times out / fails right before revert (`available=False`), `_handle_revert_turn()` now fails closed (`status="blocked_unverified_stack", undone=0`) instead of falling back to `undo_label` alone.
+- **P1 — Recursive Hierarchical Fingerprint, KLink 0.7.0 `instance.query(parent=...)` Alignment & Incomplete-Evidence Honesty (`tools/verify.py`, `tools/drc_repair.py`, `harness.py`)**:
+  - Aligned `instance.query` calls in `capture_cell_geometry_fingerprint()` and `drc_repair.py` Cell-First sub-cell guard to KLink 0.7.0's required `"parent"` parameter (fixing `KeyError('parent')`), and failed closed when `instance.query` errors while `local_shapes` is empty so `TOP` never receives blind top-level patch candidates for violations inside `SUB`.
+  - Upgraded `capture_cell_geometry_fingerprint()` to recursively traverse all reachable child cells (cycle-safe BFS up to `max_cells=64`, optional `extra_cells`), hashing direct shapes and instances across the entire hierarchy; any `instance.query` error or truncation sets `complete=False` (`instance_query_failed=True`), forcing `harness.py` to auto-refresh DRC on `SUB` edits/undo/redo or incomplete hierarchy readbacks.
+- **P1 — DRC Summary Lower-Bound Positive Warning, Per-Branch Sub-Category Coverage, Strict Boolean Check & `rdb_num_items` Reconciliation (`tools/rdb_parser.py`, `tools/verify.py`)**:
+  - Enforced recursive per-branch sub-category coverage (`all_branches_verified`) so two zero-count categories where only one declares `children: []` (or unchecked deeper descendants) fail closed as `incomplete` (`unverified_subcategories=True`).
+  - Replaced truthy `bool(...)` with strict Python boolean checks (`is True`) for `subcategories_checked` / `recursive_categories` (rejecting string `"false"`).
+  - Always reconcile `rdb_num_items` when greater than `total` even when `total_items` is absent (`rdb_num_items=2` with `[{"name": "Metal", "count": 1}]` now accurately reports `2`).
+  - When KLink JSON-only summary returns a positive top-level count (`>= 1`) without `.lyrdb` XML or verified sub-category coverage (e.g., parent `Metal=1` + child `Metal.Spacing=1` appearing as `1` in KLink 0.7.0 JSON), explicitly emit `count_complete=False`, `count_is_lower_bound=True`, `unverified_subcategories=True` and UI text `"检出至少 N 项违例（仅收到 KLink 顶层摘要，子分类未核实，总数待核实，请查看完整 .lyrdb）"` while preserving `verify_status="failed"`.
+
+### Added
+- **Round-5 Adversarial Regression Suite & Closure Report (`tests/test_v5_2_redteam_fixes.py`, `docs/red-team-remediation-v0.5.6.md`)**:
+  - Added 4 comprehensive round-5 regression suites (`157` total pytest tests passing) plus live KLayout `0.30.13` native verification of interleaved `pya.Manager` edits, delete+redraw auto-redo recovery, hierarchical `TOP -> SUB` (`pya.CellInstArray`) recursive DRC invalidation & `parent` guard, and parent+child `pya.ReportDatabase` lower-bound flagging.
+
 ## [0.5.5] - 2026-12-30
 
 ### Fixed (Round-4 Deep Integrity Closure against `docs/red-team-retest-v0.5.4.md`)

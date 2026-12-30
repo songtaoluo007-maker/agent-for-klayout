@@ -178,7 +178,7 @@ def test_loop_mode_profile_defaults_env_wins(tmp_path: Path, monkeypatch):
 
 def test_grain_version_is_051():
     tree = ET.parse(ROOT / "plugin" / "grain.xml")
-    assert tree.getroot().findtext("version") == "0.5.5"
+    assert tree.getroot().findtext("version") == "0.5.6"
 
 
 if __name__ == "__main__":

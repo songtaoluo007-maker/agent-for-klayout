@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <klayout-macro>
  <description>KLayout Vertical Agent Dock (v5.1)</description>
- <version>0.5.5</version>
+ <version>0.5.6</version>
  <category>pymacros</category>
  <prolog/>
  <epilog/>

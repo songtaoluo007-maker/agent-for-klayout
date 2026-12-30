@@ -710,11 +710,15 @@ class AcpAgentServer:
                     },
                 )
                 return
-            if not expected_label and tracked_entry is not None:
+        elif not turn_id and active_turns:
+            tracked_entry = active_turns[-1]
+
+        if tracked_entry is not None:
+            if not expected_label:
                 expected_label = str(tracked_entry.get("undo_top_label") or "")
-            if not expected_geom_hash and tracked_entry is not None and tracked_entry.get("post_geom_complete"):
+            if not expected_geom_hash and tracked_entry.get("post_geom_complete"):
                 expected_geom_hash = str(tracked_entry.get("post_geom_hash") or "")
-            if not req_cell and tracked_entry is not None:
+            if not req_cell:
                 req_cell = str(tracked_entry.get("cell") or "")
 
         # 2b. If an unverified force-undo was ALREADY attempted on this turn, never trust label matching on retry!
@@ -727,7 +731,26 @@ class AcpAgentServer:
                     "undone": 0,
                     "requested": steps,
                     "requiresConfirm": True,
+                    "stackVerified": False,
+                    "turnReverted": False,
                     "error": "本轮此前已执行过未核实归属的强制撤回，当前栈顶可能已指向更早轮次（即使事务描述同名）；已暂停自动撤回以防误撤，请核对画布后决定是否继续。",
+                },
+            )
+            return
+
+        # 2c. Block multi-step turns where an interleaved manual edit or external undo occurred mid-turn!
+        if tracked_entry is not None and tracked_entry.get("turn_contiguous") is False and not force:
+            self._send_result(
+                req_id,
+                {
+                    "ok": False,
+                    "status": "blocked_interleaved_edit",
+                    "undone": 0,
+                    "requested": steps,
+                    "requiresConfirm": True,
+                    "stackVerified": False,
+                    "turnReverted": False,
+                    "error": "检测到本轮多次写入之间穿插了外部手工编辑或撤销，撤销栈区间不连续，直接整轮撤回会误删穿插的手工修改或本轮前图形；已拦截自动撤回（0 步），请在 KLayout 中用 Ctrl+Z 逐步核对。",
                 },
             )
             return
@@ -799,44 +822,97 @@ class AcpAgentServer:
             return
 
         # 3b. Disambiguate identical transaction labels (e.g. two turns both titled `klink: insert 1 mixed shapes on TOP`!)
-        #     via live geometry fingerprint, redo-state drift, duplicate-label guard, and prior force-undo lock.
-        if tracked_entry is not None and tracked_entry.get("force_attempted"):
+        #     via live recursive geometry fingerprint, fail-closed timeout check, redo-state drift, duplicate-label guard,
+        #     interleaved-turn lock, prior order-mismatch lock on force, and prior force-undo lock.
+        if tracked_entry is not None and (
+            tracked_entry.get("force_attempted")
+            or tracked_entry.get("turn_contiguous") is False
+            or (force and tracked_entry.get("order_mismatch_detected"))
+        ):
             stack_verified = False
 
+        req_extra_cells: list[str] = []
+        if tracked_entry is not None:
+            for _ws in tracked_entry.get("write_steps") or []:
+                if isinstance(_ws, dict):
+                    for _ec in _ws.get("extra_cells") or []:
+                        if _ec and _ec not in req_extra_cells:
+                            req_extra_cells.append(str(_ec))
+
+        pre_revert_fp: Optional[dict[str, Any]] = None
         if expected_geom_hash:
-            live_fp = capture_cell_geometry_fingerprint(call_klink, req_cell)
-            if live_fp.get("available"):
-                if not live_fp.get("complete"):
-                    stack_verified = False
-                    if not force:
-                        self._send_result(
-                            req_id,
-                            {
-                                "ok": False,
-                                "status": "blocked_unverified_stack",
-                                "undone": 0,
-                                "requested": steps,
-                                "requiresConfirm": True,
-                                "error": "当前单元图形数量超出快速指纹上限，无法完整核验撤回前的画布几何状态，已暂停自动撤回。",
-                            },
-                        )
-                        return
-                elif live_fp.get("hash") != expected_geom_hash:
-                    stack_verified = False
-                    if not force:
-                        self._send_result(
-                            req_id,
-                            {
-                                "ok": False,
-                                "status": "blocked_canvas_changed",
-                                "undone": 0,
-                                "requested": steps,
-                                "requiresConfirm": True,
-                                "error": "检测到当前画布几何与本轮写入结束时不一致（可能已在主窗口撤销、或外部写入了同名事务），已拦截撤回以防误撤其他轮次或手工修改。",
-                            },
-                        )
-                        return
+            live_fp = capture_cell_geometry_fingerprint(call_klink, req_cell, extra_cells=req_extra_cells)
+            pre_revert_fp = live_fp
+            if not live_fp.get("available"):
+                # Fail closed on shape.query timeout / RPC failure when post_geom_hash exists!
+                stack_verified = False
+                if not force:
+                    self._send_result(
+                        req_id,
+                        {
+                            "ok": False,
+                            "status": "blocked_unverified_stack",
+                            "undone": 0,
+                            "requested": steps,
+                            "requiresConfirm": True,
+                            "stackVerified": False,
+                            "turnReverted": False,
+                            "error": "撤回前读取画布几何快照失败或超时，无法核验当前画布是否与本轮结束状态一致；已暂停自动撤回以防误撤其他轮次或手工修改。",
+                        },
+                    )
+                    return
+            elif not live_fp.get("complete"):
+                stack_verified = False
+                if not force:
+                    self._send_result(
+                        req_id,
+                        {
+                            "ok": False,
+                            "status": "blocked_unverified_stack",
+                            "undone": 0,
+                            "requested": steps,
+                            "requiresConfirm": True,
+                            "stackVerified": False,
+                            "turnReverted": False,
+                            "error": "当前单元或子单元层次无法完整生成几何指纹（可能超出上限或实例查询失败），无法核验撤回前的画布几何状态，已暂停自动撤回。",
+                        },
+                    )
+                    return
+            elif live_fp.get("hash") != expected_geom_hash:
+                stack_verified = False
+                if not force:
+                    self._send_result(
+                        req_id,
+                        {
+                            "ok": False,
+                            "status": "blocked_canvas_changed",
+                            "undone": 0,
+                            "requested": steps,
+                            "requiresConfirm": True,
+                            "stackVerified": False,
+                            "turnReverted": False,
+                            "error": "检测到当前画布几何与本轮写入结束时不一致（可能已在主窗口撤销、或外部写入了同名事务），已拦截撤回以防误撤其他轮次或手工修改。",
+                        },
+                    )
+                    return
         else:
+            if tracked_entry is not None and tracked_entry.get("post_geom_incomplete"):
+                stack_verified = False
+                if not force:
+                    self._send_result(
+                        req_id,
+                        {
+                            "ok": False,
+                            "status": "blocked_unverified_stack",
+                            "undone": 0,
+                            "requested": steps,
+                            "requiresConfirm": True,
+                            "stackVerified": False,
+                            "turnReverted": False,
+                            "error": "本轮写入结束时未能生成完整几何指纹（例如子实例查询失败或图形超限），无法核验撤销栈归属，已暂停自动撤回。",
+                        },
+                    )
+                    return
             # No geometry fingerprint captured (e.g. mock host without shape.query):
             # Guard against (a) native undo leaving has_redo=True when end-of-turn had has_redo=False,
             # and (b) multiple un-reverted turns sharing the exact same undo_label!
@@ -852,6 +928,8 @@ class AcpAgentServer:
                             "undone": 0,
                             "requested": steps,
                             "requiresConfirm": True,
+                            "stackVerified": False,
+                            "turnReverted": False,
                             "error": "检测到主窗口已执行过撤销操作（存在可重做记录），无法确认栈顶仍属于本轮，已拦截撤回以防误撤更早轮次。",
                         },
                     )
@@ -869,26 +947,201 @@ class AcpAgentServer:
                                 "undone": 0,
                                 "requested": steps,
                                 "requiresConfirm": True,
+                                "stackVerified": False,
+                                "turnReverted": False,
                                 "error": "多轮写入共用相同事务描述「%s」且缺少几何指纹核验，无法唯一确认栈顶归属，已暂停自动撤回以防误撤其他轮次。"
                                 % expected_label,
                             },
                         )
                         return
 
-        # 4. Execute verified undo steps via KLink before/after receipt
-        res = execute_verified_edit_steps(call_klink, "undo", steps, timeout=10.0)
-        done = int(res.get("done") or 0)
-        status = str(res.get("status") or "error")
-        ok = bool(res.get("ok")) and done == steps
+        # 4. Execute verified undo steps via KLink before/after receipt.
+        #    When `stack_verified` is True and per-step or turn pre-state fingerprints exist,
+        #    verify each step's post-undo geometry against its recorded `pre_geom_hash`.
+        #    If transaction order changed (e.g. delete+redraw A, or undo 2 -> redraw B then A),
+        #    IMMEDIATELY auto-redo to restore the canvas untouched and return `blocked_transaction_mismatch`!
+        raw_write_steps = list(tracked_entry.get("write_steps") or []) if tracked_entry is not None else []
+        use_step_chain = (
+            stack_verified
+            and not force
+            and bool(raw_write_steps)
+            and sum(max(1, int(ws.get("undo_steps") or 1)) for ws in raw_write_steps) == steps
+            and any(bool(ws.get("pre_geom_complete") and ws.get("pre_geom_hash")) for ws in raw_write_steps)
+        )
+        top_pre_hash = (
+            str(tracked_entry.get("pre_geom_hash") or "")
+            if (tracked_entry is not None and tracked_entry.get("pre_geom_complete"))
+            else ""
+        )
 
-        # Any executed undo step mutates canvas geometry -> immediately bump document revision & invalidate DRC cache!
-        if done > 0:
+        def _invalidate_drc_cache() -> None:
             revs = self._session_drc_cache.setdefault("revisions", {})
             revs[stack_key] = int(revs.get(stack_key) or 0) + 1
             drc_cache_map = self._session_drc_cache.setdefault("drc_cache", {})
             if isinstance(drc_cache_map.get(stack_key), dict):
                 drc_cache_map[stack_key]["report"] = None
                 drc_cache_map[stack_key]["stale"] = True
+
+        def _auto_redo_and_reply(popped_n: int, reason_msg: str) -> None:
+            if tracked_entry is not None:
+                tracked_entry["order_mismatch_detected"] = True
+            if popped_n <= 0:
+                self._send_result(
+                    req_id,
+                    {
+                        "ok": False,
+                        "status": "blocked_transaction_mismatch",
+                        "undone": 0,
+                        "requested": steps,
+                        "requiresConfirm": True,
+                        "restoredViaRedo": True,
+                        "stackVerified": False,
+                        "turnReverted": False,
+                        "error": reason_msg,
+                    },
+                )
+                return
+            redo_res = execute_verified_edit_steps(call_klink, "redo", popped_n, timeout=10.0)
+            redone = int(redo_res.get("done") or 0)
+            restored = bool(redo_res.get("ok")) and redone == popped_n
+            pre_rev_hash = (
+                str(pre_revert_fp.get("hash") or "")
+                if (isinstance(pre_revert_fp, dict) and pre_revert_fp.get("available") and pre_revert_fp.get("complete"))
+                else expected_geom_hash
+            )
+            if restored and pre_rev_hash:
+                chk_fp = capture_cell_geometry_fingerprint(call_klink, req_cell, extra_cells=req_extra_cells)
+                if not (chk_fp.get("available") and chk_fp.get("complete") and chk_fp.get("hash") == pre_rev_hash):
+                    restored = False
+            if not restored:
+                _invalidate_drc_cache()
+                net_undone = max(0, popped_n - redone)
+                self._send_result(
+                    req_id,
+                    {
+                        "ok": False,
+                        "status": "recovery_failed",
+                        "undone": net_undone,
+                        "requested": steps,
+                        "restoredViaRedo": False,
+                        "stackVerified": False,
+                        "turnReverted": False,
+                        "error": "%s（自动重做恢复未完全确认，实际净变动 %d 步，请立即在 KLayout 中核对画布！）"
+                        % (reason_msg, net_undone),
+                    },
+                )
+                return
+            self._send_result(
+                req_id,
+                {
+                    "ok": False,
+                    "status": "blocked_transaction_mismatch",
+                    "undone": 0,
+                    "requested": steps,
+                    "requiresConfirm": True,
+                    "restoredViaRedo": True,
+                    "stackVerified": False,
+                    "turnReverted": False,
+                    "error": reason_msg,
+                },
+            )
+
+        if use_step_chain:
+            popped_total = 0
+            for step_idx in range(len(raw_write_steps) - 1, -1, -1):
+                ws = raw_write_steps[step_idx]
+                ws_steps = max(1, int(ws.get("undo_steps") or 1))
+                ws_cell = str(ws.get("cell") or req_cell or "")
+                ws_extra = list(ws.get("extra_cells") or [])
+                ws_post_lbl = str(ws.get("post_undo_label") or "").strip()
+                ws_post_hash = str(ws.get("post_geom_hash") or "").strip()
+                ws_post_complete = bool(ws.get("post_geom_complete", False))
+                ws_pre_hash = str(ws.get("pre_geom_hash") or "").strip()
+                ws_pre_complete = bool(ws.get("pre_geom_complete", False))
+
+                # Re-verify stack top & geometry before each intermediate step in a multi-step turn
+                if step_idx < len(raw_write_steps) - 1:
+                    try:
+                        mid_st = call_klink("edit.status", {}, timeout=3.0)
+                    except Exception:
+                        mid_st = None
+                    if not isinstance(mid_st, dict) or mid_st.get("has_undo") is False:
+                        _auto_redo_and_reply(
+                            popped_total,
+                            "多步撤回中途撤销栈已空或不可读，已自动重做恢复画布原状（实际净撤回 0 步，未标为已撤回）。",
+                        )
+                        return
+                    mid_lbl = str(mid_st.get("undo_label") or "").strip()
+                    if ws_post_lbl and mid_lbl and mid_lbl != ws_post_lbl:
+                        _auto_redo_and_reply(
+                            popped_total,
+                            "多步撤回中途检测到栈顶事务不匹配（当前：「%s」，预期：「%s」），已自动重做恢复画布原状（实际净撤回 0 步，未标为已撤回）。"
+                            % (mid_lbl, ws_post_lbl),
+                        )
+                        return
+                    if ws_post_complete and ws_post_hash:
+                        mid_fp = capture_cell_geometry_fingerprint(call_klink, ws_cell, extra_cells=ws_extra)
+                        if (not mid_fp.get("available")) or (not mid_fp.get("complete")) or (mid_fp.get("hash") != ws_post_hash):
+                            _auto_redo_and_reply(
+                                popped_total,
+                                "多步撤回中途检测到画布几何与预期中间态不符（可能存在穿插编辑或事务顺序变化），已自动重做恢复画布原状（实际净撤回 0 步，未标为已撤回）。",
+                            )
+                            return
+
+                step_res = execute_verified_edit_steps(call_klink, "undo", ws_steps, timeout=10.0)
+                step_done = int(step_res.get("done") or 0)
+                popped_total += step_done
+                if not (bool(step_res.get("ok")) and step_done == ws_steps):
+                    if popped_total > 0:
+                        _invalidate_drc_cache()
+                    st_fail = str(step_res.get("status") or "error")
+                    err_fail = str(step_res.get("error") or ("撤回未完成（已确认 %d/%d 步）。" % (popped_total, steps)))
+                    self._send_result(
+                        req_id,
+                        {"ok": False, "status": st_fail, "undone": popped_total, "requested": steps, "error": err_fail},
+                    )
+                    return
+
+                # Verify canvas geometry AFTER popping this step matches recorded `pre_geom_hash`!
+                if ws_pre_complete and ws_pre_hash:
+                    after_fp = capture_cell_geometry_fingerprint(call_klink, ws_cell, extra_cells=ws_extra)
+                    if (not after_fp.get("available")) or (not after_fp.get("complete")):
+                        _auto_redo_and_reply(
+                            popped_total,
+                            "撤回后读取画布几何快照失败或超时，无法确认撤回对象归属，已自动重做恢复画布原状（实际净撤回 0 步，未标为已撤回）。",
+                        )
+                        return
+                    if after_fp.get("hash") != ws_pre_hash:
+                        _auto_redo_and_reply(
+                            popped_total,
+                            "检测到撤回后画布与本轮写入前状态不符（事务顺序可能已改变、或原图形曾被删除重画），已自动重做恢复画布原状（实际净撤回 0 步，未标为已撤回）。",
+                        )
+                        return
+
+            if tracked_entry is not None:
+                tracked_entry["order_mismatch_detected"] = False
+            res = {"ok": True, "status": "completed", "done": popped_total}
+        else:
+            if force and (raw_write_steps or top_pre_hash):
+                # Explicit `force=True` bypasses post-undo pre-state verification -> never claim stackVerified=True!
+                stack_verified = False
+            res = execute_verified_edit_steps(call_klink, "undo", steps, timeout=10.0)
+            if stack_verified and not force and bool(res.get("ok")) and int(res.get("done") or 0) == steps and top_pre_hash:
+                after_fp = capture_cell_geometry_fingerprint(call_klink, req_cell, extra_cells=req_extra_cells)
+                if (not after_fp.get("available")) or (not after_fp.get("complete")) or (after_fp.get("hash") != top_pre_hash):
+                    _auto_redo_and_reply(
+                        int(res.get("done") or 0),
+                        "检测到撤回后画布与本轮写入前状态不符（事务顺序可能已改变、或原图形曾被删除重画），已自动重做恢复画布原状（实际净撤回 0 步，未标为已撤回）。",
+                    )
+                    return
+
+        done = int(res.get("done") or 0)
+        status = str(res.get("status") or "error")
+        ok = bool(res.get("ok")) and done == steps
+
+        # Any executed undo step mutates canvas geometry -> immediately bump document revision & invalidate DRC cache!
+        if done > 0:
+            _invalidate_drc_cache()
 
         if ok:
             if stack_verified:
@@ -1041,8 +1294,13 @@ class AcpAgentServer:
                             "undo_steps": int(cp.get("undo_steps") or 1),
                             "undo_top_label": str(cp.get("undo_top_label") or ""),
                             "expected_has_redo": cp.get("expected_has_redo"),
+                            "pre_geom_hash": str(cp.get("pre_geom_hash") or ""),
+                            "pre_geom_complete": bool(cp.get("pre_geom_complete", False)),
                             "post_geom_hash": str(cp.get("post_geom_hash") or ""),
                             "post_geom_complete": bool(cp.get("post_geom_complete", False)),
+                            "post_geom_incomplete": bool(cp.get("post_geom_incomplete", False)),
+                            "turn_contiguous": bool(cp.get("turn_contiguous", True)),
+                            "write_steps": [dict(ws) for ws in (cp.get("write_steps") or []) if isinstance(ws, dict)],
                             "force_attempted": False,
                             "reverted": False,
                         }

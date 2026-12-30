@@ -45,8 +45,13 @@ class TurnCheckpoint:
     active_cell: str = ""
     undo_top_label: str = ""
     expected_has_redo: Optional[bool] = None
+    pre_geom_hash: str = ""
+    pre_geom_complete: bool = False
     post_geom_hash: str = ""
     post_geom_complete: bool = False
+    post_geom_incomplete: bool = False
+    turn_contiguous: bool = True
+    write_steps: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return {
@@ -64,8 +69,13 @@ class TurnCheckpoint:
             "active_cell": self.active_cell,
             "undo_top_label": self.undo_top_label,
             "expected_has_redo": self.expected_has_redo,
+            "pre_geom_hash": self.pre_geom_hash,
+            "pre_geom_complete": bool(self.pre_geom_complete),
             "post_geom_hash": self.post_geom_hash,
             "post_geom_complete": bool(self.post_geom_complete),
+            "post_geom_incomplete": bool(self.post_geom_incomplete),
+            "turn_contiguous": bool(self.turn_contiguous),
+            "write_steps": [dict(ws) for ws in self.write_steps],
         }
 
 

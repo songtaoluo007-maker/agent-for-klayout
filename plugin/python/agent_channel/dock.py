@@ -1575,7 +1575,12 @@ class AgentChannelWidget(pya.QWidget):
                             or ("已按手工确认执行 %d 步撤销，但无法核实所撤事务是否属于本轮（未标为已撤回，请核对画布）。" % undone)
                         )
                         self._append_block({"kind": "sys", "text": warn_txt})
-                    elif st in ("blocked_unverified_stack", "blocked_canvas_changed") and res.get("requiresConfirm") and not forced:
+                    elif st in (
+                        "blocked_unverified_stack",
+                        "blocked_canvas_changed",
+                        "blocked_interleaved_edit",
+                        "blocked_transaction_mismatch",
+                    ) and res.get("requiresConfirm") and not forced:
                         # Pause automatic undo when stack ownership or canvas geometry cannot be verified; offer manual confirmation
                         confirmed = False
                         try:
@@ -1607,7 +1612,12 @@ class AgentChannelWidget(pya.QWidget):
                             err_txt = str(res.get("error") or "无法核实栈顶事务归属，已暂停自动撤回。")
                             self._append_block({"kind": "error", "text": "已暂停撤回：%s" % err_txt, "retry": False})
                     else:
-                        if st.startswith("blocked_") and st not in ("blocked_unverified_stack", "blocked_canvas_changed"):
+                        if st.startswith("blocked_") and st not in (
+                            "blocked_unverified_stack",
+                            "blocked_canvas_changed",
+                            "blocked_interleaved_edit",
+                            "blocked_transaction_mismatch",
+                        ):
                             b["stale_reason"] = str(res.get("error") or "该轮已不在撤销栈顶")
                             if i < len(self._row_widgets):
                                 update_timeline_row(self._row_widgets[i], b, self._feed_width())
