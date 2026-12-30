@@ -42,7 +42,11 @@ class TurnCheckpoint:
     saved: bool = False
     turn_id: str = ""
     layout_path: str = ""
+    active_cell: str = ""
     undo_top_label: str = ""
+    expected_has_redo: Optional[bool] = None
+    post_geom_hash: str = ""
+    post_geom_complete: bool = False
 
     def to_dict(self) -> dict:
         return {
@@ -57,7 +61,11 @@ class TurnCheckpoint:
             "saved": bool(self.saved),
             "turn_id": self.turn_id,
             "layout_path": self.layout_path,
+            "active_cell": self.active_cell,
             "undo_top_label": self.undo_top_label,
+            "expected_has_redo": self.expected_has_redo,
+            "post_geom_hash": self.post_geom_hash,
+            "post_geom_complete": bool(self.post_geom_complete),
         }
 
 

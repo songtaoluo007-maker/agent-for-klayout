@@ -329,7 +329,10 @@ class AgentHarness:
                 pass
 
         # Restore cross-turn DRC cache strictly bound to unique document identity (`project_id`,
-        # which isolates BOTH saved GDS paths AND distinct unsaved tabs!), revision, and active cell.
+        # which isolates BOTH saved GDS paths AND distinct unsaved tabs!), revision, active cell,
+        # live geometry fingerprint, and undo/redo stack boundary (catching host manual edits/undo/redo!).
+        from .tools.verify import capture_cell_geometry_fingerprint, read_edit_status_sig
+
         doc_cache_key = self.store.project_id
         revs = self._session_state.setdefault("revisions", {})
         cur_rev = int(revs.get(doc_cache_key) or 0)
@@ -341,12 +344,33 @@ class AgentHarness:
             cached_cell = str(cached_drc.get("cell") or "")
             cur_cell = str(ctx.active_cell or "")
             cell_matches = (not cached_cell) or (not cur_cell) or (cached_cell == cur_cell)
-            if cached_drc.get("report") and int(cached_drc.get("revision") or 0) == cur_rev and cell_matches:
+            rev_matches = int(cached_drc.get("revision") or 0) == cur_rev
+            geom_matches = True
+            edit_matches = True
+            if cached_drc.get("report") and rev_matches and cell_matches and not os.environ.get("AGENT_CHANNEL_SKIP_KLINK"):
+                cached_ghash = str(cached_drc.get("geom_hash") or "")
+                if cached_drc.get("geom_complete") and cached_ghash:
+                    live_fp = capture_cell_geometry_fingerprint(self.klink_call, cur_cell or cached_cell)
+                    if live_fp.get("available"):
+                        if (not live_fp.get("complete")) or (live_fp.get("hash") != cached_ghash):
+                            geom_matches = False
+                cached_esig = cached_drc.get("edit_sig")
+                if cached_esig is not None:
+                    live_esig = read_edit_status_sig(self.klink_call)
+                    if live_esig is not None and tuple(live_esig) != tuple(cached_esig):
+                        edit_matches = False
+
+            if cached_drc.get("report") and rev_matches and cell_matches and geom_matches and edit_matches:
                 ctx.last_drc_report = cached_drc.get("report")
                 ctx.drc_repair_history = list(cached_drc.get("history") or [])
             else:
-                # Document was edited or cell changed since cached DRC; preserve script for re-run, do not feed stale clusters
+                # Document was edited, reverted, or modified out-of-band; keep script for auto-refresh, drop stale clusters!
                 ctx.last_drc_report = None
+                if not (geom_matches and edit_matches):
+                    cur_rev += 1
+                    revs[doc_cache_key] = cur_rev
+                    cached_drc["report"] = None
+                    cached_drc["stale"] = True
 
         # v4/v5 Three-Domain Glass-Box Memory + Automatic .lyp/.lyt/.drc Tech Ingest
         tech_info: dict[str, Any] = {}
@@ -686,6 +710,13 @@ class AgentHarness:
                 # Update checkpoint accumulator & per-category verification state
                 if res.ok:
                     did_write = int(res.writes or 0) > 0 or int(res.undo_steps or 0) > 0
+                    if not did_write and tool_def.name == "history_undo_redo":
+                        try:
+                            hd = json.loads(res.model_text or "{}")
+                            if isinstance(hd, dict) and int(hd.get("done") or hd.get("undone") or hd.get("redone") or 0) > 0:
+                                did_write = True
+                        except Exception:
+                            pass
                     checkpoint.writes_count += int(res.writes or 0)
                     checkpoint.undo_steps += int(res.undo_steps or 0)
                     for c in res.created_cells:
@@ -747,14 +778,27 @@ class AgentHarness:
                     }
                     _recompute_checkpoint_verification(checkpoint)
 
-                # Persist latest DRC report & code in session_state strictly bound to (project_id, cur_rev, cell)
-                if tool_def.name in ("drc_run", "drc_apply_fix") and ctx.last_drc_report is not None:
+                # Persist latest DRC report & code in session_state strictly bound to (project_id, cur_rev, cell, live geometry)
+                if tool_def.name in ("drc_run", "drc_apply_fix", "drc_repair_plan") and ctx.last_drc_report is not None:
+                    drc_fp = (
+                        capture_cell_geometry_fingerprint(self.klink_call, ctx.active_cell)
+                        if not os.environ.get("AGENT_CHANNEL_SKIP_KLINK")
+                        else {"available": False, "complete": False, "hash": ""}
+                    )
+                    drc_esig = (
+                        read_edit_status_sig(self.klink_call)
+                        if not os.environ.get("AGENT_CHANNEL_SKIP_KLINK")
+                        else None
+                    )
                     drc_cache_map[doc_cache_key] = {
                         "revision": cur_rev,
                         "cell": str(ctx.active_cell or ""),
                         "code": ctx.last_drc_code,
                         "report": ctx.last_drc_report,
                         "history": list(ctx.drc_repair_history),
+                        "geom_hash": str(drc_fp.get("hash") or "") if (drc_fp.get("available") and drc_fp.get("complete")) else "",
+                        "geom_complete": bool(drc_fp.get("available") and drc_fp.get("complete")),
+                        "edit_sig": list(drc_esig) if drc_esig is not None else None,
                     }
 
                 status = "completed" if res.ok else "failed"
@@ -815,11 +859,22 @@ class AgentHarness:
 
         if checkpoint.writes_count > 0 or checkpoint.undo_steps > 0:
             checkpoint.layout_path = ctx.layout_path or self.store.layout_path
+            checkpoint.active_cell = str(ctx.active_cell or "")
             if not os.environ.get("AGENT_CHANNEL_SKIP_KLINK"):
                 try:
                     est = self.klink_call("edit.status", {}, 2.0) or {}
-                    if isinstance(est, dict) and est.get("undo_label"):
-                        checkpoint.undo_top_label = str(est["undo_label"])
+                    if isinstance(est, dict):
+                        if est.get("undo_label"):
+                            checkpoint.undo_top_label = str(est["undo_label"])
+                        if "has_redo" in est:
+                            checkpoint.expected_has_redo = bool(est.get("has_redo"))
+                except Exception:
+                    pass
+                try:
+                    post_fp = capture_cell_geometry_fingerprint(self.klink_call, ctx.active_cell)
+                    if post_fp.get("available") and post_fp.get("complete"):
+                        checkpoint.post_geom_hash = str(post_fp.get("hash") or "")
+                        checkpoint.post_geom_complete = True
                 except Exception:
                     pass
             self.emit_update(make_turn_checkpoint(checkpoint))

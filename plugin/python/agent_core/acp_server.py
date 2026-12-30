@@ -634,13 +634,15 @@ class AcpAgentServer:
 
     def _handle_revert_turn(self, req_id: Any, params: dict[str, Any]) -> None:
         from agent_core.session_store import normalize_layout_path
-        from agent_core.tools.verify import execute_verified_edit_steps
+        from agent_core.tools.verify import capture_cell_geometry_fingerprint, execute_verified_edit_steps
 
         steps = max(1, min(30, int(params.get("steps") or 1)))
         turn_id = str(params.get("turnId") or params.get("turn_id") or "").strip()
         req_layout = str(params.get("layoutPath") or params.get("layout_path") or "").strip()
         req_doc_id = str(params.get("docId") or params.get("doc_id") or "").strip()
         expected_label = str(params.get("expectedUndoLabel") or params.get("expected_undo_label") or "").strip()
+        expected_geom_hash = str(params.get("expectedGeomHash") or params.get("expected_geom_hash") or "").strip()
+        req_cell = str(params.get("cell") or params.get("activeCell") or "").strip()
         force = bool(params.get("force", False))
 
         # 1. Verify active document still matches requested checkpoint document
@@ -710,6 +712,25 @@ class AcpAgentServer:
                 return
             if not expected_label and tracked_entry is not None:
                 expected_label = str(tracked_entry.get("undo_top_label") or "")
+            if not expected_geom_hash and tracked_entry is not None and tracked_entry.get("post_geom_complete"):
+                expected_geom_hash = str(tracked_entry.get("post_geom_hash") or "")
+            if not req_cell and tracked_entry is not None:
+                req_cell = str(tracked_entry.get("cell") or "")
+
+        # 2b. If an unverified force-undo was ALREADY attempted on this turn, never trust label matching on retry!
+        if tracked_entry is not None and tracked_entry.get("force_attempted") and not force:
+            self._send_result(
+                req_id,
+                {
+                    "ok": False,
+                    "status": "blocked_unverified_stack",
+                    "undone": 0,
+                    "requested": steps,
+                    "requiresConfirm": True,
+                    "error": "本轮此前已执行过未核实归属的强制撤回，当前栈顶可能已指向更早轮次（即使事务描述同名）；已暂停自动撤回以防误撤，请核对画布后决定是否继续。",
+                },
+            )
+            return
 
         # 3. Inspect KLayout's live undo stack top before popping to detect manual edits, empty stack, or unverifiable ownership
         try:
@@ -749,8 +770,6 @@ class AcpAgentServer:
                     return
                 stack_verified = True
             elif not force:
-                # Host omitted `undo_label` or checkpoint lacked a verifiable stack-top label:
-                # Pause automatic revert rather than blindly popping a potential manual edit!
                 self._send_result(
                     req_id,
                     {
@@ -779,11 +798,97 @@ class AcpAgentServer:
             )
             return
 
+        # 3b. Disambiguate identical transaction labels (e.g. two turns both titled `klink: insert 1 mixed shapes on TOP`!)
+        #     via live geometry fingerprint, redo-state drift, duplicate-label guard, and prior force-undo lock.
+        if tracked_entry is not None and tracked_entry.get("force_attempted"):
+            stack_verified = False
+
+        if expected_geom_hash:
+            live_fp = capture_cell_geometry_fingerprint(call_klink, req_cell)
+            if live_fp.get("available"):
+                if not live_fp.get("complete"):
+                    stack_verified = False
+                    if not force:
+                        self._send_result(
+                            req_id,
+                            {
+                                "ok": False,
+                                "status": "blocked_unverified_stack",
+                                "undone": 0,
+                                "requested": steps,
+                                "requiresConfirm": True,
+                                "error": "当前单元图形数量超出快速指纹上限，无法完整核验撤回前的画布几何状态，已暂停自动撤回。",
+                            },
+                        )
+                        return
+                elif live_fp.get("hash") != expected_geom_hash:
+                    stack_verified = False
+                    if not force:
+                        self._send_result(
+                            req_id,
+                            {
+                                "ok": False,
+                                "status": "blocked_canvas_changed",
+                                "undone": 0,
+                                "requested": steps,
+                                "requiresConfirm": True,
+                                "error": "检测到当前画布几何与本轮写入结束时不一致（可能已在主窗口撤销、或外部写入了同名事务），已拦截撤回以防误撤其他轮次或手工修改。",
+                            },
+                        )
+                        return
+        else:
+            # No geometry fingerprint captured (e.g. mock host without shape.query):
+            # Guard against (a) native undo leaving has_redo=True when end-of-turn had has_redo=False,
+            # and (b) multiple un-reverted turns sharing the exact same undo_label!
+            exp_redo = tracked_entry.get("expected_has_redo") if tracked_entry is not None else None
+            if isinstance(st, dict) and exp_redo is False and st.get("has_redo") is True:
+                stack_verified = False
+                if not force:
+                    self._send_result(
+                        req_id,
+                        {
+                            "ok": False,
+                            "status": "blocked_canvas_changed",
+                            "undone": 0,
+                            "requested": steps,
+                            "requiresConfirm": True,
+                            "error": "检测到主窗口已执行过撤销操作（存在可重做记录），无法确认栈顶仍属于本轮，已拦截撤回以防误撤更早轮次。",
+                        },
+                    )
+                    return
+            if expected_label and len(active_turns) >= 2:
+                same_lbl_cnt = sum(1 for r in active_turns if str(r.get("undo_top_label") or "").strip() == expected_label)
+                if same_lbl_cnt >= 2:
+                    stack_verified = False
+                    if not force:
+                        self._send_result(
+                            req_id,
+                            {
+                                "ok": False,
+                                "status": "blocked_unverified_stack",
+                                "undone": 0,
+                                "requested": steps,
+                                "requiresConfirm": True,
+                                "error": "多轮写入共用相同事务描述「%s」且缺少几何指纹核验，无法唯一确认栈顶归属，已暂停自动撤回以防误撤其他轮次。"
+                                % expected_label,
+                            },
+                        )
+                        return
+
         # 4. Execute verified undo steps via KLink before/after receipt
         res = execute_verified_edit_steps(call_klink, "undo", steps, timeout=10.0)
         done = int(res.get("done") or 0)
         status = str(res.get("status") or "error")
         ok = bool(res.get("ok")) and done == steps
+
+        # Any executed undo step mutates canvas geometry -> immediately bump document revision & invalidate DRC cache!
+        if done > 0:
+            revs = self._session_drc_cache.setdefault("revisions", {})
+            revs[stack_key] = int(revs.get(stack_key) or 0) + 1
+            drc_cache_map = self._session_drc_cache.setdefault("drc_cache", {})
+            if isinstance(drc_cache_map.get(stack_key), dict):
+                drc_cache_map[stack_key]["report"] = None
+                drc_cache_map[stack_key]["stale"] = True
 
         if ok:
             if stack_verified:
@@ -810,7 +915,10 @@ class AcpAgentServer:
                 return
 
             # Force-undo executed without verifiable stack-top ownership:
-            # Report actual popped steps honestly, but NEVER claim this turn was reverted or unblock earlier turns!
+            # Mark force_attempted so subsequent retries cannot falsely verify via same-label match,
+            # report actual popped steps honestly, and NEVER mark this turn reverted or unblock earlier turns!
+            if tracked_entry is not None:
+                tracked_entry["force_attempted"] = True
             self._send_result(
                 req_id,
                 {
@@ -821,7 +929,7 @@ class AcpAgentServer:
                     "turnId": turn_id,
                     "stackVerified": False,
                     "turnReverted": False,
-                    "warning": "已按手工确认从撤销栈执行 %d 步撤销，但宿主未提供可核验的事务标签，无法确认所撤步骤属于本轮；未将本轮标为已撤回，请核对画布。"
+                    "warning": "已按手工确认从撤销栈执行 %d 步撤销，但无法核实所撤步骤是否属于本轮；未将本轮标为已撤回，请核对画布。"
                     % done,
                 },
             )
@@ -929,8 +1037,13 @@ class AcpAgentServer:
                         {
                             "turn_id": str(cp.get("turn_id") or ""),
                             "layout_path": str(cp.get("layout_path") or self.store.layout_path),
+                            "cell": str(cp.get("active_cell") or ""),
                             "undo_steps": int(cp.get("undo_steps") or 1),
                             "undo_top_label": str(cp.get("undo_top_label") or ""),
+                            "expected_has_redo": cp.get("expected_has_redo"),
+                            "post_geom_hash": str(cp.get("post_geom_hash") or ""),
+                            "post_geom_complete": bool(cp.get("post_geom_complete", False)),
+                            "force_attempted": False,
                             "reverted": False,
                         }
                     )

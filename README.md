@@ -1,10 +1,10 @@
-# Agent Channel for KLayout (v5.4 · grain 0.5.4)
+# Agent Channel for KLayout (v5.5 · grain 0.5.5)
 
 [![CI](https://github.com/songtaoluo007-maker/agent-for-klayout/actions/workflows/ci.yml/badge.svg)](https://github.com/songtaoluo007-maker/agent-for-klayout/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB.svg)](https://www.python.org/)
 [![KLayout 0.28+](https://img.shields.io/badge/KLayout-0.28%2B-F59E0B.svg)](https://www.klayout.de/)
-[![Grain 0.5.4](https://img.shields.io/badge/Salt%20Grain-0.5.4-16A34A.svg)](plugin/grain.xml)
+[![Grain 0.5.5](https://img.shields.io/badge/Salt%20Grain-0.5.5-16A34A.svg)](plugin/grain.xml)
 
 嵌入 **KLayout** 侧栏的**垂直领域个性化自进化版图设计 Agent**。设计师留在画布上，用自然中文描述版图需求；Agent 遵循资深 IC / 光子 / MEMS / 显示面板版图设计师工作流，自主完成**真实工艺自动感知（`.lyp/.lyt/.drc`）→ 规划/澄清 → 层次化参数绘版与避障/等长自动布线 → `.lyrdb` 坐标级 DRC 自动修复与隔离层视觉巡检 → 一键定位与撤回**，并在日常使用中通过**玻璃盒三域记忆与后台反思机制**持续吸收设计师的习惯术语、工艺避坑经验与专属设计模板。
 
@@ -102,6 +102,7 @@ klayout -e
 ```
 
 > **快速阅读与图文文档**：
+> - **[v0.5.5 四轮红队 3 组深层完整性缺陷闭环报告](docs/red-team-remediation-v0.5.5.md)** · 几何指纹根治同名事务误撤、手工改图/撤回双向刷新 DRC 缓存、拦截摘要错误与 KLink 0.7.0 子分类漏计，153 项单测 + KLayout 0.30.13 原生 `Manager`/`ReportDatabase` 实机全过
 > - **[v0.5.4 第四轮独立红队复验](docs/red-team-retest-v0.5.4.md)** · 复核上轮 3 项整改，列出 45 项补测和原生联测，重点说明同名事务误撤、DRC 计划与报告计数
 > - **[v0.5.4 三轮红队 3 项组合边界全闭环报告](docs/red-team-remediation-v0.5.4.md)** · 根治未保存双文档共用 DRC 缓存、未核实强撤卡片误标与异常小数/缺计数字段 DRC 摘要，150 项单测 + KLayout 0.30.13 双未保存标签页原生 `space_check` 实机全通过
 > - **[v0.5.3 第三轮独立红队复验](docs/red-team-retest-v0.5.3.md)** · 复核上轮 6 组整改，记录 29 项补测、KLayout 原生验证及跨文档 DRC 等 3 项待跟进问题
@@ -117,12 +118,12 @@ klayout -e
 
 ---
 
-## 仓库目录结构（v5.4）
+## 仓库目录结构（v5.5）
 
 ```text
 install.ps1 / install.sh            # Windows / Linux / macOS 一键安装与自检脚本
 plugin/
-├── grain.xml                       # Salt 插件清单 (0.5.4)
+├── grain.xml                       # Salt 插件清单 (0.5.5)
 ├── pymacros/agent_channel.lym      # KLayout autorun 入口与热重载
 └── python/
     ├── agent_core/                 # 垂直 Agent 运行时内核 (系统 Python 3.12)

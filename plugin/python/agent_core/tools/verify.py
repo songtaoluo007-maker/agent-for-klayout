@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -342,12 +343,21 @@ def _handle_drc_run(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
             parsed = parse_klink_rdb_summary(res.get("rdb_summary"))
             if not parsed.get("ok"):
                 err_msg = str(parsed.get("error") or "rdb_summary 解析失败")
+                v_st = "incomplete" if parsed.get("incomplete") else "failed"
                 return ToolResult(
                     ok=False,
-                    model_text='{"ok": false, "error": %s}' % (__import__("json").dumps(err_msg, ensure_ascii=False)),
-                    ui_summary="DRC 摘要解析失败（绝不静默报 0 违例）：%s" % err_msg,
-                    verify_status="failed",
-                    verify_summary="DRC 摘要解析失败",
+                    model_text=json.dumps(
+                        {
+                            "ok": False,
+                            "error": err_msg,
+                            "incomplete": bool(parsed.get("incomplete")),
+                            "unverified_subcategories": bool(parsed.get("unverified_subcategories")),
+                        },
+                        ensure_ascii=False,
+                    ),
+                    ui_summary="DRC 摘要未通过核验（绝不静默报 0 违例）：%s" % err_msg,
+                    verify_status=v_st,
+                    verify_summary="DRC 摘要缺少完整证据" if v_st == "incomplete" else "DRC 摘要解析失败",
                 )
         else:
             # Fail-closed: neither a non-empty .lyrdb file nor an rdb_summary was produced!
@@ -464,6 +474,116 @@ def _handle_view_highlight(args: dict[str, Any], ctx: ToolContext) -> ToolResult
     }
     ctx.call_klink("view.highlight", params)
     return ToolResult.success({"ok": True, "count": len(boxes)}, "已在画布高亮 %d 个区域（不写 GDS）" % len(boxes))
+
+
+def read_edit_status_sig(klink_call: Any, *, timeout: float = 2.0) -> Optional[tuple[bool, bool, str, str]]:
+    """Read a lightweight tuple representing KLayout's current undo/redo stack boundary."""
+    try:
+        st = klink_call("edit.status", {}, timeout)
+    except Exception:
+        return None
+    if not isinstance(st, dict) or not any(k in st for k in ("has_undo", "has_redo", "undo_label", "redo_label")):
+        return None
+    return (
+        bool(st.get("has_undo", False)),
+        bool(st.get("has_redo", False)),
+        str(st.get("undo_label") or "").strip(),
+        str(st.get("redo_label") or "").strip(),
+    )
+
+
+def capture_cell_geometry_fingerprint(
+    klink_call: Any,
+    cell: str,
+    *,
+    limit: int = 2000,
+    timeout: float = 3.0,
+) -> dict[str, Any]:
+    """Capture a deterministic SHA-256 geometry fingerprint of `cell` across all layers and child instances.
+
+    Used to:
+    1) Disambiguate identical transaction labels before `session/revert_turn`
+    2) Detect out-of-band manual edits / native undo / redo invalidating cached DRC reports
+    """
+    cell_name = str(cell or "").strip()
+    if not cell_name:
+        try:
+            li = klink_call("layout.info", {"verbosity": "summary"}, min(timeout, 2.0)) or {}
+            if isinstance(li, dict) and li.get("cell"):
+                cell_name = str(li["cell"]).strip()
+        except Exception:
+            cell_name = ""
+    if not cell_name:
+        return {"available": False, "complete": False, "cell": "", "hash": ""}
+
+    try:
+        sq = klink_call("shape.query", {"cell": cell_name, "limit": int(limit)}, timeout)
+    except Exception:
+        return {"available": False, "complete": False, "cell": cell_name, "hash": ""}
+
+    if not isinstance(sq, dict) or not isinstance(sq.get("shapes"), list):
+        return {"available": False, "complete": False, "cell": cell_name, "hash": ""}
+
+    shapes = sq["shapes"]
+    truncated = bool(sq.get("truncated"))
+    shape_tokens: list[str] = []
+    for sh in shapes:
+        if not isinstance(sh, dict):
+            continue
+        ly_key = sh.get("layer") if sh.get("layer") is not None else sh.get("layer_index")
+        dt_key = sh.get("datatype", "")
+        st = str(sh.get("type") or sh.get("kind") or "")
+        bb = sh.get("bbox_dbu") or sh.get("bbox_um") or []
+        pts = sh.get("points_dbu") or sh.get("points_um") or []
+        w = sh.get("width_dbu") if sh.get("width_dbu") is not None else sh.get("width_um", "")
+        txt = sh.get("text", "")
+        tok = json.dumps([ly_key, dt_key, st, bb, pts, w, txt], separators=(",", ":"), ensure_ascii=False)
+        shape_tokens.append(tok)
+    shape_tokens.sort()
+
+    inst_tokens: list[str] = []
+    inst_truncated = False
+    try:
+        iq = klink_call("instance.query", {"cell": cell_name, "limit": 500}, min(timeout, 2.0))
+        if isinstance(iq, dict) and isinstance(iq.get("instances"), list):
+            inst_truncated = bool(iq.get("truncated"))
+            for inst in iq["instances"]:
+                if not isinstance(inst, dict):
+                    continue
+                tok = json.dumps(
+                    [
+                        inst.get("child") or inst.get("cell") or "",
+                        inst.get("bbox_dbu") or inst.get("bbox_um") or [],
+                        inst.get("trans") or inst.get("origin_dbu") or inst.get("origin_um") or [],
+                    ],
+                    separators=(",", ":"),
+                    ensure_ascii=False,
+                )
+                inst_tokens.append(tok)
+            inst_tokens.sort()
+    except Exception:
+        pass
+
+    complete = (not truncated) and (not inst_truncated)
+    payload = json.dumps(
+        {
+            "cell": cell_name,
+            "complete": complete,
+            "shapes": shape_tokens,
+            "instances": inst_tokens,
+        },
+        separators=(",", ":"),
+        ensure_ascii=False,
+    )
+    digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()[:24]
+    return {
+        "available": True,
+        "complete": complete,
+        "cell": cell_name,
+        "hash": digest,
+        "shape_count": len(shape_tokens),
+        "inst_count": len(inst_tokens),
+    }
 
 
 def _single_edit_step_changed(action: str, resp: Any) -> bool:

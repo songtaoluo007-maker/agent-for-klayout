@@ -1858,3 +1858,411 @@ def test_r3_malformed_drc_summaries_fractional_and_missing_category_count_fail_c
     assert r_one.ok is True and r_one.verify_status == "failed"
 
 
+# ---------------------------------------------------------------------------
+# Round-4 Adversarial Red-Team Remediation Regression Suite (v0.5.5)
+# Covers all 3 findings from `docs/red-team-retest-v0.5.4.md`
+# ---------------------------------------------------------------------------
+
+
+def test_r4_same_label_transactions_block_all_three_misundo_attacks_and_pass_controls(tmp_path, monkeypatch):
+    """Identical KLink label `klink: insert 1 mixed shapes on TOP` for A, B, and external C."""
+    gds = tmp_path / "same_label.gds"
+    gds.write_bytes(b"")
+    SAME_LBL = "klink: insert 1 mixed shapes on TOP"
+
+    # Stateful simulated KLayout canvas + Manager stack
+    state: dict[str, Any] = {
+        "shapes": [],  # list of (tag, bbox_dbu)
+        "undo": [],  # list of (label, snapshot_before)
+        "redo": [],  # list of (label, snapshot_after)
+        "omit_label": False,
+    }
+
+    def _commit_box(tag: str, x_um: float, label: str = SAME_LBL) -> None:
+        state["undo"].append((label, list(state["shapes"])))
+        state["redo"].clear()
+        x = int(round(x_um * 1000))
+        state["shapes"].append((tag, [x, 0, x + 5000, 5000]))
+
+    def _native_undo() -> None:
+        if state["undo"]:
+            lbl, prev_shapes = state["undo"].pop()
+            state["redo"].append((lbl, list(state["shapes"])))
+            state["shapes"] = list(prev_shapes)
+
+    def _native_redo() -> None:
+        if state["redo"]:
+            lbl, next_shapes = state["redo"].pop()
+            state["undo"].append((lbl, list(state["shapes"])))
+            state["shapes"] = list(next_shapes)
+
+    def _status_dict() -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "has_undo": bool(state["undo"]),
+            "has_redo": bool(state["redo"]),
+        }
+        if not state["omit_label"]:
+            out["undo_label"] = state["undo"][-1][0] if state["undo"] else ""
+            out["redo_label"] = state["redo"][-1][0] if state["redo"] else ""
+        return out
+
+    def fake_klink(method: str, params=None, timeout: float = 10.0):
+        params = params or {}
+        if method == "layout.info":
+            return {"has_view": True, "file": str(gds), "cell": "TOP", "dbu": 0.001, "layers": ["3/0"]}
+        if method == "shape.query":
+            return {
+                "shapes": [{"type": "box", "layer": "3/0", "bbox_dbu": bb} for _t, bb in state["shapes"]],
+                "truncated": False,
+            }
+        if method == "instance.query":
+            return {"instances": [], "truncated": False}
+        if method == "edit.status":
+            return _status_dict()
+        if method == "edit.undo":
+            before = _status_dict()
+            _native_undo()
+            after = _status_dict()
+            return {"action": "undo", "before": before, "after": after}
+        return {"ok": True}
+
+    monkeypatch.setenv("AGENT_CHANNEL_HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("AGENT_CHANNEL_SKIP_KLINK", raising=False)
+    import agent_core.acp_server as acp_mod
+    from agent_core.tools.verify import capture_cell_geometry_fingerprint
+
+    monkeypatch.setattr(acp_mod, "call_klink", fake_klink)
+
+    def _setup_ab():
+        state["shapes"].clear()
+        state["undo"].clear()
+        state["redo"].clear()
+        state["omit_label"] = False
+        srv = AcpAgentServer()
+        srv.store = srv.store.rebind(str(gds))
+        replies: list[dict[str, Any]] = []
+        srv._send_result = lambda rid, res: replies.append(res)  # type: ignore[method-assign]
+
+        _commit_box("A", 0.0)
+        fp_a = capture_cell_geometry_fingerprint(fake_klink, "TOP")
+        _commit_box("B", 10.0)
+        fp_b = capture_cell_geometry_fingerprint(fake_klink, "TOP")
+        srv._turn_undo_stack[srv.store.project_id] = [
+            {
+                "turn_id": "turn_A",
+                "layout_path": str(gds),
+                "cell": "TOP",
+                "undo_steps": 1,
+                "undo_top_label": SAME_LBL,
+                "expected_has_redo": False,
+                "post_geom_hash": fp_a["hash"],
+                "post_geom_complete": True,
+                "force_attempted": False,
+                "reverted": False,
+            },
+            {
+                "turn_id": "turn_B",
+                "layout_path": str(gds),
+                "cell": "TOP",
+                "undo_steps": 1,
+                "undo_top_label": SAME_LBL,
+                "expected_has_redo": False,
+                "post_geom_hash": fp_b["hash"],
+                "post_geom_complete": True,
+                "force_attempted": False,
+                "reverted": False,
+            },
+        ]
+        return srv, replies
+
+    # Attack 1: Native Ctrl+Z removes B (leaving A with identical label) -> click B MUST NOT remove A!
+    srv1, rep1 = _setup_ab()
+    _native_undo()
+    assert [t for t, _ in state["shapes"]] == ["A"]
+    srv1._handle_revert_turn(1, {"turnId": "turn_B", "steps": 1, "layoutPath": str(gds), "expectedUndoLabel": SAME_LBL})
+    assert rep1[-1]["ok"] is False and rep1[-1]["status"] == "blocked_canvas_changed"
+    assert [t for t, _ in state["shapes"]] == ["A"]  # A preserved!
+
+    # Control 2: Native Ctrl+Y Redo restores B -> click B succeeds cleanly!
+    _native_redo()
+    assert [t for t, _ in state["shapes"]] == ["A", "B"]
+    srv1._handle_revert_turn(2, {"turnId": "turn_B", "steps": 1, "layoutPath": str(gds), "expectedUndoLabel": SAME_LBL})
+    assert rep1[-1]["ok"] is True and rep1[-1]["stackVerified"] is True and rep1[-1]["turnReverted"] is True
+    assert [t for t, _ in state["shapes"]] == ["A"]
+
+    # Attack 2: External KLink writes same-label C at x=20 -> click B MUST NOT remove C!
+    srv2, rep2 = _setup_ab()
+    _commit_box("C", 20.0, label=SAME_LBL)
+    assert [t for t, _ in state["shapes"]] == ["A", "B", "C"]
+    srv2._handle_revert_turn(1, {"turnId": "turn_B", "steps": 1, "layoutPath": str(gds), "expectedUndoLabel": SAME_LBL})
+    assert rep2[-1]["ok"] is False and rep2[-1]["status"] == "blocked_canvas_changed"
+    assert [t for t, _ in state["shapes"]] == ["A", "B", "C"]  # C preserved, B untouched!
+
+    # Attack 3: Label omitted -> force-undo pops B (leaving A) -> label returns -> retry click B MUST NOT remove A!
+    srv3, rep3 = _setup_ab()
+    state["omit_label"] = True
+    srv3._handle_revert_turn(1, {"turnId": "turn_B", "steps": 1, "layoutPath": str(gds), "force": True})
+    assert rep3[-1]["status"] == "forced_unverified" and rep3[-1]["turnReverted"] is False
+    assert [t for t, _ in state["shapes"]] == ["A"]
+    state["omit_label"] = False
+    srv3._handle_revert_turn(2, {"turnId": "turn_B", "steps": 1, "layoutPath": str(gds), "expectedUndoLabel": SAME_LBL})
+    assert rep3[-1]["ok"] is False and rep3[-1]["status"] in ("blocked_unverified_stack", "blocked_canvas_changed")
+    assert [t for t, _ in state["shapes"]] == ["A"]  # A STILL PRESERVED!
+
+    # Control 1: Normal sequential revert B then A (both with identical label!) succeeds cleanly!
+    srv4, rep4 = _setup_ab()
+    srv4._handle_revert_turn(1, {"turnId": "turn_B", "steps": 1, "layoutPath": str(gds), "expectedUndoLabel": SAME_LBL})
+    assert rep4[-1]["ok"] is True and rep4[-1]["turnReverted"] is True
+    assert [t for t, _ in state["shapes"]] == ["A"]
+    srv4._handle_revert_turn(2, {"turnId": "turn_A", "steps": 1, "layoutPath": str(gds), "expectedUndoLabel": SAME_LBL})
+    assert rep4[-1]["ok"] is True and rep4[-1]["turnReverted"] is True
+    assert state["shapes"] == []
+
+
+def test_r4_drc_cache_auto_refreshes_on_manual_edit_manual_undo_and_revert_turn(tmp_path, monkeypatch):
+    """Covers all 4 rows of Round-4 DRC cache invalidation: manual fill, manual undo, and both revert_turn directions."""
+    gds = tmp_path / "drc_live_geom.gds"
+    gds.write_bytes(b"")
+    rdb_viol = """<?xml version="1.0" encoding="utf-8"?>
+<report-database>
+  <categories><category><name>M3.S</name><description>Min space 0.03 um</description></category></categories>
+  <cells><cell><name>TOP</name></cell></cells>
+  <items>
+    <item><category>M3.S</category><cell>TOP</cell><values><value>edge-pair: (0,0;0,10)/(0.02,0;0.02,10)</value></values></item>
+  </items>
+</report-database>"""
+
+    # Live canvas state: starts with 20nm gap -> 1 viol; filled -> 0 viol
+    canvas: dict[str, Any] = {
+        "has_gap": True,
+        "shapes": [[-1000, 0, 0, 10000], [20, 0, 1020, 10000]],
+        "undo": [],
+        "redo": [],
+        "drc_calls": 0,
+    }
+
+    def _fill_gap(label: str) -> None:
+        canvas["undo"].append((label, list(canvas["shapes"]), canvas["has_gap"]))
+        canvas["redo"].clear()
+        canvas["shapes"] = [[-1000, 0, 1020, 10000]]
+        canvas["has_gap"] = False
+
+    def _add_gap_box(label: str) -> None:
+        canvas["undo"].append((label, list(canvas["shapes"]), canvas["has_gap"]))
+        canvas["redo"].clear()
+        canvas["shapes"] = [[-1000, 0, 0, 10000], [20, 0, 1020, 10000]]
+        canvas["has_gap"] = True
+
+    def _pop_undo() -> None:
+        if canvas["undo"]:
+            lbl, prev_sh, prev_gap = canvas["undo"].pop()
+            canvas["redo"].append((lbl, list(canvas["shapes"]), canvas["has_gap"]))
+            canvas["shapes"] = list(prev_sh)
+            canvas["has_gap"] = prev_gap
+
+    def _st() -> dict[str, Any]:
+        return {
+            "has_undo": bool(canvas["undo"]),
+            "has_redo": bool(canvas["redo"]),
+            "undo_label": canvas["undo"][-1][0] if canvas["undo"] else "",
+            "redo_label": canvas["redo"][-1][0] if canvas["redo"] else "",
+        }
+
+    def fake_klink(method: str, params=None, timeout: float = 20.0):
+        params = params or {}
+        if method == "layout.info":
+            return {"has_view": True, "file": str(gds), "cell": "TOP", "dbu": 0.001, "layers": ["3/0"]}
+        if method == "shape.query":
+            return {"shapes": [{"type": "box", "layer": "3/0", "bbox_dbu": b} for b in canvas["shapes"]], "truncated": False}
+        if method == "instance.query":
+            return {"instances": [], "truncated": False}
+        if method == "shape.insert_many":
+            _fill_gap("agent_fill") if canvas["has_gap"] else _add_gap_box("agent_gap")
+            return {"ok": True}
+        if method == "edit.status":
+            return _st()
+        if method == "edit.undo":
+            before = _st()
+            _pop_undo()
+            after = _st()
+            return {"action": "undo", "before": before, "after": after}
+        if method == "drc.run":
+            canvas["drc_calls"] += 1
+            if not canvas["has_gap"]:
+                return {"ok": True, "rdb_summary": {"total_items": 0, "categories": []}}
+            out_p = Path(params.get("output_rdb") or (tmp_path / "r4.lyrdb"))
+            out_p.write_text(rdb_viol, encoding="utf-8")
+            return {"ok": True, "output_rdb": str(out_p)}
+        return {"ok": True}
+
+    monkeypatch.setenv("AGENT_CHANNEL_HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("AGENT_CHANNEL_SKIP_KLINK", raising=False)
+    import agent_core.acp_server as acp_mod
+
+    monkeypatch.setattr(acp_mod, "call_klink", fake_klink)
+
+    reg = build_default_registry()
+    srv = AcpAgentServer()
+    srv.store = srv.store.rebind(str(gds))
+    shared = srv._session_drc_cache
+
+    def _run_tool(tc_id: str, name: str, args: dict[str, Any]):
+        evs: list[dict[str, Any]] = []
+        h = AgentHarness(
+            provider=_ScriptedProvider([ProviderTurn(tool_calls=[_tc(tc_id, name, args)]), ProviderTurn(content="ok")]),
+            registry=reg,
+            store=srv.store,
+            klink_call=fake_klink,
+            emit_update=lambda u: evs.append(u),
+            request_permission=lambda _p: "allow-once",
+            session_state=shared,
+        )
+        out = h.run_turn(name, access_mode="local")
+        done_ev = [u for u in evs if u.get("toolCallId") == tc_id and u.get("status") in ("completed", "failed")]
+        return out, (done_ev[-1] if done_ev else {})
+
+    # Row 1: DRC (1 viol) -> HOST manual fill (1 -> 0) -> drc_repair_plan MUST auto-refresh and return 0 candidates!
+    _run_tool("d1", "drc_run", {"code": "input(3,0).space(0.03.um).output('M3.S')", "output_rdb": str(tmp_path / "1.lyrdb")})
+    assert canvas["drc_calls"] == 1
+    _fill_gap("host_manual_fill")
+    _, ev_p1 = _run_tool("p1", "drc_repair_plan", {"cluster_id": "C01"})
+    assert canvas["drc_calls"] == 2  # Auto-refreshed!
+    assert ev_p1["status"] == "failed" and "0 违例" in str(ev_p1.get("summary") or "")
+
+    # Row 2: Now DRC=0 cached -> HOST manual undo re-opens gap (0 -> 1) -> drc_repair_plan MUST auto-refresh and restore C01!
+    _pop_undo()
+    assert canvas["has_gap"] is True
+    _, ev_p2 = _run_tool("p2", "drc_repair_plan", {"cluster_id": "C01"})
+    assert canvas["drc_calls"] == 3  # Auto-refreshed!
+    assert ev_p2["status"] == "completed"
+
+    # Row 3: Agent fills gap + DRC (0 viol) -> session/revert_turn undoes fill (0 -> 1) -> drc_repair_plan restores C01!
+    out_w, _ = _run_tool("w1", "draw_shapes", {"cell": "TOP", "layer": "3/0", "bbox_um": [0, 0, 1, 10]})
+    cp_w = out_w["checkpoint"]
+    srv._turn_undo_stack[srv.store.project_id] = [
+        {
+            "turn_id": cp_w["turn_id"],
+            "layout_path": str(gds),
+            "cell": "TOP",
+            "undo_steps": 1,
+            "undo_top_label": cp_w["undo_top_label"],
+            "post_geom_hash": cp_w["post_geom_hash"],
+            "post_geom_complete": cp_w["post_geom_complete"],
+            "force_attempted": False,
+            "reverted": False,
+        }
+    ]
+    _run_tool("d2", "drc_run", {"code": "input(3,0).space(0.03.um).output('M3.S')"})
+    assert canvas["drc_calls"] == 4
+    rev_res: list[dict[str, Any]] = []
+    srv._send_result = lambda rid, res: rev_res.append(res)  # type: ignore[method-assign]
+    srv._handle_revert_turn(1, {"turnId": cp_w["turn_id"], "steps": 1, "layoutPath": str(gds)})
+    assert rev_res[-1]["ok"] is True and canvas["has_gap"] is True
+    _, ev_p3 = _run_tool("p3", "drc_repair_plan", {"cluster_id": "C01"})
+    assert canvas["drc_calls"] == 5  # Auto-refreshed after revert_turn!
+    assert ev_p3["status"] == "completed"
+
+    # Row 4: Start clean (0 viol) -> Agent adds offending box + DRC (1 viol) -> session/revert_turn undoes box (1 -> 0) -> 0 stale candidates!
+    _fill_gap("reset_clean")
+    out_w2, _ = _run_tool("w2", "draw_shapes", {"cell": "TOP", "layer": "3/0", "bbox_um": [0, 0, 1, 10]})
+    assert canvas["has_gap"] is True
+    cp_w2 = out_w2["checkpoint"]
+    srv._turn_undo_stack[srv.store.project_id] = [
+        {
+            "turn_id": cp_w2["turn_id"],
+            "layout_path": str(gds),
+            "cell": "TOP",
+            "undo_steps": 1,
+            "undo_top_label": cp_w2["undo_top_label"],
+            "post_geom_hash": cp_w2["post_geom_hash"],
+            "post_geom_complete": cp_w2["post_geom_complete"],
+            "force_attempted": False,
+            "reverted": False,
+        }
+    ]
+    _run_tool("d3", "drc_run", {"code": "input(3,0).space(0.03.um).output('M3.S')", "output_rdb": str(tmp_path / "3.lyrdb")})
+    assert canvas["drc_calls"] == 6
+    srv._handle_revert_turn(2, {"turnId": cp_w2["turn_id"], "steps": 1, "layoutPath": str(gds)})
+    assert rev_res[-1]["ok"] is True and canvas["has_gap"] is False
+    _, ev_p4 = _run_tool("p4", "drc_repair_plan", {"cluster_id": "C01"})
+    assert canvas["drc_calls"] == 7  # Auto-refreshed after revert_turn!
+    assert ev_p4["status"] == "failed" and "0 违例" in str(ev_p4.get("summary") or "")
+
+
+def test_r4_drc_summary_errors_and_klink_subcategory_ambiguity_fail_closed_while_lyrdb_counts_exact(tmp_path):
+    reg = build_default_registry()
+    drc_tool = reg.get("drc_run")
+    assert drc_tool is not None
+
+    def _run_summary(summary: dict[str, Any]):
+        ctx = ToolContext(
+            klink_call=lambda m, p=None, t=10.0: (
+                {"has_view": True, "cell": "TOP", "dbu": 0.001}
+                if m == "layout.info"
+                else {"ok": True, "rdb_summary": summary}
+            ),
+            active_cell="TOP",
+        )
+        return drc_tool.handler({"code": "input(1,0).space(2.um).output('Metal.Spacing')"}, ctx)
+
+    # 1. Explicit error / items_error inside rdb_summary alongside total_items=0 -> MUST FAIL CLOSED!
+    r_err = _run_summary({"error": "Cannot iterate categories: boom", "total_items": 0, "categories": []})
+    assert r_err.ok is False and r_err.verify_status == "failed"
+    r_ierr = _run_summary({"items_error": "iter failed", "total_items": 0, "categories": []})
+    assert r_ierr.ok is False and r_ierr.verify_status == "failed"
+
+    # 2. KLink 0.7.0 top-level-only summary with 0-count parent category `Metal` (NO .lyrdb, NO rdb_num_items proof):
+    #    MUST NOT falsely pass as 0 violations (both empty-Metal and 1-subcat-item produce this identical JSON in KLink 0.7.0)!
+    r_ambig = _run_summary({"total_items": 0, "categories": [{"name": "Metal", "description": "", "count": 0}]})
+    assert r_ambig.ok is False and r_ambig.verify_status == "incomplete"
+    d_ambig = json.loads(r_ambig.model_text)
+    assert d_ambig["unverified_subcategories"] is True
+
+    # 3. Recursive sub_categories in JSON summary ARE summed accurately -> 1 violation (failed)
+    r_rec = _run_summary(
+        {
+            "total_items": 0,
+            "categories": [{"name": "Metal", "count": 0, "sub_categories": [{"name": "Spacing", "count": 1}]}],
+        }
+    )
+    assert r_rec.ok is True and r_rec.verify_status == "failed"
+    assert json.loads(r_rec.model_text)["violations"] == 1
+
+    # 4. Patched host explicitly returning `rdb_num_items: 0` with parent `Metal` -> passes cleanly!
+    r_patched = _run_summary({"total_items": 0, "rdb_num_items": 0, "categories": [{"name": "Metal", "count": 0}]})
+    assert r_patched.ok is True and r_patched.verify_status == "passed"
+
+    # 5. Complete `.lyrdb` XML file paired test: empty Metal = 0 (passed), Metal.Spacing (1 item) = 1 (failed)!
+    xml_empty = """<?xml version="1.0" encoding="utf-8"?>
+<report-database>
+  <categories><category><name>Metal</name><categories><category><name>Spacing</name></category></categories></category></categories>
+  <cells><cell><name>TOP</name></cell></cells>
+  <items/>
+</report-database>"""
+    xml_sub_one = """<?xml version="1.0" encoding="utf-8"?>
+<report-database>
+  <categories><category><name>Metal</name><categories><category><name>Spacing</name></category></categories></category></categories>
+  <cells><cell><name>TOP</name></cell></cells>
+  <items>
+    <item><category>Metal.Spacing</category><cell>TOP</cell><values><value>edge-pair: (0,0;0,10)/(1,0;1,10)</value></values></item>
+  </items>
+</report-database>"""
+
+    for xml_body, expect_v, expect_st in ((xml_empty, 0, "passed"), (xml_sub_one, 1, "failed")):
+        out_f = tmp_path / f"sub_{expect_v}.lyrdb"
+
+        def _klink_xml(m, p=None, t=10.0, body=xml_body, fpath=out_f):
+            if m == "layout.info":
+                return {"has_view": True, "cell": "TOP", "dbu": 0.001}
+            if m == "drc.run":
+                target = Path((p or {}).get("output_rdb") or fpath)
+                target.write_text(body, encoding="utf-8")
+                return {"ok": True, "output_rdb": str(target), "rdb_summary": {"total_items": 0, "categories": [{"name": "Metal", "count": 0}]}}
+            return {}
+
+        r_xml = drc_tool.handler({"code": "input(1,0).space(2.um).output('Metal.Spacing')", "output_rdb": str(out_f)}, ToolContext(klink_call=_klink_xml, active_cell="TOP"))
+        assert r_xml.ok is True and r_xml.verify_status == expect_st
+        assert json.loads(r_xml.model_text)["violations"] == expect_v
+
+
+

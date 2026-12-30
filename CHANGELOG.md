@@ -4,6 +4,23 @@ All notable changes to **Agent Channel for KLayout (`agent-for-klayout`)** are d
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), aligned with `plugin/grain.xml` versions.
 
+## [0.5.5] - 2026-12-30
+
+### Fixed (Round-4 Deep Integrity Closure against `docs/red-team-retest-v0.5.4.md`)
+- **Geometry-Fingerprinted Same-Label Undo Disambiguation (`tools/verify.py`, `events.py`, `harness.py`, `acp_server.py`, `dock.py`)**:
+  - Added deterministic `capture_cell_geometry_fingerprint()` hashing all shapes (across all layers) and child instances of the active cell at the end of every mutating turn (`TurnCheckpoint.post_geom_hash` / `post_geom_complete` + `expected_has_redo`).
+  - `_handle_revert_turn()` now verifies live canvas geometry against `post_geom_hash` before popping `edit.undo`, tracks `force_attempted` per turn, and guards duplicate-label / redo-drift stacks on hosts lacking `shape.query` — blocking ALL three same-label mis-undo scenarios (native Ctrl+Z B -> click B; external same-label C -> click B; force-undo B -> label restored -> retry B) with `blocked_canvas_changed` / `blocked_unverified_stack` while preserving legitimate sequential `B -> A` and native `Undo + Redo B -> click B` workflows (live-verified on KLayout `0.30.13` `pya.Manager`).
+- **Out-of-Band & Revert-Aware Live DRC Cache Invalidation (`harness.py`, `acp_server.py`)**:
+  - `session/revert_turn` (whenever `done > 0`) and `history_undo_redo` (whenever `done > 0`) now immediately increment the document's `revision` and invalidate cached `drc_cache[project_id]["report"]` while preserving `code`.
+  - Every `drc_run` / `drc_apply_fix` / `drc_repair_plan` caches both live `geom_hash` and `edit_sig` (`read_edit_status_sig()`), verified at the start of every turn so host manual edits, host manual undo/redo, and `session/revert_turn` in BOTH directions (`1 → 0` and `0 → 1`) automatically trigger fresh DRC re-checks with zero stale repair candidates.
+- **DRC Summary Error Rejection & KLink 0.7.0 Sub-Category Blind-Spot Guard (`tools/rdb_parser.py`, `tools/verify.py`)**:
+  - `parse_klink_rdb_summary()` now fails closed (`ok=False, verify_status="failed"`) on ANY explicit error flag (`error`, `items_error`, `categories_error`) even when `total_items == 0`.
+  - Added recursive `sub_categories`/`subcategories`/`children` aggregation and `rdb_num_items`/`num_items` cross-checking; when ONLY a KLink 0.7.0 top-level-only JSON summary is returned (without local `.lyrdb` XML) with `total == 0` AND non-empty 0-count top-level parent categories (e.g. `Metal`), refuses to pass as `0 violations` (`ok=False, verify_status="incomplete", unverified_subcategories=True`) while complete `.lyrdb` XML files accurately distinguish empty parent (`0`) vs nested `Metal.Spacing` (`1`) (live-verified on KLayout `0.30.13` `pya.ReportDatabase`).
+
+### Added
+- **Round-4 Adversarial Regression Suite & Closure Report (`tests/test_v5_2_redteam_fixes.py`, `docs/red-team-remediation-v0.5.5.md`)**:
+  - Added 3 comprehensive round-4 test suites (`153` total pytest tests passing) plus live KLayout `0.30.13` native `pya.Manager` same-label disambiguation and `pya.ReportDatabase` nested sub-category verification.
+
 ## [0.5.4] - 2026-12-30
 
 ### Fixed (Round-3 Combinatorial Red-Team Closure against `docs/red-team-retest-v0.5.3.md`)

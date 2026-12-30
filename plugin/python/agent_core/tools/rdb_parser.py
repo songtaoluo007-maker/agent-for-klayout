@@ -353,14 +353,34 @@ def _parse_strict_nonneg_int(raw: Any) -> Optional[int]:
 
 
 def parse_klink_rdb_summary(rdb_summary: Any, *, max_items: int = 200) -> dict[str, Any]:
-    """Fallback parser when only klink's JSON rdb_summary is available (e.g. unit tests).
+    """Fallback parser when only klink's JSON rdb_summary is available (e.g. unit tests / remote JSON).
 
-    Strictly requires verifiable integer violation count evidence — rejects empty `{}`,
-    fractional totals (e.g. `0.5`), and category dicts missing explicit `count`!
+    Strictly enforces:
+    1) Reject any explicit error flags (`error`, `items_error`, `categories_error`) — never pass as 0 violations!
+    2) Reject empty `{}`, fractional totals (`0.5`), NaN/negatives, and category entries missing valid integer `count`.
+    3) Recursively aggregate nested `sub_categories`/`subcategories`/`children` when provided, and cross-check
+       against `rdb_num_items`/`num_items` if supplied.
+    4) Guard against KLink 0.7.0 top-level-only summary blind spot: when `total == 0` AND declared top-level
+       categories are non-empty WITHOUT `.lyrdb` or explicit `rdb_num_items`/`subcategories_checked` proof,
+       return `ok=False, incomplete=True, unverified_subcategories=True` rather than falsely claiming 0 violations!
     """
     if not isinstance(rdb_summary, dict) or not rdb_summary:
         return {"ok": False, "error": "rdb_summary 为空，缺少可核对的违例计数", "total_violations": 0, "categories": [], "items": [], "clusters": []}
 
+    # 1. Fail closed on ANY explicit error reported inside the summary payload
+    for err_key in ("error", "items_error", "categories_error"):
+        err_val = rdb_summary.get(err_key)
+        if err_val:
+            return {
+                "ok": False,
+                "error": "rdb_summary 包含读取错误（%s）：%s" % (err_key, str(err_val)),
+                "total_violations": 0,
+                "categories": [],
+                "items": [],
+                "clusters": [],
+            }
+
+    # 2. Strict non-negative integer total check
     explicit_total: Optional[int] = None
     for tkey in ("total_items", "total_violations", "total", "item_count", "violation_count", "count"):
         if tkey in rdb_summary and rdb_summary.get(tkey) is not None:
@@ -377,6 +397,23 @@ def parse_klink_rdb_summary(rdb_summary: Any, *, max_items: int = 200) -> dict[s
             explicit_total = parsed_n
             break
 
+    # Optional total report count cross-check (`rdb.num_items()`)
+    rdb_num_items: Optional[int] = None
+    for nkey in ("rdb_num_items", "num_items"):
+        if nkey in rdb_summary and rdb_summary.get(nkey) is not None:
+            parsed_ni = _parse_strict_nonneg_int(rdb_summary.get(nkey))
+            if parsed_ni is None:
+                return {
+                    "ok": False,
+                    "error": "rdb_summary.%s 不是有效的非负整数（%r）" % (nkey, rdb_summary.get(nkey)),
+                    "total_violations": 0,
+                    "categories": [],
+                    "items": [],
+                    "clusters": [],
+                }
+            rdb_num_items = parsed_ni
+            break
+
     cats_raw = rdb_summary.get("categories")
     items_raw = rdb_summary.get("items")
     cats_list = cats_raw if isinstance(cats_raw, list) else []
@@ -386,29 +423,58 @@ def parse_klink_rdb_summary(rdb_summary: Any, *, max_items: int = 200) -> dict[s
     categories_out: list[dict[str, Any]] = []
     valid_cat_counts = 0
     missing_cat_counts = 0
+    explicit_subcats_field_seen = False
+    top_cat_names: list[str] = []
+
+    def _walk_cat(node: Any, prefix: str) -> Optional[dict[str, Any]]:
+        nonlocal valid_cat_counts, missing_cat_counts, explicit_subcats_field_seen
+        if not isinstance(node, dict):
+            missing_cat_counts += 1
+            return None
+        raw_name = str(node.get("name") or "").strip()
+        full_name = ("%s.%s" % (prefix, raw_name)) if (prefix and raw_name) else (raw_name or prefix)
+        desc = str(node.get("description") or "")
+        if full_name:
+            cat_desc_map[full_name] = desc
+            if not prefix:
+                top_cat_names.append(full_name)
+
+        sub_list = None
+        for skey in ("sub_categories", "subcategories", "children"):
+            if skey in node and isinstance(node.get(skey), list):
+                explicit_subcats_field_seen = True
+                sub_list = node.get(skey)
+                break
+
+        if "count" not in node or node.get("count") is None:
+            if sub_list is None:
+                missing_cat_counts += 1
+        else:
+            cnt = _parse_strict_nonneg_int(node.get("count"))
+            if cnt is None:
+                return {
+                    "ok": False,
+                    "error": "rdb_summary 分类 '%s' 的 count 不是有效的非负整数（%r）" % (full_name, node.get("count")),
+                    "total_violations": 0,
+                    "categories": [],
+                    "items": [],
+                    "clusters": [],
+                }
+            valid_cat_counts += 1
+            if cnt > 0:
+                categories_out.append({"name": full_name, "description": desc, "count": cnt})
+
+        if sub_list:
+            for sub in sub_list:
+                err_res = _walk_cat(sub, full_name)
+                if err_res is not None:
+                    return err_res
+        return None
+
     for c in cats_list:
-        if not isinstance(c, dict):
-            missing_cat_counts += 1
-            continue
-        name = str(c.get("name") or "")
-        desc = str(c.get("description") or "")
-        cat_desc_map[name] = desc
-        if "count" not in c or c.get("count") is None:
-            missing_cat_counts += 1
-            continue
-        cnt = _parse_strict_nonneg_int(c.get("count"))
-        if cnt is None:
-            return {
-                "ok": False,
-                "error": "rdb_summary 分类 '%s' 的 count 不是有效的非负整数（%r）" % (name, c.get("count")),
-                "total_violations": 0,
-                "categories": [],
-                "items": [],
-                "clusters": [],
-            }
-        valid_cat_counts += 1
-        if cnt > 0:
-            categories_out.append({"name": name, "description": desc, "count": cnt})
+        err_res = _walk_cat(c, "")
+        if err_res is not None:
+            return err_res
 
     if missing_cat_counts > 0 and (explicit_total is None or explicit_total == 0):
         return {
@@ -420,7 +486,7 @@ def parse_klink_rdb_summary(rdb_summary: Any, *, max_items: int = 200) -> dict[s
             "clusters": [],
         }
 
-    if explicit_total is None and valid_cat_counts == 0 and len(items_list) == 0:
+    if explicit_total is None and rdb_num_items is None and valid_cat_counts == 0 and len(items_list) == 0:
         return {
             "ok": False,
             "error": "rdb_summary 缺少明确违例总数（total_items/total_violations/total）且无有效分类/明细，无法确认 0 违例",
@@ -430,11 +496,39 @@ def parse_klink_rdb_summary(rdb_summary: Any, *, max_items: int = 200) -> dict[s
             "clusters": [],
         }
 
+    cat_sum = sum(int(c["count"]) for c in categories_out)
     total = explicit_total if explicit_total is not None else 0
-    if total == 0 and categories_out:
-        total = sum(int(c["count"]) for c in categories_out)
-    if total == 0 and len(items_list) > 0:
+    if cat_sum > total:
+        total = cat_sum
+    if len(items_list) > total:
         total = len(items_list)
+    if rdb_num_items is not None:
+        if explicit_total is not None and rdb_num_items != explicit_total and rdb_num_items > total:
+            total = rdb_num_items
+        elif total == 0 and rdb_num_items > 0:
+            total = rdb_num_items
+
+    # 4. Guard against KLink 0.7.0 top-level-only summary dropping nested sub-category items:
+    #    When total == 0 AND top-level categories are declared (e.g. [{"name": "Metal", "count": 0}])
+    #    WITHOUT recursive sub-category check or rdb.num_items() cross-check, refuse to pass as 0 violations!
+    subcats_verified = bool(
+        rdb_summary.get("subcategories_checked")
+        or rdb_summary.get("recursive_categories")
+        or (rdb_num_items is not None)
+        or explicit_subcats_field_seen
+    )
+    if total == 0 and len(cats_list) > 0 and not subcats_verified:
+        return {
+            "ok": False,
+            "incomplete": True,
+            "unverified_subcategories": True,
+            "error": "仅收到 KLink 顶层摘要且存在 0 计数父分类（%s），缺少完整 .lyrdb 或子分类递归/rdb.num_items() 交叉核对证据，无法排除子分类违规，拒绝判定为 0 违例。"
+            % (", ".join(top_cat_names[:6]) or "未命名分类"),
+            "total_violations": 0,
+            "categories": [],
+            "items": [],
+            "clusters": [],
+        }
 
     items: list[dict[str, Any]] = []
     for idx, raw in enumerate((rdb_summary.get("items") or [])[:max_items]):

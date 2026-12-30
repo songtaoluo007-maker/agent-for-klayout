@@ -1575,8 +1575,8 @@ class AgentChannelWidget(pya.QWidget):
                             or ("已按手工确认执行 %d 步撤销，但无法核实所撤事务是否属于本轮（未标为已撤回，请核对画布）。" % undone)
                         )
                         self._append_block({"kind": "sys", "text": warn_txt})
-                    elif st == "blocked_unverified_stack" and res.get("requiresConfirm") and not forced:
-                        # Pause automatic undo when host cannot verify stack-top ownership; offer manual confirmation
+                    elif st in ("blocked_unverified_stack", "blocked_canvas_changed") and res.get("requiresConfirm") and not forced:
+                        # Pause automatic undo when stack ownership or canvas geometry cannot be verified; offer manual confirmation
                         confirmed = False
                         try:
                             yes_btn = qt_enum(pya.QMessageBox, "StandardButton", "Yes", 0x00004000)
@@ -1586,7 +1586,7 @@ class AgentChannelWidget(pya.QWidget):
                                     self,
                                     "无法核实撤销栈顶归属",
                                     "%s\n\n是否仍要按 %d 步强制执行撤回？（若不确定，请选择「否」并在 KLayout 中用 Ctrl+Z 手工核对）"
-                                    % (str(res.get("error") or "宿主未返回事务标签"), req_steps),
+                                    % (str(res.get("error") or "宿主未返回可核验的事务或几何状态"), req_steps),
                                     yes_btn | no_btn,
                                     no_btn,
                                 )
@@ -1604,10 +1604,10 @@ class AgentChannelWidget(pya.QWidget):
                                 force=True,
                             )
                         else:
-                            err_txt = str(res.get("error") or "宿主未提供可核验的栈顶事务标签，已暂停自动撤回。")
+                            err_txt = str(res.get("error") or "无法核实栈顶事务归属，已暂停自动撤回。")
                             self._append_block({"kind": "error", "text": "已暂停撤回：%s" % err_txt, "retry": False})
                     else:
-                        if st.startswith("blocked_") and st != "blocked_unverified_stack":
+                        if st.startswith("blocked_") and st not in ("blocked_unverified_stack", "blocked_canvas_changed"):
                             b["stale_reason"] = str(res.get("error") or "该轮已不在撤销栈顶")
                             if i < len(self._row_widgets):
                                 update_timeline_row(self._row_widgets[i], b, self._feed_width())
