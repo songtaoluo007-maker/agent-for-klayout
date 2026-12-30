@@ -4,6 +4,22 @@ All notable changes to **Agent Channel for KLayout (`agent-for-klayout`)** are d
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), aligned with `plugin/grain.xml` versions.
 
+## [0.5.4] - 2026-12-30
+
+### Fixed (Round-3 Combinatorial Red-Team Closure against `docs/red-team-retest-v0.5.3.md`)
+- **Strict Per-Document DRC Cache & Revision Isolation Across Unsaved Tabs (`harness.py`)**:
+  - Switched `revisions` and `drc_cache` keying in `AgentHarness` from `normalize_layout_path()` (which collapsed all unsaved tabs to `"unsaved"`) to unique `self.store.project_id` + active `cell` matching, guaranteeing two unsaved documents with identical top cell names (`TOP`) never leak or overwrite each other's DRC reports or repair candidates in either direction (live-verified on KLayout `0.30.13` with native `pya.Region.space_check(30)` across two real unsaved tabs).
+- **Truthful Unverified Force-Undo Separation (`acp_server.py`, `dock.py`)**:
+  - When a user explicitly confirms `force=True` revert on a host lacking `undo_label` (`stackVerified=False`), `_handle_revert_turn()` now returns `status="forced_unverified", turnReverted=False` without marking `tracked_entry["reverted"] = True` or logging negative learning feedback; `dock.py` reports the actual popped step count honestly while keeping the turn card un-reverted and keeping earlier turns protected/blocked.
+- **Strict Integer DRC Summary Validation (`tools/rdb_parser.py`)**:
+  - Added `_parse_strict_nonneg_int()` in `parse_klink_rdb_summary()` rejecting fractional totals (e.g. `0.5`, `"0.5"`), NaN/negative values, and category dicts missing explicit `count` fields (e.g. `{"categories": [{"name": "Space"}]}`) instead of silently defaulting/truncating them to `0 violations`.
+- **Self-Contained `_pya_canvas_state` Helper Fallback (`dock.py`)**:
+  - Added inline fallback inside `_pya_canvas_state()` when invoked in isolated test harnesses that do not import `_resolve_unsaved_doc_id`.
+
+### Added
+- **Round-3 Combinatorial Regression Tests & Remediation Report (`tests/test_v5_2_redteam_fixes.py`, `docs/red-team-remediation-v0.5.4.md`)**:
+  - Added 3 targeted round-3 adversarial tests (`150` total pytest tests passing) plus live KLayout `0.30.13` native `pya.Region.space_check` two-unsaved-tabs bidirectional DRC cache isolation proof.
+
 ## [0.5.3] - 2026-12-29
 
 ### Fixed (Round-2 Red-Team Edge-Case Closure against `docs/red-team-retest-v0.5.2.md`)

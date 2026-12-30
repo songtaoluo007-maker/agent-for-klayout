@@ -334,57 +334,107 @@ def parse_lyrdb_file(path: str | Path, *, max_items: int = 500) -> dict[str, Any
     return parse_lyrdb_xml(text, max_items=max_items)
 
 
+def _parse_strict_nonneg_int(raw: Any) -> Optional[int]:
+    """Parse an exact non-negative integer; strictly rejects bools, fractional floats (e.g. 0.5), NaN, negatives."""
+    if isinstance(raw, bool) or raw is None:
+        return None
+    if isinstance(raw, int):
+        return raw if raw >= 0 else None
+    if isinstance(raw, float):
+        if not math.isfinite(raw) or not raw.is_integer() or raw < 0:
+            return None
+        return int(raw)
+    if isinstance(raw, str):
+        s = raw.strip()
+        if not s or not s.isdigit():
+            return None
+        return int(s)
+    return None
+
+
 def parse_klink_rdb_summary(rdb_summary: Any, *, max_items: int = 200) -> dict[str, Any]:
     """Fallback parser when only klink's JSON rdb_summary is available (e.g. unit tests).
 
-    Strictly requires verifiable violation count evidence (an explicit numeric total field or
-    non-empty categories/items) — an empty `{}` summary NEVER passes as 0 violations!
+    Strictly requires verifiable integer violation count evidence — rejects empty `{}`,
+    fractional totals (e.g. `0.5`), and category dicts missing explicit `count`!
     """
     if not isinstance(rdb_summary, dict) or not rdb_summary:
         return {"ok": False, "error": "rdb_summary 为空，缺少可核对的违例计数", "total_violations": 0, "categories": [], "items": [], "clusters": []}
 
     explicit_total: Optional[int] = None
     for tkey in ("total_items", "total_violations", "total", "item_count", "violation_count", "count"):
-        raw_val = rdb_summary.get(tkey)
-        if raw_val is not None and not isinstance(raw_val, bool):
-            try:
-                parsed_n = int(raw_val)
-            except (TypeError, ValueError):
-                return {"ok": False, "error": "rdb_summary.%s 不是有效整数" % tkey, "total_violations": 0, "categories": [], "items": [], "clusters": []}
-            if parsed_n < 0:
-                return {"ok": False, "error": "rdb_summary.%s 不能为负数" % tkey, "total_violations": 0, "categories": [], "items": [], "clusters": []}
+        if tkey in rdb_summary and rdb_summary.get(tkey) is not None:
+            parsed_n = _parse_strict_nonneg_int(rdb_summary.get(tkey))
+            if parsed_n is None:
+                return {
+                    "ok": False,
+                    "error": "rdb_summary.%s 不是有效的非负整数（%r）" % (tkey, rdb_summary.get(tkey)),
+                    "total_violations": 0,
+                    "categories": [],
+                    "items": [],
+                    "clusters": [],
+                }
             explicit_total = parsed_n
             break
 
-    cats_raw = rdb_summary.get("categories") or []
-    items_raw = rdb_summary.get("items") or []
-    has_nonempty_evidence = (isinstance(cats_raw, list) and len(cats_raw) > 0) or (isinstance(items_raw, list) and len(items_raw) > 0)
-    if explicit_total is None and not has_nonempty_evidence:
+    cats_raw = rdb_summary.get("categories")
+    items_raw = rdb_summary.get("items")
+    cats_list = cats_raw if isinstance(cats_raw, list) else []
+    items_list = items_raw if isinstance(items_raw, list) else []
+
+    cat_desc_map: dict[str, str] = {}
+    categories_out: list[dict[str, Any]] = []
+    valid_cat_counts = 0
+    missing_cat_counts = 0
+    for c in cats_list:
+        if not isinstance(c, dict):
+            missing_cat_counts += 1
+            continue
+        name = str(c.get("name") or "")
+        desc = str(c.get("description") or "")
+        cat_desc_map[name] = desc
+        if "count" not in c or c.get("count") is None:
+            missing_cat_counts += 1
+            continue
+        cnt = _parse_strict_nonneg_int(c.get("count"))
+        if cnt is None:
+            return {
+                "ok": False,
+                "error": "rdb_summary 分类 '%s' 的 count 不是有效的非负整数（%r）" % (name, c.get("count")),
+                "total_violations": 0,
+                "categories": [],
+                "items": [],
+                "clusters": [],
+            }
+        valid_cat_counts += 1
+        if cnt > 0:
+            categories_out.append({"name": name, "description": desc, "count": cnt})
+
+    if missing_cat_counts > 0 and (explicit_total is None or explicit_total == 0):
         return {
             "ok": False,
-            "error": "rdb_summary 缺少明确违例总数（total_items/total_violations/total）且无分类/明细，无法确认 0 违例",
+            "error": "rdb_summary 中有 %d 个分类缺少有效 count 字段，无法确认 0 违例" % missing_cat_counts,
             "total_violations": 0,
             "categories": [],
             "items": [],
             "clusters": [],
         }
 
-    cat_desc_map: dict[str, str] = {}
-    categories_out: list[dict[str, Any]] = []
-    for c in cats_raw:
-        if isinstance(c, dict):
-            name = str(c.get("name") or "")
-            desc = str(c.get("description") or "")
-            cnt = int(c.get("count") or 0)
-            cat_desc_map[name] = desc
-            if cnt > 0:
-                categories_out.append({"name": name, "description": desc, "count": cnt})
+    if explicit_total is None and valid_cat_counts == 0 and len(items_list) == 0:
+        return {
+            "ok": False,
+            "error": "rdb_summary 缺少明确违例总数（total_items/total_violations/total）且无有效分类/明细，无法确认 0 违例",
+            "total_violations": 0,
+            "categories": [],
+            "items": [],
+            "clusters": [],
+        }
 
     total = explicit_total if explicit_total is not None else 0
     if total == 0 and categories_out:
         total = sum(int(c["count"]) for c in categories_out)
-    if total == 0 and isinstance(items_raw, list) and len(items_raw) > 0:
-        total = len(items_raw)
+    if total == 0 and len(items_list) > 0:
+        total = len(items_list)
 
     items: list[dict[str, Any]] = []
     for idx, raw in enumerate((rdb_summary.get("items") or [])[:max_items]):

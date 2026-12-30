@@ -786,25 +786,43 @@ class AcpAgentServer:
         ok = bool(res.get("ok")) and done == steps
 
         if ok:
-            if tracked_entry is not None:
-                tracked_entry["reverted"] = True
-            elif active_turns and not turn_id:
-                active_turns[-1]["reverted"] = True
-            # Only attribute negative learning feedback when stack-top transaction ownership was verified!
             if stack_verified:
+                if tracked_entry is not None:
+                    tracked_entry["reverted"] = True
+                elif active_turns and not turn_id:
+                    active_turns[-1]["reverted"] = True
                 try:
                     self.memory.mark_last_episode_undone(self.store.project_id, turn_id=turn_id)
                 except Exception:
                     pass
+                self._send_result(
+                    req_id,
+                    {
+                        "ok": True,
+                        "status": "completed",
+                        "undone": done,
+                        "requested": steps,
+                        "turnId": turn_id,
+                        "stackVerified": True,
+                        "turnReverted": True,
+                    },
+                )
+                return
+
+            # Force-undo executed without verifiable stack-top ownership:
+            # Report actual popped steps honestly, but NEVER claim this turn was reverted or unblock earlier turns!
             self._send_result(
                 req_id,
                 {
                     "ok": True,
-                    "status": "completed",
+                    "status": "forced_unverified",
                     "undone": done,
                     "requested": steps,
                     "turnId": turn_id,
-                    "stackVerified": stack_verified,
+                    "stackVerified": False,
+                    "turnReverted": False,
+                    "warning": "已按手工确认从撤销栈执行 %d 步撤销，但宿主未提供可核验的事务标签，无法确认所撤步骤属于本轮；未将本轮标为已撤回，请核对画布。"
+                    % done,
                 },
             )
             return

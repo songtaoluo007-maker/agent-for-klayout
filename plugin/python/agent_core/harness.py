@@ -328,10 +328,9 @@ class AgentHarness:
             except (TypeError, ValueError):
                 pass
 
-        # Restore cross-turn DRC cache bound to (project_id, layout_path, revision)
-        from .session_store import normalize_layout_path
-
-        doc_cache_key = normalize_layout_path(ctx.layout_path or self.store.layout_path)
+        # Restore cross-turn DRC cache strictly bound to unique document identity (`project_id`,
+        # which isolates BOTH saved GDS paths AND distinct unsaved tabs!), revision, and active cell.
+        doc_cache_key = self.store.project_id
         revs = self._session_state.setdefault("revisions", {})
         cur_rev = int(revs.get(doc_cache_key) or 0)
         drc_cache_map = self._session_state.setdefault("drc_cache", {})
@@ -339,11 +338,14 @@ class AgentHarness:
         if isinstance(cached_drc, dict):
             if cached_drc.get("code"):
                 ctx.last_drc_code = str(cached_drc.get("code") or "")
-            if cached_drc.get("report") and int(cached_drc.get("revision") or 0) == cur_rev:
+            cached_cell = str(cached_drc.get("cell") or "")
+            cur_cell = str(ctx.active_cell or "")
+            cell_matches = (not cached_cell) or (not cur_cell) or (cached_cell == cur_cell)
+            if cached_drc.get("report") and int(cached_drc.get("revision") or 0) == cur_rev and cell_matches:
                 ctx.last_drc_report = cached_drc.get("report")
                 ctx.drc_repair_history = list(cached_drc.get("history") or [])
             else:
-                # Document was edited since cached DRC; preserve script for re-run, do not feed stale clusters
+                # Document was edited or cell changed since cached DRC; preserve script for re-run, do not feed stale clusters
                 ctx.last_drc_report = None
 
         # v4/v5 Three-Domain Glass-Box Memory + Automatic .lyp/.lyt/.drc Tech Ingest
@@ -745,10 +747,11 @@ class AgentHarness:
                     }
                     _recompute_checkpoint_verification(checkpoint)
 
-                # Persist latest DRC report & code in session_state bound to (doc, cur_rev)
+                # Persist latest DRC report & code in session_state strictly bound to (project_id, cur_rev, cell)
                 if tool_def.name in ("drc_run", "drc_apply_fix") and ctx.last_drc_report is not None:
                     drc_cache_map[doc_cache_key] = {
                         "revision": cur_rev,
+                        "cell": str(ctx.active_cell or ""),
                         "code": ctx.last_drc_code,
                         "report": ctx.last_drc_report,
                         "history": list(ctx.drc_repair_history),

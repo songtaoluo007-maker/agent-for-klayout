@@ -1249,9 +1249,14 @@ def test_r2_undo_pauses_when_host_omits_undo_label_and_supports_explicit_force(t
     assert eps[-1]["undone"] is False
 
     # 2. Explicit user confirmation (`force=True`) executes undo cleanly WITHOUT attributing negative feedback
+    #    AND without falsely claiming Turn B itself was reverted!
     srv._handle_revert_turn(2, {"turnId": "turn_B", "steps": 1, "layoutPath": str(gds), "force": True})
     r2 = replies[-1]
-    assert r2["ok"] is True and r2["undone"] == 1 and r2["stackVerified"] is False
+    assert r2["ok"] is True and r2["undone"] == 1
+    assert r2["status"] == "forced_unverified"
+    assert r2["stackVerified"] is False
+    assert r2["turnReverted"] is False
+    assert srv._turn_undo_stack[srv.store.project_id][0]["reverted"] is False
     eps2 = srv.memory.load_recent_episodes(srv.store.project_id, limit=10)
     assert eps2[-1]["undone"] is False
 
@@ -1637,4 +1642,219 @@ def test_r2_dock_two_unsaved_views_isolated_even_with_identical_cell_names(tmp_p
     srv._bind_layout({"layoutPath": s1_top["file"], "docId": s1_top["doc_id"]})
     assert srv.store.project_id == pid_1_top
     assert len(srv.store.load_records()) == 1
+
+
+# ---------------------------------------------------------------------------
+# Round-3 Combinatorial Red-Team Remediation Regression Suite (v0.5.4)
+# Covers all 3 edge cases from `docs/red-team-retest-v0.5.3.md`
+# ---------------------------------------------------------------------------
+
+
+def test_r3_unsaved_documents_isolate_drc_cache_bidirectionally(tmp_path):
+    """Two unsaved docs A (1 viol) & B (0 viol), both cell TOP: DRC cache MUST NEVER bleed A<->B."""
+    active_doc = {"id": "A"}
+    drc_calls: list[str] = []
+    rdb_viol = """<?xml version="1.0" encoding="utf-8"?>
+<report-database>
+  <categories><category><name>M3.S</name><description>Min space 0.03 um</description></category></categories>
+  <cells><cell><name>TOP</name></cell></cells>
+  <items>
+    <item><category>M3.S</category><cell>TOP</cell><values><value>edge-pair: (0,0;0,10)/(0.02,0;0.02,10)</value></values></item>
+  </items>
+</report-database>"""
+
+    def fake_klink(method: str, params=None, timeout: float = 20.0):
+        params = params or {}
+        if method == "layout.info":
+            return {"has_view": True, "file": "", "cell": "TOP", "dbu": 0.001, "layers": ["3/0"]}
+        if method == "drc.run":
+            drc_calls.append(active_doc["id"])
+            if active_doc["id"] == "A":
+                out_p = Path(params.get("output_rdb") or (tmp_path / "a.lyrdb"))
+                out_p.write_text(rdb_viol, encoding="utf-8")
+                return {"ok": True, "output_rdb": str(out_p)}
+            return {"ok": True, "rdb_summary": {"total_items": 0, "categories": []}}
+        if method == "shape.query":
+            if active_doc["id"] == "A":
+                return {
+                    "shapes": [
+                        {"type": "box", "bbox_dbu": [-1000, 0, 0, 10000]},
+                        {"type": "box", "bbox_dbu": [20, 0, 1020, 10000]},
+                    ],
+                    "truncated": False,
+                }
+            return {"shapes": [{"type": "box", "bbox_dbu": [-1000, 0, 1020, 10000]}], "truncated": False}
+        return {"ok": True}
+
+    reg = build_default_registry()
+    shared_state: dict[str, Any] = {}
+    store_a = SessionStore("", root=tmp_path / "mem", doc_id="unsaved_ly_docA")
+    store_b = SessionStore("", root=tmp_path / "mem", doc_id="unsaved_ly_docB")
+    assert store_a.project_id != store_b.project_id
+
+    # Step 1: Unsaved A runs DRC -> 1 violation cached strictly under A
+    active_doc["id"] = "A"
+    h1 = AgentHarness(
+        provider=_ScriptedProvider(
+            [
+                ProviderTurn(tool_calls=[_tc("a1", "drc_run", {"code": "input(3,0).space(0.03.um).output('M3.S')", "output_rdb": str(tmp_path / "a1.lyrdb")})]),
+                ProviderTurn(content="A 检出 1 处违规"),
+            ]
+        ),
+        registry=reg,
+        store=store_a,
+        klink_call=fake_klink,
+        emit_update=lambda _u: None,
+        request_permission=lambda _p: "allow-once",
+        session_state=shared_state,
+    )
+    h1.run_turn("检查 A", access_mode="local")
+    assert drc_calls == ["A"]
+
+    # Step 2: Switch to Unsaved B, request drc_repair_plan directly -> MUST NOT receive A's candidates!
+    active_doc["id"] = "B"
+    updates_b: list[dict[str, Any]] = []
+    h2 = AgentHarness(
+        provider=_ScriptedProvider(
+            [
+                ProviderTurn(tool_calls=[_tc("b_plan", "drc_repair_plan", {"cluster_id": "C01"})]),
+                ProviderTurn(content="B 尚未运行 DRC"),
+            ]
+        ),
+        registry=reg,
+        store=store_b,
+        klink_call=fake_klink,
+        emit_update=lambda u: updates_b.append(u),
+        request_permission=lambda _p: "allow-once",
+        session_state=shared_state,
+    )
+    h2.run_turn("给 B 生成修复计划", access_mode="local")
+    b_plan_ev = [u for u in updates_b if u.get("toolCallId") == "b_plan" and u.get("status") in ("completed", "failed")]
+    assert b_plan_ev and b_plan_ev[-1]["status"] == "failed", f"Doc B leaked Doc A's DRC candidates: {b_plan_ev}"
+    assert drc_calls == ["A"]  # Did not even run A's script on B
+
+    # Step 3: Unsaved B runs DRC -> 0 violations (updates ONLY B's cache!)
+    h3 = AgentHarness(
+        provider=_ScriptedProvider(
+            [
+                ProviderTurn(tool_calls=[_tc("b1", "drc_run", {"code": "input(3,0).space(0.03.um).output('M3.S')"})]),
+                ProviderTurn(content="B 通过"),
+            ]
+        ),
+        registry=reg,
+        store=store_b,
+        klink_call=fake_klink,
+        emit_update=lambda _u: None,
+        request_permission=lambda _p: "allow-once",
+        session_state=shared_state,
+    )
+    h3.run_turn("检查 B", access_mode="local")
+    assert drc_calls == ["A", "B"]
+
+    # Step 4: Switch BACK to Unsaved A, request drc_repair_plan -> MUST restore A's candidates intact!
+    active_doc["id"] = "A"
+    updates_a2: list[dict[str, Any]] = []
+    h4 = AgentHarness(
+        provider=_ScriptedProvider(
+            [
+                ProviderTurn(tool_calls=[_tc("a_plan", "drc_repair_plan", {"cluster_id": "C01"})]),
+                ProviderTurn(content="A 恢复修复候选"),
+            ]
+        ),
+        registry=reg,
+        store=store_a,
+        klink_call=fake_klink,
+        emit_update=lambda u: updates_a2.append(u),
+        request_permission=lambda _p: "allow-once",
+        session_state=shared_state,
+    )
+    h4.run_turn("切回 A 生成修复计划", access_mode="local")
+    a_plan_ev = [u for u in updates_a2 if u.get("toolCallId") == "a_plan" and u.get("status") in ("completed", "failed")]
+    assert a_plan_ev and a_plan_ev[-1]["status"] == "completed", f"Doc A lost its DRC cache after Doc B ran DRC: {a_plan_ev}"
+    assert "C01" in json.dumps(a_plan_ev[-1], ensure_ascii=False)
+
+
+def test_r3_forced_undo_without_label_keeps_turn_unreverted_and_keeps_earlier_turn_blocked(tmp_path, monkeypatch):
+    gds = tmp_path / "ForceUnverified.gds"
+    gds.write_bytes(b"")
+    stack = ["TurnA", "TurnB", "ManualEdit"]
+
+    def fake_klink(method: str, params=None, timeout: float = 10.0):
+        if method == "layout.info":
+            return {"has_view": True, "file": str(gds), "cell": "TOP", "dbu": 0.001}
+        if method == "edit.status":
+            return {"has_undo": bool(stack), "has_redo": False}  # No undo_label
+        if method == "edit.undo":
+            before = {"has_undo": bool(stack), "has_redo": False}
+            if stack:
+                stack.pop()
+            after = {"has_undo": bool(stack), "has_redo": True}
+            return {"action": "undo", "before": before, "after": after}
+        return {}
+
+    monkeypatch.setenv("AGENT_CHANNEL_HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("AGENT_CHANNEL_SKIP_KLINK", raising=False)
+    import agent_core.acp_server as acp_mod
+
+    monkeypatch.setattr(acp_mod, "call_klink", fake_klink)
+    srv = AcpAgentServer()
+    srv.store = srv.store.rebind(str(gds))
+    srv._turn_undo_stack[srv.store.project_id] = [
+        {"turn_id": "turn_A", "layout_path": str(gds), "undo_steps": 1, "undo_top_label": "", "reverted": False},
+        {"turn_id": "turn_B", "layout_path": str(gds), "undo_steps": 1, "undo_top_label": "", "reverted": False},
+    ]
+    replies: list[dict[str, Any]] = []
+    srv._send_result = lambda rid, res: replies.append(res)  # type: ignore[method-assign]
+
+    # User explicitly confirms force undo of Turn B -> pops ManualEdit (1 step),
+    # MUST report forced_unverified, turnReverted=False, keep Turn B un-reverted, AND keep Turn A blocked!
+    srv._handle_revert_turn(1, {"turnId": "turn_B", "steps": 1, "layoutPath": str(gds), "force": True})
+    r1 = replies[-1]
+    assert r1["ok"] is True and r1["undone"] == 1
+    assert r1["status"] == "forced_unverified"
+    assert r1["stackVerified"] is False and r1["turnReverted"] is False
+    assert srv._turn_undo_stack[srv.store.project_id][1]["reverted"] is False
+
+    # Attempting to revert Turn A MUST STILL be blocked because Turn B was NOT verified reverted!
+    srv._handle_revert_turn(2, {"turnId": "turn_A", "steps": 1, "layoutPath": str(gds)})
+    r2 = replies[-1]
+    assert r2["ok"] is False and r2["status"] == "blocked_not_latest"
+
+
+def test_r3_malformed_drc_summaries_fractional_and_missing_category_count_fail_closed():
+    reg = build_default_registry()
+    drc_tool = reg.get("drc_run")
+    assert drc_tool is not None
+
+    def _run_summary(summary: dict[str, Any]):
+        ctx = ToolContext(
+            klink_call=lambda m, p=None, t=10.0: (
+                {"has_view": True, "cell": "TOP", "dbu": 0.001}
+                if m == "layout.info"
+                else {"ok": True, "rdb_summary": summary}
+            ),
+            active_cell="TOP",
+        )
+        return drc_tool.handler({"code": "input(1,0).space(2.um).output('Space')"}, ctx)
+
+    # 1. Category dict missing `count` -> MUST FAIL CLOSED (NEVER 0 violations!)
+    r_missing_cnt = _run_summary({"categories": [{"name": "Space"}]})
+    assert r_missing_cnt.ok is False and r_missing_cnt.verify_status == "failed"
+
+    # 2. Fractional total `0.5` -> MUST FAIL CLOSED (NEVER truncated to 0!)
+    r_frac = _run_summary({"total_items": 0.5})
+    assert r_frac.ok is False and r_frac.verify_status == "failed"
+
+    # 3. Fractional string `"0.5"` & contradictory total=0 with missing-count category -> FAIL CLOSED!
+    r_frac_str = _run_summary({"total_items": "0.5"})
+    assert r_frac_str.ok is False and r_frac_str.verify_status == "failed"
+    r_contra = _run_summary({"total_items": 0, "categories": [{"name": "Space"}]})
+    assert r_contra.ok is False and r_contra.verify_status == "failed"
+
+    # 4. Controls: explicit integer 0 passes; integer 1 reports DRC failed (1 violation)
+    r_zero = _run_summary({"total_items": 0, "categories": []})
+    assert r_zero.ok is True and r_zero.verify_status == "passed"
+    r_one = _run_summary({"total_items": 1, "categories": [{"name": "Space", "count": 1}]})
+    assert r_one.ok is True and r_one.verify_status == "failed"
+
 

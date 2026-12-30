@@ -476,7 +476,7 @@ def test_acp_stdio_diagnostics_and_team_pack_rpc_e2e(tmp_path: Path):
                     return msg
 
         init = rpc(1, "initialize", {"protocolVersion": 1})
-        assert init["result"]["agentInfo"]["version"] == "0.5.3"
+        assert init["result"]["agentInfo"]["version"] == "0.5.4"
 
         doc = rpc(2, "diagnostics/doctor", {"editMode": True, "probeNetwork": False})
         assert doc["result"]["ok"] is True
@@ -862,7 +862,7 @@ def test_render_transcript_markdown_and_lym_macro():
     assert "DRC 3 -> 0" in md
 
     lym = (REPO_ROOT / "plugin" / "pymacros" / "agent_channel.lym").read_text(encoding="utf-8")
-    assert "<version>0.5.3</version>" in lym
+    assert "<version>0.5.4</version>" in lym
     assert "QMessageBox.warning" in lym
 
 

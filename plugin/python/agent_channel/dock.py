@@ -153,7 +153,12 @@ def _pya_canvas_state() -> dict[str, Any]:
                 fn = qt_get(cv, "filename", "")
                 out["file"] = str(fn or "").strip()
                 if not out["file"]:
-                    out["doc_id"] = _resolve_unsaved_doc_id(view, cv)
+                    resolver = globals().get("_resolve_unsaved_doc_id")
+                    if callable(resolver):
+                        out["doc_id"] = str(resolver(view, cv) or "")
+                    else:
+                        ly_obj = qt_get(cv, "layout", None)
+                        out["doc_id"] = ("unsaved_ly_%x" % id(ly_obj)) if ly_obj is not None else ("unsaved_vw_%x" % id(view))
                 try:
                     cell_obj = qt_get(cv, "cell", None)
                     if cell_obj is not None:
@@ -166,7 +171,8 @@ def _pya_canvas_state() -> dict[str, Any]:
                     except Exception:
                         pass
         elif out["has_view"]:
-            out["doc_id"] = _resolve_unsaved_doc_id(view, None)
+            resolver = globals().get("_resolve_unsaved_doc_id")
+            out["doc_id"] = str(resolver(view, None) or "") if callable(resolver) else ("unsaved_vw_%x" % id(view))
     except Exception:
         pass
     return out
@@ -1544,12 +1550,14 @@ class AgentChannelWidget(pya.QWidget):
                     res = (msg or {}).get("result") or {}
                     undone = int(res.get("undone", 0) if res.get("undone") is not None else 0)
                     st = str(res.get("status") or ("completed" if res.get("ok") else "error"))
-                    if res.get("ok") and undone == req_steps and undone > 0:
+                    stack_verified = res.get("stackVerified", True) is not False
+                    turn_reverted = res.get("turnReverted", stack_verified) is not False
+                    if res.get("ok") and undone == req_steps and undone > 0 and stack_verified and turn_reverted and st != "forced_unverified":
                         b["reverted"] = True
                         b["stale_reason"] = ""
                         if i < len(self._row_widgets):
                             update_timeline_row(self._row_widgets[i], b, self._feed_width())
-                        # Re-enable the immediately preceding un-reverted checkpoint if it was only shadowed by this turn
+                        # Re-enable the immediately preceding un-reverted checkpoint ONLY when this turn's revert was verified
                         for prev_i in range(i - 1, -1, -1):
                             pb = self._blocks[prev_i]
                             if pb.get("kind") == "checkpoint" and not pb.get("reverted"):
@@ -1558,8 +1566,15 @@ class AgentChannelWidget(pya.QWidget):
                                     if prev_i < len(self._row_widgets):
                                         update_timeline_row(self._row_widgets[prev_i], pb, self._feed_width())
                                 break
-                        note = "（手工确认强行执行）" if (forced and res.get("stackVerified") is False) else ""
-                        self._append_block({"kind": "sys", "text": "已核实撤回本轮 %d 步版图改动%s" % (undone, note)})
+                        self._append_block({"kind": "sys", "text": "已核实撤回本轮 %d 步版图改动" % undone})
+                    elif res.get("ok") and undone == req_steps and undone > 0 and (st == "forced_unverified" or not stack_verified or not turn_reverted):
+                        # Forced undo on unverified stack: report actual steps honestly WITHOUT marking this card reverted
+                        # or re-enabling earlier cards (because the popped transaction may have been a manual edit!).
+                        warn_txt = str(
+                            res.get("warning")
+                            or ("已按手工确认执行 %d 步撤销，但无法核实所撤事务是否属于本轮（未标为已撤回，请核对画布）。" % undone)
+                        )
+                        self._append_block({"kind": "sys", "text": warn_txt})
                     elif st == "blocked_unverified_stack" and res.get("requiresConfirm") and not forced:
                         # Pause automatic undo when host cannot verify stack-top ownership; offer manual confirmation
                         confirmed = False
