@@ -132,6 +132,10 @@ def parse_rdb_value(raw_text: str) -> Optional[dict[str, Any]]:
             "kind": "edge_pair",
             "edge1_um": [[round(e1[0][0], 6), round(e1[0][1], 6)], [round(e1[1][0], 6), round(e1[1][1], 6)]],
             "edge2_um": [[round(e2[0][0], 6), round(e2[0][1], 6)], [round(e2[1][0], 6), round(e2[1][1], 6)]],
+            "edges": [
+                [round(e1[0][0], 6), round(e1[0][1], 6), round(e1[1][0], 6), round(e1[1][1], 6)],
+                [round(e2[0][0], 6), round(e2[0][1], 6), round(e2[1][0], 6), round(e2[1][1], 6)],
+            ],
             "bbox_um": bb,
             "center_um": [round((bb[0] + bb[2]) * 0.5, 6), round((bb[1] + bb[3]) * 0.5, 6)],
             "actual_dist_um": dist,
@@ -244,6 +248,17 @@ def parse_lyrdb_xml(xml_text: str, *, max_items: int = 500) -> dict[str, Any]:
     except ET.ParseError as exc:
         return {"ok": False, "error": "lyrdb XML 解析失败: %s" % exc, "total_violations": 0, "categories": [], "items": [], "clusters": []}
 
+    root_tag = str(root.tag or "").split("}")[-1].strip().lower()
+    if root_tag != "report-database":
+        return {
+            "ok": False,
+            "error": "lyrdb XML 根节点非法（%r，预期 report-database）" % root.tag,
+            "total_violations": 0,
+            "categories": [],
+            "items": [],
+            "clusters": [],
+        }
+
     cat_map: dict[str, dict[str, Any]] = {}
     _collect_categories(root, "", cat_map)
 
@@ -310,7 +325,7 @@ def parse_lyrdb_xml(xml_text: str, *, max_items: int = 500) -> dict[str, Any]:
 
     categories_out = [c for c in cat_map.values() if int(c.get("count") or 0) > 0]
     categories_out.sort(key=lambda c: (-int(c["count"]), c["name"]))
-    clusters = cluster_violations(items)
+    clusters, total_clusters, clusters_truncated = cluster_violations_with_meta(items)
     return {
         "ok": True,
         "description": (root.findtext("description") or "").strip(),
@@ -320,6 +335,8 @@ def parse_lyrdb_xml(xml_text: str, *, max_items: int = 500) -> dict[str, Any]:
         "categories": categories_out,
         "items": items,
         "clusters": clusters,
+        "total_clusters": total_clusters,
+        "clusters_truncated": clusters_truncated,
     }
 
 
@@ -367,8 +384,28 @@ def parse_klink_rdb_summary(rdb_summary: Any, *, max_items: int = 200) -> dict[s
     if not isinstance(rdb_summary, dict) or not rdb_summary:
         return {"ok": False, "error": "rdb_summary 为空，缺少可核对的违例计数", "total_violations": 0, "categories": [], "items": [], "clusters": []}
 
-    # 1. Fail closed on ANY explicit error reported inside the summary payload
-    for err_key in ("error", "items_error", "categories_error"):
+    # 1. Fail closed on ANY explicit error / exception / failure status inside the summary payload
+    if rdb_summary.get("ok") is False:
+        return {
+            "ok": False,
+            "error": "rdb_summary 明确返回 ok=false：%s" % str(rdb_summary.get("error") or rdb_summary.get("message") or ""),
+            "total_violations": 0,
+            "categories": [],
+            "items": [],
+            "clusters": [],
+        }
+    st_val = str(rdb_summary.get("status") or "").strip().lower()
+    if st_val in ("error", "failed", "exception", "incomplete"):
+        return {
+            "ok": False,
+            "incomplete": st_val == "incomplete",
+            "error": "rdb_summary 状态异常（status=%s）：%s" % (st_val, str(rdb_summary.get("error") or "")),
+            "total_violations": 0,
+            "categories": [],
+            "items": [],
+            "clusters": [],
+        }
+    for err_key in ("error", "items_error", "categories_error", "exception"):
         err_val = rdb_summary.get(err_key)
         if err_val:
             return {
@@ -380,7 +417,7 @@ def parse_klink_rdb_summary(rdb_summary: Any, *, max_items: int = 200) -> dict[s
                 "clusters": [],
             }
 
-    # 2. Strict non-negative integer total check
+    # 2. Strict non-negative integer check across ALL present total fields (never break on first key!)
     explicit_total: Optional[int] = None
     for tkey in ("total_items", "total_violations", "total", "item_count", "violation_count", "count"):
         if tkey in rdb_summary and rdb_summary.get(tkey) is not None:
@@ -394,10 +431,9 @@ def parse_klink_rdb_summary(rdb_summary: Any, *, max_items: int = 200) -> dict[s
                     "items": [],
                     "clusters": [],
                 }
-            explicit_total = parsed_n
-            break
+            explicit_total = parsed_n if explicit_total is None else max(explicit_total, parsed_n)
 
-    # Optional total report count cross-check (`rdb.num_items()`)
+    # Optional total report count cross-check (`rdb.num_items()`) across ALL present num_items keys
     rdb_num_items: Optional[int] = None
     for nkey in ("rdb_num_items", "num_items"):
         if nkey in rdb_summary and rdb_summary.get(nkey) is not None:
@@ -411,11 +447,29 @@ def parse_klink_rdb_summary(rdb_summary: Any, *, max_items: int = 200) -> dict[s
                     "items": [],
                     "clusters": [],
                 }
-            rdb_num_items = parsed_ni
-            break
+            rdb_num_items = parsed_ni if rdb_num_items is None else max(rdb_num_items, parsed_ni)
 
+    # Validate container types strictly: non-list `categories` or `items` MUST fail closed (never coerce to [])!
     cats_raw = rdb_summary.get("categories")
+    if "categories" in rdb_summary and cats_raw is not None and not isinstance(cats_raw, list):
+        return {
+            "ok": False,
+            "error": "rdb_summary.categories 格式非法（预期 list，实际 %s）" % type(cats_raw).__name__,
+            "total_violations": 0,
+            "categories": [],
+            "items": [],
+            "clusters": [],
+        }
     items_raw = rdb_summary.get("items")
+    if "items" in rdb_summary and items_raw is not None and not isinstance(items_raw, list):
+        return {
+            "ok": False,
+            "error": "rdb_summary.items 格式非法（预期 list，实际 %s）" % type(items_raw).__name__,
+            "total_violations": 0,
+            "categories": [],
+            "items": [],
+            "clusters": [],
+        }
     cats_list = cats_raw if isinstance(cats_raw, list) else []
     items_list = items_raw if isinstance(items_raw, list) else []
 
@@ -424,17 +478,27 @@ def parse_klink_rdb_summary(rdb_summary: Any, *, max_items: int = 200) -> dict[s
     valid_cat_counts = 0
     missing_cat_counts = 0
     branch_verified_flags: list[bool] = []
+    any_node_truncated = False
     top_cat_names: list[str] = []
 
     def _walk_cat(node: Any, prefix: str) -> tuple[Optional[dict[str, Any]], bool]:
-        nonlocal valid_cat_counts, missing_cat_counts
+        nonlocal valid_cat_counts, missing_cat_counts, any_node_truncated
         if not isinstance(node, dict):
-            missing_cat_counts += 1
-            return None, False
+            return (
+                {
+                    "ok": False,
+                    "error": "rdb_summary 分类节点格式非法（预期 dict，实际 %s）" % type(node).__name__,
+                    "total_violations": 0,
+                    "categories": [],
+                    "items": [],
+                    "clusters": [],
+                },
+                False,
+            )
         raw_name = str(node.get("name") or "").strip()
         full_name = ("%s.%s" % (prefix, raw_name)) if (prefix and raw_name) else (raw_name or prefix)
         desc = str(node.get("description") or "")
-        for err_key in ("error", "items_error", "categories_error"):
+        for err_key in ("error", "items_error", "categories_error", "exception"):
             if node.get(err_key):
                 return (
                     {
@@ -448,6 +512,26 @@ def parse_klink_rdb_summary(rdb_summary: Any, *, max_items: int = 200) -> dict[s
                     },
                     False,
                 )
+        if node.get("ok") is False:
+            return (
+                {
+                    "ok": False,
+                    "error": "rdb_summary 分类 '%s' 明确返回 ok=false" % (full_name or "未命名分类"),
+                    "total_violations": 0,
+                    "categories": [],
+                    "items": [],
+                    "clusters": [],
+                },
+                False,
+            )
+        node_trunc = bool(
+            node.get("truncated") is True
+            or node.get("items_truncated") is True
+            or node.get("categories_truncated") is True
+            or node.get("subcategories_truncated") is True
+        )
+        if node_trunc:
+            any_node_truncated = True
         if full_name:
             cat_desc_map[full_name] = desc
             if not prefix:
@@ -456,7 +540,20 @@ def parse_klink_rdb_summary(rdb_summary: Any, *, max_items: int = 200) -> dict[s
         sub_list = None
         has_explicit_sub_list = False
         for skey in ("sub_categories", "subcategories", "children"):
-            if skey in node and isinstance(node.get(skey), list):
+            if skey in node and node.get(skey) is not None:
+                if not isinstance(node.get(skey), list):
+                    return (
+                        {
+                            "ok": False,
+                            "error": "rdb_summary 分类 '%s' 的 %s 格式非法（预期 list，实际 %s）"
+                            % (full_name or "未命名分类", skey, type(node.get(skey)).__name__),
+                            "total_violations": 0,
+                            "categories": [],
+                            "items": [],
+                            "clusters": [],
+                        },
+                        False,
+                    )
                 has_explicit_sub_list = True
                 sub_list = node.get(skey)
                 break
@@ -485,7 +582,7 @@ def parse_klink_rdb_summary(rdb_summary: Any, *, max_items: int = 200) -> dict[s
             if cnt > 0:
                 categories_out.append({"name": full_name, "description": desc, "count": cnt})
 
-        branch_ok = has_explicit_sub_list and has_own_count
+        branch_ok = has_explicit_sub_list and has_own_count and (not node_trunc)
         if sub_list:
             for sub in sub_list:
                 err_res, sub_ok = _walk_cat(sub, full_name)
@@ -502,17 +599,25 @@ def parse_klink_rdb_summary(rdb_summary: Any, *, max_items: int = 200) -> dict[s
         branch_verified_flags.append(branch_ok)
 
     for raw_it in items_list:
-        if isinstance(raw_it, dict):
-            for err_key in ("error", "items_error", "categories_error"):
-                if raw_it.get(err_key):
-                    return {
-                        "ok": False,
-                        "error": "rdb_summary 明细项包含读取错误（%s）：%s" % (err_key, str(raw_it.get(err_key))),
-                        "total_violations": 0,
-                        "categories": [],
-                        "items": [],
-                        "clusters": [],
-                    }
+        if not isinstance(raw_it, dict):
+            return {
+                "ok": False,
+                "error": "rdb_summary 明细项格式非法（预期 dict，实际 %s）" % type(raw_it).__name__,
+                "total_violations": 0,
+                "categories": [],
+                "items": [],
+                "clusters": [],
+            }
+        for err_key in ("error", "items_error", "categories_error", "exception"):
+            if raw_it.get(err_key):
+                return {
+                    "ok": False,
+                    "error": "rdb_summary 明细项包含读取错误（%s）：%s" % (err_key, str(raw_it.get(err_key))),
+                    "total_violations": 0,
+                    "categories": [],
+                    "items": [],
+                    "clusters": [],
+                }
 
     if missing_cat_counts > 0 and (explicit_total is None or explicit_total == 0):
         return {
@@ -555,24 +660,58 @@ def parse_klink_rdb_summary(rdb_summary: Any, *, max_items: int = 200) -> dict[s
             "clusters": [],
         }
 
-    # 4. Guard against KLink 0.7.0 top-level-only summary dropping nested sub-category items:
-    #    - Only accept strict Python boolean `True` for `subcategories_checked` / `recursive_categories` (reject "false"!).
-    #    - Require EVERY declared category branch to have explicit sub-category coverage (not just one of many!).
-    #    - When total == 0 and categories are non-empty without verification -> fail closed as `incomplete`!
-    #    - When total > 0 and categories are non-empty without verification -> report `count_is_lower_bound=True`!
-    strict_subcats_flag = (rdb_summary.get("subcategories_checked") is True) or (
-        rdb_summary.get("recursive_categories") is True
+    # Explicit truncation flags in summary payload
+    items_truncated = bool(rdb_summary.get("items_truncated") is True)
+    summary_truncated = bool(
+        rdb_summary.get("truncated") is True
+        or rdb_summary.get("categories_truncated") is True
+        or rdb_summary.get("subcategories_truncated") is True
+        or any_node_truncated
     )
-    all_branches_verified = bool(branch_verified_flags) and all(branch_verified_flags)
-    subcats_verified = bool(strict_subcats_flag or (rdb_num_items is not None) or all_branches_verified)
-    if total == 0 and len(cats_list) > 0 and not subcats_verified:
+    if total == 0 and (items_truncated or summary_truncated):
         return {
             "ok": False,
             "incomplete": True,
             "unverified_subcategories": True,
             "count_complete": False,
             "count_is_lower_bound": False,
-            "error": "仅收到 KLink 顶层摘要且存在 0 计数父分类（%s），缺少完整 .lyrdb 或全部子分类递归/rdb.num_items() 交叉核对证据，无法排除子分类违规，拒绝判定为 0 违例。"
+            "error": "rdb_summary 存在截断标记（truncated/items_truncated/categories_truncated）且违例数为 0，无法确认 0 违例。",
+            "total_violations": 0,
+            "categories": [],
+            "items": [],
+            "clusters": [],
+        }
+
+    # 4. Guard against KLink 0.7.0 top-level-only summary dropping nested sub-category items:
+    #    - Only accept strict Python boolean `True` for `subcategories_checked` / `recursive_categories` (reject "false"!).
+    #    - Explicit `False` for `subcategories_checked` / `recursive_categories` marks subcategories unverified!
+    #    - Require EVERY declared category branch to have explicit sub-category coverage (not just one of many!).
+    #    - When total == 0 and categories are non-empty (or explicit False) without verification -> fail closed as `incomplete`!
+    #    - When total > 0 without verification (or truncated totals) -> report `count_is_lower_bound=True`!
+    explicit_subcats_false = (rdb_summary.get("subcategories_checked") is False) or (
+        rdb_summary.get("recursive_categories") is False
+    )
+    strict_subcats_flag = (rdb_summary.get("subcategories_checked") is True) or (
+        rdb_summary.get("recursive_categories") is True
+    )
+    all_branches_verified = bool(branch_verified_flags) and all(branch_verified_flags)
+    if explicit_subcats_false and rdb_num_items is None:
+        subcats_verified = False
+    else:
+        subcats_verified = bool(strict_subcats_flag or (rdb_num_items is not None) or all_branches_verified)
+    if summary_truncated and rdb_num_items is None:
+        subcats_verified = False
+    if items_truncated and explicit_total is None and rdb_num_items is None and valid_cat_counts == 0:
+        subcats_verified = False
+
+    if total == 0 and ((len(cats_list) > 0 and not subcats_verified) or (explicit_subcats_false and rdb_num_items is None)):
+        return {
+            "ok": False,
+            "incomplete": True,
+            "unverified_subcategories": True,
+            "count_complete": False,
+            "count_is_lower_bound": False,
+            "error": "仅收到 KLink 顶层摘要且存在 0 计数父分类或未核实子分类标记（%s），缺少完整 .lyrdb 或全部子分类递归/rdb.num_items() 交叉核对证据，无法排除子分类违规，拒绝判定为 0 违例。"
             % (", ".join(top_cat_names[:6]) or "未命名分类"),
             "total_violations": 0,
             "categories": [],
@@ -580,13 +719,18 @@ def parse_klink_rdb_summary(rdb_summary: Any, *, max_items: int = 200) -> dict[s
             "clusters": [],
         }
 
-    count_complete = bool(subcats_verified or len(cats_list) == 0)
-    count_is_lower_bound = bool(total > 0 and len(cats_list) > 0 and not subcats_verified)
+    items_only_truncated_lb = bool(items_truncated and explicit_total is None and rdb_num_items is None and valid_cat_counts == 0)
+    count_complete = bool(
+        (subcats_verified or len(cats_list) == 0)
+        and (not summary_truncated or rdb_num_items is not None)
+        and not items_only_truncated_lb
+        and missing_cat_counts == 0
+        and not (explicit_subcats_false and rdb_num_items is None)
+    )
+    count_is_lower_bound = bool(total > 0 and not count_complete)
 
     items: list[dict[str, Any]] = []
-    for idx, raw in enumerate((rdb_summary.get("items") or [])[:max_items]):
-        if not isinstance(raw, dict):
-            continue
+    for idx, raw in enumerate(items_list[:max_items]):
         cat_name = str(raw.get("category") or "")
         desc = cat_desc_map.get(cat_name, "")
         txt = str(raw.get("text") or raw.get("value") or "")
@@ -617,7 +761,8 @@ def parse_klink_rdb_summary(rdb_summary: Any, *, max_items: int = 200) -> dict[s
             rec["deficit_um"] = None
         items.append(rec)
 
-    clusters = cluster_violations(items)
+    clusters, total_clusters, clusters_truncated = cluster_violations_with_meta(items)
+    any_items_truncated = bool(items_truncated or len(items_list) > len(items))
     return {
         "ok": True,
         "description": "",
@@ -626,10 +771,12 @@ def parse_klink_rdb_summary(rdb_summary: Any, *, max_items: int = 200) -> dict[s
         "count_complete": count_complete,
         "count_is_lower_bound": count_is_lower_bound,
         "unverified_subcategories": not count_complete,
-        "truncated": bool(rdb_summary.get("items_truncated")),
+        "truncated": any_items_truncated,
         "categories": categories_out,
         "items": items,
         "clusters": clusters,
+        "total_clusters": total_clusters,
+        "clusters_truncated": clusters_truncated,
     }
 
 
@@ -646,17 +793,21 @@ def _merge_box(a: list[float], b: list[float]) -> list[float]:
     return [min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3])]
 
 
-def cluster_violations(
+def cluster_violations_with_meta(
     items: list[dict[str, Any]],
     *,
     cluster_radius_um: float = 5.0,
     context_pad_um: float = 8.0,
     max_clusters: int = 24,
-) -> list[dict[str, Any]]:
-    """Group nearby DRC items in the same cell into bounded repair clusters (EvoDRC-style)."""
+) -> tuple[list[dict[str, Any]], int, bool]:
+    """Group nearby DRC items in the same cell into bounded repair clusters (EvoDRC-style).
+
+    Returns `(capped_clusters, true_total_cluster_count, clusters_truncated)` so callers
+    never under-report cluster counts when more than `max_clusters` (24) separated clusters exist.
+    """
     geo_items = [it for it in items if isinstance(it.get("bbox_um"), list) and len(it["bbox_um"]) == 4]
     if not geo_items:
-        return []
+        return [], 0, False
 
     raw_clusters: list[dict[str, Any]] = []
     for it in geo_items:
@@ -679,8 +830,10 @@ def cluster_violations(
                 primary["items"].extend(other["items"])
 
     raw_clusters.sort(key=lambda c: (-len(c["items"]), c["cell"], c["bbox_um"][0], c["bbox_um"][1]))
+    true_total = len(raw_clusters)
+    cap = max(1, int(max_clusters))
     out: list[dict[str, Any]] = []
-    for cidx, cl in enumerate(raw_clusters[:max_clusters], start=1):
+    for cidx, cl in enumerate(raw_clusters[:cap], start=1):
         c_items = cl["items"]
         bb = [round(v, 4) for v in cl["bbox_um"]]
         win = [
@@ -714,4 +867,21 @@ def cluster_violations(
                 "sample_items": c_items[:5],
             }
         )
+    return out, true_total, true_total > len(out)
+
+
+def cluster_violations(
+    items: list[dict[str, Any]],
+    *,
+    cluster_radius_um: float = 5.0,
+    context_pad_um: float = 8.0,
+    max_clusters: int = 24,
+) -> list[dict[str, Any]]:
+    """Group nearby DRC items in the same cell into bounded repair clusters (EvoDRC-style)."""
+    out, _total, _trunc = cluster_violations_with_meta(
+        items,
+        cluster_radius_um=cluster_radius_um,
+        context_pad_um=context_pad_um,
+        max_clusters=max_clusters,
+    )
     return out

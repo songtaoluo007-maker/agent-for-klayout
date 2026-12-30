@@ -723,11 +723,13 @@ def update_timeline_row(row: dict[str, Any], block: dict[str, Any], max_width: i
         if total_clusters < shown_n:
             total_clusters = shown_n
         is_lb = bool(block.get("countIsLowerBound") or block.get("unverifiedSubcategories"))
+        clusters_lb = bool(block.get("clustersIsLowerBound") or is_lb)
         viol_str = ("至少 %d 项违例（总数待核实）" % total) if is_lb else ("%d 项违例" % total)
         if total_clusters > shown_n:
-            cluster_str = "共 %d 个违例簇，当前展示前 %d 个" % (total_clusters, shown_n)
+            cluster_prefix = ("至少 %d 个违例簇" % total_clusters) if clusters_lb else ("共 %d 个违例簇" % total_clusters)
+            cluster_str = "%s，当前展示前 %d 个" % (cluster_prefix, shown_n)
         else:
-            cluster_str = "聚为 %d 个可定位违例簇" % total_clusters
+            cluster_str = ("至少 %d 个可定位违例簇" % total_clusters) if clusters_lb else ("聚为 %d 个可定位违例簇" % total_clusters)
         row["head"].setText("⚠  DRC 检出 %s（%s）" % (viol_str, cluster_str))
         try:
             row["head"].setMaximumWidth(inner_w)

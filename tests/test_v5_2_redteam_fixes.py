@@ -3364,6 +3364,448 @@ def test_r6_drc_summary_node_errors_missing_node_count_and_drc_cluster_event_low
     assert len(drc_cards_12[-1]["clusters"]) == 8 and drc_cards_12[-1]["countIsLowerBound"] is False
 
 
+# ---------------------------------------------------------------------------
+# Round-7 Invariant-Complete Hardening Regression Suite (v0.5.8)
+# Covers all 4 subsystem invariant classes from Round-7 audit
+# ---------------------------------------------------------------------------
+
+
+def test_r7_clipped_drc_after_manual_edit_never_restamps_stale_full_report_and_refreshes_coords(tmp_path, monkeypatch):
+    """P1 Group 1: Manual edit + clipped/failed DRC must NEVER re-stamp old full-chip DRC coordinates."""
+    gds = tmp_path / "r7_clipped_drc.gds"
+    gds.write_bytes(b"")
+
+    def _rdb_at_x(x_um: float) -> str:
+        return (
+            '<?xml version="1.0" encoding="utf-8"?><report-database>'
+            '<categories><category><name>M3.S</name><description>Min space 0.03 um on 3/0</description></category></categories>'
+            '<cells><cell><name>TOP</name></cell></cells>'
+            f'<items><item><category>M3.S</category><cell>TOP</cell>'
+            f'<values><value>edge-pair: ({x_um},0;{x_um},10)/({x_um + 0.02},0;{x_um + 0.02},10)</value></values>'
+            '</item></items></report-database>'
+        )
+
+    state: dict[str, Any] = {
+        "gap_x": 0.0,  # moves from 0.0 -> 50.0 on manual edit!
+        "has_gap": True,
+        "edit_seq": 0,
+        "full_drc_calls": 0,
+        "clip_drc_calls": 0,
+        "fail_next_drc": False,
+    }
+
+    def _shapes_for_gap() -> list[list[int]]:
+        if not state["has_gap"]:
+            return [[-1000, 0, 1020, 10000]]
+        gx = int(round(state["gap_x"] * 1000))
+        return [[gx - 1000, 0, gx, 10000], [gx + 20, 0, gx + 1020, 10000]]
+
+    def fk(method: str, params=None, timeout: float = 20.0):
+        params = params or {}
+        if method == "layout.info":
+            return {"has_view": True, "file": str(gds), "cell": "TOP", "dbu": 0.001, "layers": ["3/0"]}
+        if method == "shape.query":
+            return {"shapes": [{"type": "box", "layer": "3/0", "bbox_dbu": b} for b in _shapes_for_gap()], "truncated": False}
+        if method == "instance.query":
+            if "parent" not in params:
+                raise KeyError("parent")
+            return {"parent": params["parent"], "instances": [], "truncated": False}
+        if method == "edit.status":
+            return {"has_undo": state["edit_seq"] > 0, "has_redo": False, "undo_label": f"ed_{state['edit_seq']}", "redo_label": ""}
+        if method == "drc.run":
+            code = str(params.get("code") or "")
+            is_clip = "clip(" in code
+            if state["fail_next_drc"]:
+                state["fail_next_drc"] = False
+                return {"ok": False, "error": "simulated drc failure"}
+            if is_clip:
+                state["clip_drc_calls"] += 1
+                # Local clip around x=0..10 sees 0 viol once gap moved to x=50!
+                return {"ok": True, "rdb_summary": {"total_items": 0, "categories": []}}
+            state["full_drc_calls"] += 1
+            if not state["has_gap"]:
+                return {"ok": True, "rdb_summary": {"total_items": 0, "categories": []}}
+            out_p = Path(params.get("output_rdb") or (tmp_path / f"r7_{state['full_drc_calls']}.lyrdb"))
+            out_p.write_text(_rdb_at_x(state["gap_x"]), encoding="utf-8")
+            return {"ok": True, "output_rdb": str(out_p)}
+        return {"ok": True}
+
+    monkeypatch.setenv("AGENT_CHANNEL_HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("AGENT_CHANNEL_SKIP_KLINK", raising=False)
+    reg = build_default_registry()
+    srv = AcpAgentServer()
+    srv.store = srv.store.rebind(str(gds))
+    shared = srv._session_drc_cache
+
+    def _run_seq(tool_list: list[dict[str, Any]], *, hook_round2=None):
+        evs: list[dict[str, Any]] = []
+
+        class _HP(_ScriptedProvider):
+            def __init__(self, t):
+                super().__init__(t)
+                self._r = 0
+
+            def stream_turn(self, messages, **kwargs):
+                self._r += 1
+                if self._r == 2 and hook_round2 is not None:
+                    hook_round2()
+                return super().stream_turn(messages, **kwargs)
+
+        h = AgentHarness(
+            provider=_HP([ProviderTurn(tool_calls=[t]) for t in tool_list] + [ProviderTurn(content="ok")]),
+            registry=reg,
+            store=srv.store,
+            klink_call=fk,
+            emit_update=lambda u: evs.append(u),
+            request_permission=lambda _p: "allow-once",
+            session_state=shared,
+        )
+        out = h.run_turn("seq", access_mode="local")
+        return evs, out
+
+    # 1. Full DRC at x=0 -> manual edit shifts gap to x=50 -> clipped local DRC at [0,0,10,10] -> SAME-TURN drc_repair_plan!
+    def _move_gap_to_50():
+        state["gap_x"] = 50.0
+        state["edit_seq"] += 1
+
+    _run_seq(
+        [
+            _tc("d_full", "drc_run", {"code": "input(3,0).space(0.03.um).output('M3.S')", "output_rdb": str(tmp_path / "f1.lyrdb")}),
+            _tc("d_clip", "drc_run", {"code": "input(3,0).space(0.03.um).output('M3.S')", "clip_bbox_um": [0.0, 0.0, 10.0, 10.0]}),
+            _tc("p_same", "drc_repair_plan", {"cluster_id": "C01"}),
+        ],
+        hook_round2=_move_gap_to_50,
+    )
+    assert state["clip_drc_calls"] == 1
+    assert state["full_drc_calls"] == 2  # Auto-refreshed full DRC instead of serving stale x=0 coords!
+    cached_rep = shared["drc_cache"][srv.store.project_id]["report"]
+    assert cached_rep is not None and abs(float(cached_rep["clusters"][0]["bbox_um"][0]) - 50.0) < 0.05
+
+    # 2. Next turn: manual edit shifts gap to x=80 -> explicit Ruby `clip(...)` in code -> next-turn drc_repair_plan MUST refresh to x=80!
+    state["gap_x"] = 80.0
+    state["edit_seq"] += 1
+    _run_seq([_tc("d_ruby_clip", "drc_run", {"code": "clip(0.um, 0.um, 10.um, 10.um)\ninput(3,0).space(0.03.um).output('M3.S')"})])
+    assert state["clip_drc_calls"] == 2
+    _run_seq([_tc("p_next", "drc_repair_plan", {"cluster_id": "C01"})])
+    assert state["full_drc_calls"] == 3
+    cached_rep2 = shared["drc_cache"][srv.store.project_id]["report"]
+    assert cached_rep2 is not None and abs(float(cached_rep2["clusters"][0]["bbox_um"][0]) - 80.0) < 0.05
+
+    # 3. Manual edit shifts gap to x=120 -> failed drc_run -> drc_repair_plan MUST NOT trust old x=80 report!
+    state["gap_x"] = 120.0
+    state["edit_seq"] += 1
+    state["fail_next_drc"] = True
+    _run_seq([_tc("d_fail", "drc_run", {"code": "input(3,0).space(0.03.um).output('M3.S')"})])
+    _run_seq([_tc("p_after_fail", "drc_repair_plan", {"cluster_id": "C01"})])
+    assert state["full_drc_calls"] == 4
+    cached_rep3 = shared["drc_cache"][srv.store.project_id]["report"]
+    assert cached_rep3 is not None and abs(float(cached_rep3["clusters"][0]["bbox_um"][0]) - 120.0) < 0.05
+
+
+def test_r7_exact_polygon_hole_path_and_tight_tolerance_hierarchy_ownership_guard():
+    """P1 Group 2: L-shape polygon, donut hole, bent path, 30nm bystander, corner-kiss, and cross-layer flat shapes must NOT mask SUB."""
+    reg = build_default_registry()
+    plan_tool = reg.get("drc_repair_plan")
+    assert plan_tool is not None
+
+    cluster_sub = {
+        "cluster_id": "C01",
+        "cell": "TOP",
+        "primary_kind": "min_space",
+        "layers": ["3/0"],
+        "categories": ["M3.S"],
+        "bbox_um": [4.00, 4.0, 4.02, 8.0],
+        "context_window_um": [-4.0, -4.0, 12.02, 16.0],
+        "worst_actual_um": 0.02,
+        "required_um": 0.03,
+        "count": 1,
+        "sample_items": [
+            {
+                "geometry": {
+                    "kind": "edge_pair",
+                    "edges": [[4.00, 4.0, 4.00, 8.0], [4.02, 4.0, 4.02, 8.0]],
+                }
+            }
+        ],
+    }
+
+    def _run_plan_with_top_shapes(top_shapes: list[dict[str, Any]], *, cluster: dict[str, Any] = cluster_sub, drc_code: str = ""):
+        def fk(method: str, params=None, timeout: float = 10.0):
+            params = params or {}
+            if method == "layout.info":
+                return {"has_view": True, "cell": "TOP", "dbu": 0.001, "layers": ["1/0", "3/0"]}
+            if method == "shape.query":
+                return {"shapes": top_shapes, "truncated": False}
+            if method == "instance.query":
+                if "parent" not in params:
+                    raise KeyError("parent")
+                return {"parent": "TOP", "instances": [{"child": "SUB_CELL", "bbox_dbu": [3000, 3000, 5020, 9000]}], "truncated": False}
+            return {"ok": True}
+
+        ctx = ToolContext(klink_call=fk, active_cell="TOP", dbu=0.001)
+        ctx.last_drc_code = drc_code
+        ctx.last_drc_report = {"total_violations": 1, "clusters": [cluster], "categories": []}
+        return plan_tool.handler({"cluster_id": "C01"}, ctx)
+
+    # 1. Concave L-shape polygon on 3/0 whose AABB [0,0,10,10] encloses SUB's violation [4..4.02, 4..8]!
+    l_poly = {
+        "type": "polygon",
+        "layer": "3/0",
+        "bbox_dbu": [0, 0, 10000, 10000],
+        "points_dbu": [[0, 0], [10000, 0], [10000, 2000], [2000, 2000], [2000, 10000], [0, 10000]],
+    }
+    r_l = _run_plan_with_top_shapes([l_poly])
+    assert r_l.ok is False and "SUB_CELL" in r_l.ui_summary
+
+    # 2. Donut polygon with hole on 3/0 where SUB's violation sits inside the empty hole [2..9, 2..9]!
+    donut_poly = {
+        "type": "polygon",
+        "layer": "3/0",
+        "bbox_dbu": [0, 0, 11000, 11000],
+        "points_dbu": [[0, 0], [11000, 0], [11000, 11000], [0, 11000]],
+        "holes_dbu": [[[2000, 2000], [9000, 2000], [9000, 9000], [2000, 9000]]],
+    }
+    r_donut = _run_plan_with_top_shapes([donut_poly])
+    assert r_donut.ok is False and "SUB_CELL" in r_donut.ui_summary
+
+    # 3. Bent L-shaped path on 3/0 whose AABB covers [4..4.02, 4..8] while path runs along x=0 and y=10!
+    bent_path = {
+        "type": "path",
+        "layer": "3/0",
+        "bbox_dbu": [-500, 0, 10000, 10500],
+        "points_dbu": [[0, 0], [0, 10000], [10000, 10000]],
+        "width_dbu": 1000,
+    }
+    r_path = _run_plan_with_top_shapes([bent_path])
+    assert r_path.ok is False and "SUB_CELL" in r_path.ui_summary
+
+    # 4. Unrelated same-layer flat box only 30 nm away (x=4.05..5.05 vs violation x=4.00..4.02) — inside old 50 nm pad!
+    near_box = {"type": "box", "layer": "3/0", "bbox_dbu": [4050, 4000, 5050, 8000]}
+    r_near = _run_plan_with_top_shapes([near_box])
+    assert r_near.ok is False and "SUB_CELL" in r_near.ui_summary
+
+    # 5. Corner-kissing unrelated flat box touching ONLY (4.00, 8.0) top endpoint, NOT running along edge y=4..8!
+    corner_box = {"type": "box", "layer": "3/0", "bbox_dbu": [4000, 8000, 5000, 10000]}
+    r_corner = _run_plan_with_top_shapes([corner_box])
+    assert r_corner.ok is False and "SUB_CELL" in r_corner.ui_summary
+
+    # 6. Cross-layer 1/0 box right over violation when cluster["layers"]=[] and DRC code only checks input(3,0)!
+    cluster_no_ly = {**cluster_sub, "layers": []}
+    cross_box = {"type": "box", "layer": "1/0", "bbox_dbu": [3000, 3000, 6000, 9000]}
+    r_cross = _run_plan_with_top_shapes([cross_box], cluster=cluster_no_ly, drc_code="input(3,0).space(0.03.um).output('M3.S')")
+    assert r_cross.ok is False and "SUB_CELL" in r_cross.ui_summary
+
+    # 7. Control: Real flat 3/0 metal box genuinely forming the violation edge x=4.00, y=4..8 -> generates TOP plan!
+    real_flat = {"type": "box", "layer": "3/0", "bbox_dbu": [3000, 4000, 4000, 8000]}
+    r_ctrl = _run_plan_with_top_shapes([real_flat])
+    assert r_ctrl.ok is True and len(json.loads(r_ctrl.model_text)["candidates"]) >= 2
+
+
+def test_r7_lost_receipt_undo_and_redo_reconcile_truthfully_with_live_canvas(tmp_path, monkeypatch):
+    """P1 Group 3: Lost-receipt edit.redo & edit.undo timeouts must reconcile against live canvas instead of misreporting steps."""
+    gds = tmp_path / "r7_lost_receipt.gds"
+    gds.write_bytes(b"")
+    monkeypatch.setenv("AGENT_CHANNEL_HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("AGENT_CHANNEL_SKIP_KLINK", raising=False)
+    import agent_core.acp_server as acp_mod
+
+    reg = build_default_registry()
+
+    def _setup_ab_server(fault_ctl: dict[str, Any]):
+        st, base_fk, add_box, del_tag, native_undo, native_redo = _make_stateful_klink_env(gds)
+
+        def fk(method: str, params=None, timeout: float = 10.0):
+            if method == "edit.redo" and fault_ctl.get("redo_lost_receipt"):
+                fault_ctl["redo_lost_receipt"] = False
+                # KLayout ACTUALLY executes redo, then TCP response drops/times out!
+                native_redo()
+                raise TimeoutError("lost TCP receipt after redo succeeded")
+            if method == "edit.redo" and fault_ctl.get("redo_fail_before"):
+                fault_ctl["redo_fail_before"] = False
+                raise TimeoutError("timeout before redo executed")
+            if method == "edit.undo" and fault_ctl.get("undo_lost_receipt_on_call"):
+                fault_ctl["undo_call_n"] = fault_ctl.get("undo_call_n", 0) + 1
+                if fault_ctl["undo_call_n"] == fault_ctl["undo_lost_receipt_on_call"]:
+                    # KLayout ACTUALLY executes undo, then TCP response drops/times out!
+                    native_undo()
+                    raise TimeoutError("lost TCP receipt after undo succeeded")
+            if method == "shape.query" and fault_ctl.get("fail_shape_query_now"):
+                raise TimeoutError("shape.query also timed out")
+            return base_fk(method, params, timeout)
+
+        monkeypatch.setattr(acp_mod, "call_klink", fk)
+        srv = AcpAgentServer()
+        srv.store = srv.store.rebind(str(gds))
+        replies: list[dict[str, Any]] = []
+        srv._send_result = lambda rid, res: replies.append(res)  # type: ignore[method-assign]
+        return srv, st, fk, add_box, del_tag, replies
+
+    def _run_turn(srv, fk, tool_calls: list[dict[str, Any]]) -> dict[str, Any]:
+        cp = AgentHarness(
+            provider=_ScriptedProvider([ProviderTurn(tool_calls=[tc]) for tc in tool_calls] + [ProviderTurn(content="ok")]),
+            registry=reg,
+            store=srv.store,
+            klink_call=fk,
+            emit_update=lambda _u: None,
+            request_permission=lambda _p: "allow-once",
+            session_state=srv._session_drc_cache,
+        ).run_turn("draw", access_mode="local")["checkpoint"]
+        _push_checkpoint_to_server(srv, cp, gds)
+        return cp
+
+    # 3A: Mismatch detected -> edit.redo SUCCEEDS on KLayout, then TCP receipt drops!
+    #     Live readback MUST reconcile to restoredViaRedo=True, undone=0, blocked_transaction_mismatch!
+    ctl_a: dict[str, Any] = {}
+    srv_a, st_a, fk_a, add_a, del_a, rep_a = _setup_ab_server(ctl_a)
+    _run_turn(srv_a, fk_a, [_tc("a1", "draw_shapes", {"cell": "TOP", "layer": "3/0", "bbox_um": [0, 0, 5, 5]})])
+    cp_b_a = _run_turn(srv_a, fk_a, [_tc("b1", "draw_shapes", {"cell": "TOP", "layer": "3/0", "bbox_um": [10, 0, 15, 5]})])
+    del_a("S1")
+    add_a("REDRAW_A", 0.0, layer="3/0")
+    ctl_a["redo_lost_receipt"] = True
+    srv_a._handle_revert_turn(1, {"turnId": cp_b_a["turn_id"], "steps": 1, "layoutPath": str(gds)})
+    assert rep_a[-1]["ok"] is False and rep_a[-1]["status"] == "blocked_transaction_mismatch"
+    assert rep_a[-1]["undone"] == 0 and rep_a[-1]["restoredViaRedo"] is True and rep_a[-1]["receiptLostReconciled"] is True
+    assert [t for t, _, _ in st_a["shapes"]] == ["S2", "REDRAW_A"]
+
+    # 3B: Redo times out BEFORE executing on KLayout -> proven 0 effect (`undone=1, undoneConfirmed=True`)
+    ctl_b: dict[str, Any] = {}
+    srv_b, st_b, fk_b, add_b, del_b, rep_b = _setup_ab_server(ctl_b)
+    _run_turn(srv_b, fk_b, [_tc("a2", "draw_shapes", {"cell": "TOP", "layer": "3/0", "bbox_um": [0, 0, 5, 5]})])
+    cp_b_b = _run_turn(srv_b, fk_b, [_tc("b2", "draw_shapes", {"cell": "TOP", "layer": "3/0", "bbox_um": [10, 0, 15, 5]})])
+    del_b("S1")
+    add_b("REDRAW_A", 0.0, layer="3/0")
+    ctl_b["redo_fail_before"] = True
+    srv_b._handle_revert_turn(1, {"turnId": cp_b_b["turn_id"], "steps": 1, "layoutPath": str(gds)})
+    assert rep_b[-1]["status"] == "recovery_failed" and rep_b[-1]["undone"] == 1 and rep_b[-1]["undoneConfirmed"] is True
+    assert "恢复原状" not in str(rep_b[-1].get("error") or "")
+
+    # 3C: Redo times out AND subsequent shape.query ALSO times out -> canvasState="unknown", undoneConfirmed=False!
+    ctl_c: dict[str, Any] = {}
+    srv_c, st_c, fk_c, add_c, del_c, rep_c = _setup_ab_server(ctl_c)
+    _run_turn(srv_c, fk_c, [_tc("a3", "draw_shapes", {"cell": "TOP", "layer": "3/0", "bbox_um": [0, 0, 5, 5]})])
+    cp_b_c = _run_turn(srv_c, fk_c, [_tc("b3", "draw_shapes", {"cell": "TOP", "layer": "3/0", "bbox_um": [10, 0, 15, 5]})])
+    del_c("S1")
+    add_c("REDRAW_A", 0.0, layer="3/0")
+
+    def _fk_c_double_to(method: str, params=None, timeout: float = 10.0):
+        if method == "edit.redo":
+            ctl_c["fail_shape_query_now"] = True
+            raise TimeoutError("redo timeout + readback timeout")
+        return fk_c(method, params, timeout)
+
+    monkeypatch.setattr(acp_mod, "call_klink", _fk_c_double_to)
+    srv_c._handle_revert_turn(1, {"turnId": cp_b_c["turn_id"], "steps": 1, "layoutPath": str(gds)})
+    assert rep_c[-1]["status"] == "recovery_failed" and rep_c[-1]["undoneConfirmed"] is False and rep_c[-1]["canvasState"] == "unknown"
+    assert "步数未知" in str(rep_c[-1].get("error") or "")
+
+    # 3D: 2-step turn -> 2nd edit.undo SUCCEEDS on KLayout (canvas={}), then TCP receipt drops!
+    #     Live readback MUST reconcile undone == 2 (matching actual canvas!) instead of claiming 1/2!
+    ctl_d: dict[str, Any] = {"undo_lost_receipt_on_call": 2}
+    srv_d, st_d, fk_d, _add_d, _del_d, rep_d = _setup_ab_server(ctl_d)
+    cp_2d = _run_turn(
+        srv_d,
+        fk_d,
+        [
+            _tc("d1", "draw_shapes", {"cell": "TOP", "layer": "3/0", "bbox_um": [0, 0, 5, 5]}),
+            _tc("d2", "draw_shapes", {"cell": "TOP", "layer": "3/0", "bbox_um": [10, 0, 15, 5]}),
+        ],
+    )
+    srv_d._handle_revert_turn(1, {"turnId": cp_2d["turn_id"], "steps": 2, "layoutPath": str(gds)})
+    assert rep_d[-1]["ok"] is False and rep_d[-1]["status"] == "timeout"
+    assert rep_d[-1]["undone"] == 2 and rep_d[-1]["requested"] == 2 and rep_d[-1]["receiptLostReconciled"] is True
+    assert "2/2" in str(rep_d[-1].get("error") or "") and st_d["shapes"] == []
+
+    # 3E: Lost-receipt edit.undo pops WRONG transaction (`redraw A`) on reordered stack -> auto-redo STILL recovers!
+    ctl_e: dict[str, Any] = {"undo_lost_receipt_on_call": 1}
+    srv_e, st_e, fk_e, add_e, del_e, rep_e = _setup_ab_server(ctl_e)
+    _run_turn(srv_e, fk_e, [_tc("e1", "draw_shapes", {"cell": "TOP", "layer": "3/0", "bbox_um": [0, 0, 5, 5]})])
+    cp_b_e = _run_turn(srv_e, fk_e, [_tc("e2", "draw_shapes", {"cell": "TOP", "layer": "3/0", "bbox_um": [10, 0, 15, 5]})])
+    del_e("S1")
+    add_e("REDRAW_A", 0.0, layer="3/0")
+    srv_e._handle_revert_turn(1, {"turnId": cp_b_e["turn_id"], "steps": 1, "layoutPath": str(gds)})
+    assert rep_e[-1]["status"] == "blocked_transaction_mismatch" and rep_e[-1]["undone"] == 0 and rep_e[-1]["restoredViaRedo"] is True
+    assert [t for t, _, _ in st_e["shapes"]] == ["S2", "REDRAW_A"]
+
+
+def test_r7_over_24_clusters_true_total_and_exhaustive_rdb_summary_anomaly_guards(tmp_path):
+    """P2 Group 4: >24 separated clusters preserve exact total (30, not 24!) + strict synthetic anomaly guards."""
+    from agent_core.tools.rdb_parser import parse_klink_rdb_summary, parse_lyrdb_xml
+
+    reg = build_default_registry()
+    drc_tool = reg.get("drc_run")
+    assert drc_tool is not None
+
+    # 1. 30 separated clusters (each >25 um apart) in BOTH .lyrdb XML and KLink JSON summary!
+    xml_items = "\n".join(
+        f'<item><category>M3.S</category><cell>TOP</cell><values><value>edge-pair: ({i * 30},0;{i * 30},5)/({i * 30 + 0.02},0;{i * 30 + 0.02},5)</value></values></item>'
+        for i in range(30)
+    )
+    xml_30 = (
+        '<?xml version="1.0" encoding="utf-8"?><report-database>'
+        '<categories><category><name>M3.S</name><description>Min space 0.03 um</description></category></categories>'
+        '<cells><cell><name>TOP</name></cell></cells>'
+        f'<items>{xml_items}</items></report-database>'
+    )
+    p_xml = parse_lyrdb_xml(xml_30)
+    assert p_xml["ok"] is True and p_xml["total_violations"] == 30
+    assert p_xml["total_clusters"] == 30 and p_xml["clusters_truncated"] is True and len(p_xml["clusters"]) == 24
+
+    emitted_30: list[dict[str, Any]] = []
+    out_30 = tmp_path / "thirty.lyrdb"
+
+    def _fk_30(m, p=None, t=10.0):
+        if m == "layout.info":
+            return {"has_view": True, "cell": "TOP", "dbu": 0.001}
+        if m == "drc.run":
+            target = Path((p or {}).get("output_rdb") or out_30)
+            target.write_text(xml_30, encoding="utf-8")
+            return {"ok": True, "output_rdb": str(target)}
+        return {"ok": True}
+
+    r_30 = drc_tool.handler(
+        {"code": "input(3,0).space(0.03.um).output('M3.S')", "output_rdb": str(out_30)},
+        ToolContext(klink_call=_fk_30, active_cell="TOP", emit_update=lambda u: emitted_30.append(u)),
+    )
+    assert r_30.ok is True and r_30.verify_status == "failed"
+    d_30 = json.loads(r_30.model_text)
+    assert d_30["violations"] == 30 and d_30["cluster_count"] == 30 and d_30["total_clusters"] == 30
+    assert d_30["clusters_truncated"] is True and "共 30 个违例簇" in r_30.ui_summary
+    card_30 = [e for e in emitted_30 if e.get("sessionUpdate") == "drc_clusters"][-1]
+    assert card_30["totalViolations"] == 30 and card_30["totalClusters"] == 30 and card_30["shownClusters"] == 8
+
+    # 2. Non-report-database XML root MUST fail closed (never pass as 0 violations!)
+    assert parse_lyrdb_xml("<html><body>502 Bad Gateway</body></html>")["ok"] is False
+
+    # 3. Exhaustive synthetic JSON summary anomaly guards!
+    # 3a. Non-list categories / items / children
+    assert parse_klink_rdb_summary({"total_items": 0, "categories": {"name": "Metal", "count": 1}})["ok"] is False
+    assert parse_klink_rdb_summary({"total_items": 0, "categories": "Metal"})["ok"] is False
+    assert parse_klink_rdb_summary({"total_items": 0, "items": "corrupt"})["ok"] is False
+    assert parse_klink_rdb_summary({"total_items": 0, "categories": [{"name": "Metal", "count": 0, "children": {"name": "S", "count": 1}}]})["ok"] is False
+    assert parse_klink_rdb_summary({"total_items": 0, "categories": ["bad_entry"]})["ok"] is False
+    assert parse_klink_rdb_summary({"total_items": 0, "items": ["bad_item"]})["ok"] is False
+
+    # 3b. Conflicting multiple total fields (never break on first 0!)
+    p_conflict = parse_klink_rdb_summary({"total_items": 0, "total_violations": 2, "categories": []})
+    assert p_conflict["ok"] is True and p_conflict["total_violations"] == 2
+
+    # 3c. Explicit failure flags (`ok=False`, `status="error"`, `exception`)
+    assert parse_klink_rdb_summary({"ok": False, "total_items": 0, "categories": []})["ok"] is False
+    assert parse_klink_rdb_summary({"status": "error", "total_items": 0, "categories": []})["ok"] is False
+    assert parse_klink_rdb_summary({"exception": "boom", "total_items": 0, "categories": []})["ok"] is False
+
+    # 3d. Truncation flags with total == 0 MUST fail closed (`incomplete`)
+    assert parse_klink_rdb_summary({"total_items": 0, "categories": [], "truncated": True})["ok"] is False
+    assert parse_klink_rdb_summary({"total_items": 0, "categories": [], "items_truncated": True})["ok"] is False
+    assert parse_klink_rdb_summary({"total_items": 0, "categories": [], "categories_truncated": True})["ok"] is False
+    assert parse_klink_rdb_summary({"total_items": 0, "categories": [{"name": "M", "count": 0, "children": [], "subcategories_truncated": True}]})["ok"] is False
+
+    # 3e. Explicit `subcategories_checked: False` overrides `children: []` and refuses 0-pass!
+    p_exp_false = parse_klink_rdb_summary({"total_items": 0, "subcategories_checked": False, "categories": [{"name": "M", "count": 0, "children": []}]})
+    assert p_exp_false["ok"] is False and p_exp_false.get("incomplete") is True
+
+
+
 
 
 

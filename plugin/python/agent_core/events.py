@@ -233,6 +233,7 @@ def make_drc_clusters(
     total_clusters: Optional[int] = None,
     count_is_lower_bound: bool = False,
     unverified_subcategories: bool = False,
+    clusters_is_lower_bound: bool = False,
 ) -> dict:
     compact = []
     for c in (clusters or [])[:8]:
@@ -262,5 +263,6 @@ def make_drc_clusters(
         "shownClusters": len(compact),
         "countIsLowerBound": bool(count_is_lower_bound),
         "unverifiedSubcategories": bool(unverified_subcategories),
+        "clustersIsLowerBound": bool(clusters_is_lower_bound or count_is_lower_bound),
         "clusters": compact,
     }

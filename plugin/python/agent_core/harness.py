@@ -906,38 +906,66 @@ class AgentHarness:
                     _recompute_checkpoint_verification(checkpoint)
 
                 # Persist latest DRC report & code in session_state strictly bound to (project_id, cur_rev, cell, live geometry).
-                # IMPORTANT: ONLY re-stamp geometry/edit snapshots when DRC ACTUALLY ran (`drc_run`, `drc_apply_fix`, or
-                # `drc_repair_plan` auto-refresh producing a brand-new report object) — NEVER re-stamp an old report with a newer canvas!
-                if tool_def.name in ("drc_run", "drc_apply_fix", "drc_repair_plan") and ctx.last_drc_report is not None:
-                    drc_actually_ran = (
-                        tool_def.name in ("drc_run", "drc_apply_fix")
-                        or (ctx.last_drc_report is not report_before_tool)
-                        or (doc_cache_key not in drc_cache_map)
-                    )
-                    if drc_actually_ran:
-                        drc_fp = (
-                            capture_cell_geometry_fingerprint(self.klink_call, ctx.active_cell)
-                            if not os.environ.get("AGENT_CHANNEL_SKIP_KLINK")
-                            else {"available": False, "complete": False, "hash": ""}
+                # INVARIANT: ONLY stamp live `(geom_hash, edit_sig, revision)` when `ctx.last_drc_report` was ACTUALLY
+                # replaced by a brand-new FULL-CHIP DRC report object! Clipped local `drc_run`, failed `drc_run`,
+                # rolled-back `drc_apply_fix`, or cached `drc_repair_plan` MUST NEVER re-stamp an old report with a newer canvas!
+                if tool_def.name in ("drc_run", "drc_apply_fix", "drc_repair_plan"):
+                    if ctx.last_drc_report is None:
+                        if doc_cache_key in drc_cache_map and isinstance(drc_cache_map[doc_cache_key], dict):
+                            drc_cache_map[doc_cache_key]["report"] = None
+                            drc_cache_map[doc_cache_key]["stale"] = True
+                            if ctx.last_drc_code and not drc_cache_map[doc_cache_key].get("code"):
+                                drc_cache_map[doc_cache_key]["code"] = ctx.last_drc_code
+                        elif ctx.last_drc_code:
+                            drc_cache_map[doc_cache_key] = {
+                                "revision": cur_rev,
+                                "cell": str(ctx.active_cell or ""),
+                                "code": ctx.last_drc_code,
+                                "report": None,
+                                "history": list(ctx.drc_repair_history),
+                                "stale": True,
+                            }
+                    else:
+                        new_full_report = (ctx.last_drc_report is not report_before_tool) and not (
+                            tool_def.name == "drc_apply_fix" and int(res.writes or 0) == 0
                         )
-                        drc_esig = (
-                            read_edit_status_sig(self.klink_call)
-                            if not os.environ.get("AGENT_CHANNEL_SKIP_KLINK")
-                            else None
-                        )
-                        drc_cache_map[doc_cache_key] = {
-                            "revision": cur_rev,
-                            "cell": str(ctx.active_cell or ""),
-                            "code": ctx.last_drc_code,
-                            "report": ctx.last_drc_report,
-                            "history": list(ctx.drc_repair_history),
-                            "geom_hash": str(drc_fp.get("hash") or "") if (drc_fp.get("available") and drc_fp.get("complete")) else "",
-                            "geom_complete": bool(drc_fp.get("available") and drc_fp.get("complete")),
-                            "geom_available": bool(drc_fp.get("available")),
-                            "edit_sig": list(drc_esig) if drc_esig is not None else None,
-                        }
-                    elif isinstance(drc_cache_map.get(doc_cache_key), dict):
-                        drc_cache_map[doc_cache_key]["history"] = list(ctx.drc_repair_history)
+                        if new_full_report:
+                            drc_fp = (
+                                capture_cell_geometry_fingerprint(self.klink_call, ctx.active_cell)
+                                if not os.environ.get("AGENT_CHANNEL_SKIP_KLINK")
+                                else {"available": False, "complete": False, "hash": ""}
+                            )
+                            drc_esig = (
+                                read_edit_status_sig(self.klink_call)
+                                if not os.environ.get("AGENT_CHANNEL_SKIP_KLINK")
+                                else None
+                            )
+                            drc_cache_map[doc_cache_key] = {
+                                "revision": cur_rev,
+                                "cell": str(ctx.active_cell or ""),
+                                "code": ctx.last_drc_code,
+                                "report": ctx.last_drc_report,
+                                "history": list(ctx.drc_repair_history),
+                                "geom_hash": str(drc_fp.get("hash") or "") if (drc_fp.get("available") and drc_fp.get("complete")) else "",
+                                "geom_complete": bool(drc_fp.get("available") and drc_fp.get("complete")),
+                                "geom_available": bool(drc_fp.get("available")),
+                                "edit_sig": list(drc_esig) if drc_esig is not None else None,
+                            }
+                        else:
+                            cur_rec = drc_cache_map.get(doc_cache_key)
+                            if isinstance(cur_rec, dict):
+                                cur_rec["history"] = list(ctx.drc_repair_history)
+                                if cur_rec.get("report") and tool_def.name == "drc_run":
+                                    # Clipped or failed `drc_run` did NOT produce a new full-chip report:
+                                    # verify whether the cached full-chip report is already stale on the live canvas!
+                                    is_fr, live_fr = _check_drc_cache_fresh(cur_rec, ctx.active_cell)
+                                    if not is_fr:
+                                        ctx.last_drc_report = None
+                                        if not live_fr:
+                                            cur_rev += 1
+                                            revs[doc_cache_key] = cur_rev
+                                        cur_rec["report"] = None
+                                        cur_rec["stale"] = True
 
                 status = "completed" if res.ok else "failed"
                 if not is_meta_silent:

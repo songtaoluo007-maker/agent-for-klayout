@@ -274,10 +274,12 @@ def _handle_drc_run(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
 
     patched_code = _ensure_report_output_rdb(code)
     clip_bb = args.get("clip_bbox_um")
-    is_clipped = isinstance(clip_bb, (list, tuple)) and len(clip_bb) == 4
+    has_clip_arg = isinstance(clip_bb, (list, tuple)) and len(clip_bb) == 4
+    code_has_clip = bool(__import__("re").search(r"\bclip\s*\(", code))
+    is_clipped = bool(has_clip_arg or code_has_clip)
     exec_code = (
         _inject_local_clip(patched_code, [float(v) for v in clip_bb], pad_um=float(args.get("clip_pad_um", 20.0)))
-        if is_clipped
+        if has_clip_arg
         else patched_code
     )
     explicit_rdb = str(args.get("save_rdb_path") or "").strip()
@@ -377,10 +379,15 @@ def _handle_drc_run(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
 
     total_v = int(parsed.get("total_violations") or 0)
     clusters = parsed.get("clusters") or []
+    total_clusters = int(parsed.get("total_clusters") if parsed.get("total_clusters") is not None else len(clusters))
+    if total_clusters < len(clusters):
+        total_clusters = len(clusters)
     categories = parsed.get("categories") or []
     count_complete = parsed.get("count_complete", True) is not False
     count_is_lower_bound = bool(parsed.get("count_is_lower_bound", False))
     unverified_subcategories = bool(parsed.get("unverified_subcategories", not count_complete))
+    items_truncated = bool(parsed.get("truncated"))
+    clusters_is_lower_bound = bool(items_truncated or count_is_lower_bound)
 
     # Cache latest structured DRC report & full unclipped code in ToolContext for closed-loop DRC repair
     if not is_clipped:
@@ -389,12 +396,14 @@ def _handle_drc_run(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
             "total_violations": total_v,
             "categories": categories,
             "clusters": clusters,
+            "total_clusters": total_clusters,
             "items": parsed.get("items") or [],
             "count_complete": count_complete,
             "count_is_lower_bound": count_is_lower_bound,
             "unverified_subcategories": unverified_subcategories,
+            "clusters_is_lower_bound": clusters_is_lower_bound,
         }
-    elif not ctx.last_drc_code:
+    elif not ctx.last_drc_code and not code_has_clip:
         ctx.last_drc_code = patched_code
 
     # Highlight violation cluster bboxes on canvas (non-mutating view overlay)
@@ -418,9 +427,10 @@ def _handle_drc_run(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
                 make_drc_clusters(
                     total_v,
                     clusters[:8],
-                    total_clusters=len(clusters),
+                    total_clusters=total_clusters,
                     count_is_lower_bound=count_is_lower_bound,
                     unverified_subcategories=unverified_subcategories,
+                    clusters_is_lower_bound=clusters_is_lower_bound,
                 )
             )
         except Exception:
@@ -428,14 +438,22 @@ def _handle_drc_run(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
 
     status = "passed" if total_v == 0 else "failed"
     scope_tag = "（局部窗口）" if is_clipped else ""
+    shown_in_payload = clusters[:16]
+    cluster_desc = (
+        ("至少 %d 个违例簇" % total_clusters)
+        if clusters_is_lower_bound
+        else ("共 %d 个违例簇" % total_clusters)
+    )
+    if total_clusters > len(shown_in_payload) and shown_in_payload:
+        cluster_desc = "%s（当前返回前 %d 个）" % (cluster_desc, len(shown_in_payload))
     if total_v == 0:
         summary = "DRC%s 检查通过（0 违例）" % scope_tag
     elif count_is_lower_bound:
-        if clusters:
-            summary = "DRC%s 检出至少 %d 项违例（仅收到 KLink 顶层摘要，子分类未核实，总数待核实，聚为 %d 个违例簇；请查看完整 .lyrdb）" % (
+        if total_clusters > 0:
+            summary = "DRC%s 检出至少 %d 项违例（仅收到 KLink 顶层摘要，子分类未核实，总数待核实，%s；请查看完整 .lyrdb）" % (
                 scope_tag,
                 total_v,
-                len(clusters),
+                cluster_desc,
             )
         else:
             summary = "DRC%s 检出至少 %d 项违例（仅收到 KLink 顶层摘要，子分类未核实，总数待核实，请查看完整 .lyrdb）" % (
@@ -443,7 +461,7 @@ def _handle_drc_run(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
                 total_v,
             )
     else:
-        summary = "DRC%s 检出 %d 项违例（聚为 %d 个违例簇）" % (scope_tag, total_v, len(clusters))
+        summary = "DRC%s 检出 %d 项违例（%s）" % (scope_tag, total_v, cluster_desc)
     payload = {
         "ok": total_v == 0,
         "clipped": is_clipped,
@@ -452,7 +470,11 @@ def _handle_drc_run(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         "count_is_lower_bound": count_is_lower_bound,
         "unverified_subcategories": unverified_subcategories,
         "categories": categories[:20],
-        "cluster_count": len(clusters),
+        "cluster_count": total_clusters,
+        "total_clusters": total_clusters,
+        "returned_clusters": len(shown_in_payload),
+        "clusters_truncated": bool(total_clusters > len(shown_in_payload) or parsed.get("clusters_truncated")),
+        "clusters_is_lower_bound": clusters_is_lower_bound,
         "clusters": [
             {
                 "cluster_id": c["cluster_id"],
@@ -468,9 +490,9 @@ def _handle_drc_run(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
                 "max_deficit_um": c["max_deficit_um"],
                 "normal_vec": c["normal_vec"],
             }
-            for c in clusters[:16]
+            for c in shown_in_payload
         ],
-        "truncated": bool(parsed.get("truncated")),
+        "truncated": items_truncated,
         "stdout": str(res.get("stdout") or "")[:600] if isinstance(res, dict) else "",
     }
     return ToolResult.success(

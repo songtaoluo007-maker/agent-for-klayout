@@ -91,6 +91,322 @@ def _bbox_contains(outer: list[float], inner: list[float], tol: float = 1e-6) ->
     )
 
 
+def _point_to_seg_dist(px: float, py: float, x1: float, y1: float, x2: float, y2: float) -> float:
+    dx, dy = x2 - x1, y2 - y1
+    l2 = dx * dx + dy * dy
+    if l2 <= 1e-18:
+        return math.hypot(px - x1, py - y1)
+    t = max(0.0, min(1.0, ((px - x1) * dx + (py - y1) * dy) / l2))
+    return math.hypot(px - (x1 + t * dx), py - (y1 + t * dy))
+
+
+def _segments_intersect(a1: tuple[float, float], a2: tuple[float, float], b1: tuple[float, float], b2: tuple[float, float]) -> bool:
+    def _orient(p: tuple[float, float], q: tuple[float, float], r: tuple[float, float]) -> float:
+        return (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+
+    def _on_seg(p: tuple[float, float], q: tuple[float, float], r: tuple[float, float]) -> bool:
+        return (
+            min(p[0], r[0]) - 1e-9 <= q[0] <= max(p[0], r[0]) + 1e-9
+            and min(p[1], r[1]) - 1e-9 <= q[1] <= max(p[1], r[1]) + 1e-9
+        )
+
+    o1 = _orient(a1, a2, b1)
+    o2 = _orient(a1, a2, b2)
+    o3 = _orient(b1, b2, a1)
+    o4 = _orient(b1, b2, a2)
+    if (o1 > 1e-12 and o2 < -1e-12 or o1 < -1e-12 and o2 > 1e-12) and (
+        o3 > 1e-12 and o4 < -1e-12 or o3 < -1e-12 and o4 > 1e-12
+    ):
+        return True
+    if abs(o1) <= 1e-12 and _on_seg(a1, b1, a2):
+        return True
+    if abs(o2) <= 1e-12 and _on_seg(a1, b2, a2):
+        return True
+    if abs(o3) <= 1e-12 and _on_seg(b1, a1, b2):
+        return True
+    if abs(o4) <= 1e-12 and _on_seg(b1, a2, b2):
+        return True
+    return False
+
+
+def _seg_to_seg_dist(a1: tuple[float, float], a2: tuple[float, float], b1: tuple[float, float], b2: tuple[float, float]) -> float:
+    if _segments_intersect(a1, a2, b1, b2):
+        return 0.0
+    return min(
+        _point_to_seg_dist(a1[0], a1[1], b1[0], b1[1], b2[0], b2[1]),
+        _point_to_seg_dist(a2[0], a2[1], b1[0], b1[1], b2[0], b2[1]),
+        _point_to_seg_dist(b1[0], b1[1], a1[0], a1[1], a2[0], a2[1]),
+        _point_to_seg_dist(b2[0], b2[1], a1[0], a1[1], a2[0], a2[1]),
+    )
+
+
+def _point_in_ring(px: float, py: float, ring: list[tuple[float, float]], *, tol: float = 1e-9) -> bool:
+    """Ray-casting point-in-polygon (True if inside or within `tol` of boundary)."""
+    n = len(ring)
+    if n < 3:
+        return False
+    inside = False
+    for i in range(n):
+        x1, y1 = ring[i]
+        x2, y2 = ring[(i + 1) % n]
+        if _point_to_seg_dist(px, py, x1, y1, x2, y2) <= tol:
+            return True
+        if (y1 > py) != (y2 > py):
+            x_int = x1 + (py - y1) * (x2 - x1) / (y2 - y1)
+            if px < x_int:
+                inside = not inside
+    return inside
+
+
+def _point_in_polygon_with_holes(
+    px: float,
+    py: float,
+    hull: list[tuple[float, float]],
+    holes: list[list[tuple[float, float]]],
+    *,
+    tol: float = 1e-9,
+) -> bool:
+    if not _point_in_ring(px, py, hull, tol=tol):
+        return False
+    for h in holes:
+        if len(h) >= 3 and _point_in_ring(px, py, h, tol=-1e-9):
+            # Strictly inside hole (more than `tol` away from hole boundary) -> NOT in solid metal!
+            min_h = min(
+                _point_to_seg_dist(px, py, h[i][0], h[i][1], h[(i + 1) % len(h)][0], h[(i + 1) % len(h)][1])
+                for i in range(len(h))
+            )
+            if min_h > tol:
+                return False
+    return True
+
+
+def _extract_polygon_rings_um(sh: dict[str, Any], dbu: float) -> tuple[list[tuple[float, float]], list[list[tuple[float, float]]]]:
+    scale = float(dbu or 0.001)
+    pts_um = sh.get("points_um")
+    pts_dbu = sh.get("points_dbu")
+    hull: list[tuple[float, float]] = []
+    if isinstance(pts_um, (list, tuple)) and len(pts_um) >= 3:
+        hull = [(float(p[0]), float(p[1])) for p in pts_um if isinstance(p, (list, tuple)) and len(p) >= 2]
+    elif isinstance(pts_dbu, (list, tuple)) and len(pts_dbu) >= 3:
+        hull = [(float(p[0]) * scale, float(p[1]) * scale) for p in pts_dbu if isinstance(p, (list, tuple)) and len(p) >= 2]
+    holes: list[list[tuple[float, float]]] = []
+    raw_holes = sh.get("holes_um") if isinstance(sh.get("holes_um"), list) else sh.get("holes_dbu")
+    h_scale = 1.0 if isinstance(sh.get("holes_um"), list) else scale
+    if isinstance(raw_holes, list):
+        for h in raw_holes:
+            if isinstance(h, (list, tuple)) and len(h) >= 3:
+                ring = [(float(p[0]) * h_scale, float(p[1]) * h_scale) for p in h if isinstance(p, (list, tuple)) and len(p) >= 2]
+                if len(ring) >= 3:
+                    holes.append(ring)
+    return hull, holes
+
+
+def _extract_path_um(sh: dict[str, Any], dbu: float) -> tuple[list[tuple[float, float]], float]:
+    scale = float(dbu or 0.001)
+    pts_um = sh.get("points_um")
+    pts_dbu = sh.get("points_dbu")
+    pts: list[tuple[float, float]] = []
+    if isinstance(pts_um, (list, tuple)) and len(pts_um) >= 2:
+        pts = [(float(p[0]), float(p[1])) for p in pts_um if isinstance(p, (list, tuple)) and len(p) >= 2]
+    elif isinstance(pts_dbu, (list, tuple)) and len(pts_dbu) >= 2:
+        pts = [(float(p[0]) * scale, float(p[1]) * scale) for p in pts_dbu if isinstance(p, (list, tuple)) and len(p) >= 2]
+    if sh.get("width_um") is not None:
+        w = float(sh["width_um"])
+    elif sh.get("width_dbu") is not None:
+        w = float(sh["width_dbu"]) * scale
+    else:
+        w = 0.0
+    return pts, max(0.0, w)
+
+
+def _shape_dist_to_point(sh: dict[str, Any], px: float, py: float, dbu: float, tol: float) -> float:
+    """Exact minimum Euclidean distance from a KLink shape (`box`/`polygon`/`path`) to a point."""
+    kind = str(sh.get("type") or sh.get("kind") or "box").strip().lower()
+    if kind == "polygon":
+        hull, holes = _extract_polygon_rings_um(sh, dbu)
+        if len(hull) >= 3:
+            if _point_in_polygon_with_holes(px, py, hull, holes, tol=tol):
+                return 0.0
+            best = min(
+                _point_to_seg_dist(px, py, hull[i][0], hull[i][1], hull[(i + 1) % len(hull)][0], hull[(i + 1) % len(hull)][1])
+                for i in range(len(hull))
+            )
+            for h in holes:
+                best = min(
+                    best,
+                    min(
+                        _point_to_seg_dist(px, py, h[i][0], h[i][1], h[(i + 1) % len(h)][0], h[(i + 1) % len(h)][1])
+                        for i in range(len(h))
+                    ),
+                )
+            return best
+    elif kind == "path":
+        pts, w = _extract_path_um(sh, dbu)
+        if len(pts) >= 2:
+            best = min(
+                _point_to_seg_dist(px, py, pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1])
+                for i in range(len(pts) - 1)
+            )
+            return max(0.0, best - w * 0.5)
+    sbb = _shape_bbox_um(sh, dbu)
+    if not sbb:
+        return float("inf")
+    return _bbox_distance(sbb, [px, py, px, py])
+
+
+def _shape_touches_box_exact(sh: dict[str, Any], box: list[float], dbu: float, tol: float) -> bool:
+    """Exact 2D test: does `sh` (`box`/`polygon` with holes/`path`) intersect or come within `tol` of `box`?
+
+    Eliminates AABB false positives from concave L/U-shapes, polygon holes, and bent paths!
+    """
+    sbb = _shape_bbox_um(sh, dbu)
+    if not sbb or _bbox_distance(sbb, box) > tol:
+        return False
+    kind = str(sh.get("type") or sh.get("kind") or "box").strip().lower()
+    if kind == "polygon":
+        hull, holes = _extract_polygon_rings_um(sh, dbu)
+        if len(hull) >= 3:
+            bx1, by1, bx2, by2 = box
+            # 1) Any box corner or center inside solid polygon (outside holes)?
+            for tx, ty in (
+                ((bx1 + bx2) * 0.5, (by1 + by2) * 0.5),
+                (bx1, by1),
+                (bx2, by1),
+                (bx2, by2),
+                (bx1, by2),
+            ):
+                if _point_in_polygon_with_holes(tx, ty, hull, holes, tol=tol):
+                    return True
+            # 2) Any polygon vertex inside `box` (expanded by `tol`)?
+            for vx, vy in hull:
+                if bx1 - tol <= vx <= bx2 + tol and by1 - tol <= vy <= by2 + tol:
+                    return True
+            # 3) Any polygon boundary edge (hull or hole) within `tol` of any box edge?
+            box_edges = [
+                ((bx1, by1), (bx2, by1)),
+                ((bx2, by1), (bx2, by2)),
+                ((bx2, by2), (bx1, by2)),
+                ((bx1, by2), (bx1, by1)),
+            ]
+            all_rings = [hull] + holes
+            for ring in all_rings:
+                rn = len(ring)
+                for i in range(rn):
+                    e1, e2 = ring[i], ring[(i + 1) % rn]
+                    for b1, b2 in box_edges:
+                        if _seg_to_seg_dist(e1, e2, b1, b2) <= tol:
+                            return True
+            return False
+    elif kind == "path":
+        pts, w = _extract_path_um(sh, dbu)
+        if len(pts) >= 2:
+            half_w = w * 0.5 + tol
+            bx1, by1, bx2, by2 = box
+            box_edges = [
+                ((bx1, by1), (bx2, by1)),
+                ((bx2, by1), (bx2, by2)),
+                ((bx2, by2), (bx1, by2)),
+                ((bx1, by2), (bx1, by1)),
+            ]
+            for i in range(len(pts) - 1):
+                p1, p2 = pts[i], pts[i + 1]
+                if (
+                    _bbox_distance([p1[0], p1[1], p1[0], p1[1]], box) <= half_w
+                    or _bbox_distance([p2[0], p2[1], p2[0], p2[1]], box) <= half_w
+                ):
+                    return True
+                for b1, b2 in box_edges:
+                    if _seg_to_seg_dist(p1, p2, b1, b2) <= half_w:
+                        return True
+            return False
+    # Plain box: already passed `_bbox_distance(sbb, box) <= tol`
+    return True
+
+
+def _extract_drc_code_layers(code: str) -> set[str]:
+    """Extract explicit `input(L, D)` layer specs from DRC code when category/description omitted layer names."""
+    import re
+
+    out: set[str] = set()
+    if not code:
+        return out
+    for m in re.finditer(r"\binput\s*\(\s*(\d+)\s*,\s*(\d+)\s*\)", str(code)):
+        out.add("%d/%d" % (int(m.group(1)), int(m.group(2))))
+    return out
+
+
+def _cluster_violation_edges(cluster: dict[str, Any]) -> list[tuple[tuple[float, float], tuple[float, float]]]:
+    """Collect exact edge-pair segments from `cluster['sample_items']` if available."""
+    edges: list[tuple[tuple[float, float], tuple[float, float]]] = []
+    for it in cluster.get("sample_items") or []:
+        if not isinstance(it, dict):
+            continue
+        geom = it.get("geometry")
+        if not isinstance(geom, dict):
+            continue
+        if isinstance(geom.get("edges"), list):
+            for e in geom["edges"]:
+                if isinstance(e, (list, tuple)) and len(e) == 4:
+                    edges.append(((float(e[0]), float(e[1])), (float(e[2]), float(e[3]))))
+        else:
+            for ekey in ("edge1_um", "edge2_um"):
+                ep = geom.get(ekey)
+                if isinstance(ep, (list, tuple)) and len(ep) == 2:
+                    p1, p2 = ep[0], ep[1]
+                    if isinstance(p1, (list, tuple)) and len(p1) >= 2 and isinstance(p2, (list, tuple)) and len(p2) >= 2:
+                        edges.append(((float(p1[0]), float(p1[1])), (float(p2[0]), float(p2[1]))))
+    return edges
+
+
+def _shape_participates_in_violation(
+    sh: dict[str, Any],
+    cluster: dict[str, Any],
+    vbb: list[float],
+    dbu: float,
+    *,
+    allowed_layers: Optional[set[str]] = None,
+) -> bool:
+    """Strict 2D geometric test: does flat shape `sh` genuinely participate in `cluster`'s violation?
+
+    - Rejects text labels and mismatched layers.
+    - Uses tight manufacturing tolerance (`2 * dbu`, NOT 50 nm!) so nearby non-violating flat shapes don't match.
+    - Uses exact polygon/hole/path geometry so concave L/U-shapes and bent paths never match empty pockets.
+    - When exact `edge-pair` edges are present, requires touching the edge interior (not merely kissing a single corner!).
+    """
+    if not isinstance(sh, dict):
+        return False
+    kind_s = str(sh.get("type") or sh.get("kind") or "").strip().lower()
+    if kind_s == "text":
+        return False
+    sh_ly = str(sh.get("layer") or "").strip()
+    if allowed_layers and sh_ly and sh_ly not in allowed_layers:
+        return False
+
+    tol = max(float(dbu or 0.001) * 2.0, 1e-4)
+    if not _shape_touches_box_exact(sh, vbb, dbu, tol):
+        return False
+
+    # If exact edge-pair segments exist (e.g. min_space / separation), verify the shape actually
+    # touches the interior of at least one violation edge (rejecting corner-only kisses or parallel bystanders!).
+    v_edges = _cluster_violation_edges(cluster)
+    if v_edges:
+        for (x1, y1), (x2, y2) in v_edges:
+            seg_len = math.hypot(x2 - x1, y2 - y1)
+            if seg_len <= tol * 2.0:
+                if _shape_dist_to_point(sh, (x1 + x2) * 0.5, (y1 + y2) * 0.5, dbu, tol) <= tol:
+                    return True
+            else:
+                # Sample interior points (25%, 50%, 75%) along the violation edge so corner-only kisses fail!
+                for frac in (0.5, 0.25, 0.75):
+                    mx = x1 + (x2 - x1) * frac
+                    my = y1 + (y2 - y1) * frac
+                    if _shape_dist_to_point(sh, mx, my, dbu, tol) <= tol:
+                        return True
+        return False
+
+    return True
+
+
 def _find_cluster(args: dict[str, Any], ctx: ToolContext) -> Optional[dict[str, Any]]:
     explicit = args.get("cluster")
     if isinstance(explicit, dict) and explicit.get("bbox_um"):
@@ -154,7 +470,7 @@ def generate_bounded_repair_menu(
         if ld in frozen_set:
             continue
         sbb = _shape_bbox_um(sh, dbu)
-        if sbb and _boxes_overlap(sbb, bb, pad=max(delta_um, 0.5)):
+        if sbb and _shape_touches_box_exact(sh, bb, dbu, max(delta_um, 0.5)):
             editable_shapes.append(
                 {
                     "ld": ld or primary_layer,
@@ -432,10 +748,13 @@ def _query_local_shapes(cluster: dict[str, Any], cell: str, ctx: ToolContext) ->
         q_params: dict[str, Any] = {
             "cell": cell,
             "bbox_dbu": [int(round(float(v) / dbu)) for v in win],
-            "limit": 80,
+            "limit": 250,
         }
-        if cluster.get("layers"):
-            q_params["layers"] = list(cluster["layers"])
+        q_layers = list(cluster.get("layers") or [])
+        if not q_layers and ctx.last_drc_code:
+            q_layers = sorted(_extract_drc_code_layers(ctx.last_drc_code))
+        if q_layers:
+            q_params["layers"] = q_layers
         raw_q = ctx.call_klink("shape.query", q_params) or {}
         if isinstance(raw_q, dict) and isinstance(raw_q.get("shapes"), list):
             for sh in raw_q["shapes"]:
@@ -477,25 +796,20 @@ def _handle_drc_repair_plan(args: dict[str, Any], ctx: ToolContext) -> ToolResul
     local_shapes = _query_local_shapes(cluster, cell, ctx)
 
     # Cell-First hierarchy guard:
-    # Check whether ANY direct flat shape in `cell` ACTUALLY participates in the violation bbox
-    # (not merely an unrelated flat box sitting elsewhere inside the ±8 µm context window!).
+    # Check whether ANY direct flat shape in `cell` ACTUALLY participates in the violation geometry
+    # using exact 2D polygon/hole/path/edge-pair tests (NOT loose AABB or ±8 µm context window!).
     # Also use KLink 0.7.0's spatial `bbox_um` filter + high `limit` on `instance.query`, and
     # fail closed if instance enumeration is truncated (`truncated=true`)!
     if cell and isinstance(cluster.get("bbox_um"), list) and len(cluster["bbox_um"]) == 4:
         vbb = [float(v) for v in cluster["bbox_um"]]
-        direct_pad = max((ctx.dbu or 0.001) * 2.0, 0.05)
-        cluster_layer_set = {str(x).strip() for x in (cluster.get("layers") or []) if str(x).strip()}
-        direct_hit_shapes = []
-        for sh in local_shapes:
-            kind_s = str(sh.get("type") or sh.get("kind") or "").strip().lower()
-            if kind_s == "text":
-                continue
-            sh_ly = str(sh.get("layer") or "").strip()
-            if cluster_layer_set and sh_ly and sh_ly not in cluster_layer_set:
-                continue
-            sbb = _shape_bbox_um(sh, ctx.dbu)
-            if sbb and _boxes_overlap(sbb, vbb, pad=direct_pad):
-                direct_hit_shapes.append(sh)
+        allowed_layers = {str(x).strip() for x in (cluster.get("layers") or []) if str(x).strip()}
+        if not allowed_layers and ctx.last_drc_code:
+            allowed_layers = _extract_drc_code_layers(ctx.last_drc_code)
+        direct_hit_shapes = [
+            sh
+            for sh in local_shapes
+            if _shape_participates_in_violation(sh, cluster, vbb, ctx.dbu, allowed_layers=allowed_layers or None)
+        ]
 
         if not direct_hit_shapes:
             q_vbb = [vbb[0] - 0.5, vbb[1] - 0.5, vbb[2] + 0.5, vbb[3] + 0.5]
@@ -741,13 +1055,17 @@ def _handle_drc_batch_auto_fix(args: dict[str, Any], ctx: ToolContext) -> ToolRe
             continue
 
         local_shapes = _query_local_shapes(target_cluster, cell, ctx)
-        # Cell-First sub-cell hierarchy protection (check direct participation at violation bbox, not full ±8µm window!)
+        # Cell-First sub-cell hierarchy protection using exact 2D polygon/hole/path/edge-pair participation!
         t_vbb = target_cluster.get("bbox_um")
         if cell and isinstance(t_vbb, list) and len(t_vbb) == 4:
             tvbb_f = [float(v) for v in t_vbb]
-            d_pad = max((ctx.dbu or 0.001) * 2.0, 0.05)
+            t_allowed_layers = {str(x).strip() for x in (target_cluster.get("layers") or []) if str(x).strip()}
+            if not t_allowed_layers and ctx.last_drc_code:
+                t_allowed_layers = _extract_drc_code_layers(ctx.last_drc_code)
             direct_hits = [
-                sh for sh in local_shapes if (lambda sbb: bool(sbb and _boxes_overlap(sbb, tvbb_f, pad=d_pad)))(_shape_bbox_um(sh, ctx.dbu))
+                sh
+                for sh in local_shapes
+                if _shape_participates_in_violation(sh, target_cluster, tvbb_f, ctx.dbu, allowed_layers=t_allowed_layers or None)
             ]
             if not direct_hits:
                 q_tbb = [tvbb_f[0] - 0.5, tvbb_f[1] - 0.5, tvbb_f[2] + 0.5, tvbb_f[3] + 0.5]
@@ -1102,6 +1420,11 @@ def _handle_drc_apply_fix(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
 
     if signature and signature not in ctx.drc_repair_history:
         ctx.drc_repair_history.append(signature)
+
+    # If the layout was modified WITHOUT running an unclipped full-chip DRC recheck,
+    # invalidate cached full-chip `last_drc_report` so subsequent planning refreshes live coordinates!
+    if (not rolled_back) and (use_local_clip or not auto_verify or not recheck_code):
+        ctx.last_drc_report = None
 
     # Clear stale amber planning highlights once a repair converges cleanly
     try:

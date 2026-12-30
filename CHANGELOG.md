@@ -4,6 +4,27 @@ All notable changes to **Agent Channel for KLayout (`agent-for-klayout`)** are d
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), aligned with `plugin/grain.xml` versions.
 
+## [0.5.8] - 2026-12-30
+
+### Fixed (Round-7 Invariant-Complete Hardening — Final Release Candidate)
+- **P1 — Full-Chip vs. Clipped DRC Cache State Machine Invariant (`harness.py`, `tools/verify.py`, `tools/drc_repair.py`)**:
+  - Enforced strict state-machine invariant: `drc_cache[project_id]`'s live `(geom_hash, edit_sig, revision)` is ONLY stamped when `ctx.last_drc_report` is replaced by a brand-new full-chip DRC report object (`ctx.last_drc_report is not report_before_tool`).
+  - Clipped local `drc_run` (via `clip_bbox_um` OR explicit Ruby `clip(...)` in `code`), failed `drc_run`, rolled-back `drc_apply_fix`, and cached `drc_repair_plan` NEVER re-stamp an old full-chip report with a post-manual-edit canvas fingerprint; running clipped/failed `drc_run` after a manual edit immediately invalidates the stale full-chip report so `drc_repair_plan` auto-refreshes live coordinates in both same-turn and next-turn flows.
+  - `drc_apply_fix` now clears `ctx.last_drc_report = None` whenever an edit commits without an unclipped full-chip recheck (`use_local_clip`, `auto_verify=False`, or missing `recheck_code`).
+- **P1 — Exact 2D Polygon / Hole / Path / Edge-Pair Hierarchy Ownership Guard (`tools/drc_repair.py`, `tools/rdb_parser.py`)**:
+  - Replaced loose AABB + 50 nm bbox overlap with exact pure-Python 2D computational geometry (`_shape_touches_box_exact`, `_point_in_polygon_with_holes`, `_seg_to_seg_dist`, `_shape_participates_in_violation`) using tight `2 * dbu` (2 nm) tolerance.
+  - Eliminated false top-level attribution from concave L/U-shape polygons, polygons with holes, bent paths, nearby unrelated same-layer rectangles (e.g. 30 nm bystander), corner-only kisses on `edge-pair` endpoints, and cross-layer flat shapes when `cluster["layers"]` is empty (extracting explicit `input(L, D)` layers from `ctx.last_drc_code`), applied consistently across `drc_repair_plan`, `drc_batch_auto_fix`, and `generate_bounded_repair_menu`.
+- **P1 — Lost-Receipt Undo / Redo Live State Reconciliation (`acp_server.py`, `dock.py`)**:
+  - `_auto_redo_and_reply()` now ALWAYS runs live geometry + `edit.status` readback after `edit.redo` regardless of RPC timeout/error: if the host actually executed redo and restored exact pre-click canvas & stack before its TCP receipt dropped, reconciles cleanly to `status="blocked_transaction_mismatch", undone=0, restoredViaRedo=True, receiptLostReconciled=True`; distinguishes proven 0-effect redo (`chk_hash == pre_redo_hash`, exact `undone`) from truly uncertain timeout states (`undoneConfirmed=False, canvasState="unknown"`, never fabricating an exact step count).
+  - Mid-chain and single-step `edit.undo` timeouts now also reconcile via live canvas readback: reconciles exact executed step counts when `to_hash == ws_pre_hash`, triggers automatic `_auto_redo_and_reply()` recovery if a lost-receipt undo popped a wrong transaction on a reordered stack, and marks `canvasState="unknown", undoneConfirmed=False` if readback itself fails.
+- **P2 — Exact >24 Cluster Totals & Exhaustive RDB Summary Anomaly Guards (`tools/rdb_parser.py`, `tools/verify.py`, `events.py`, `dock.py`, `ui/timeline.py`, `session_store.py`)**:
+  - Added `cluster_violations_with_meta()` returning exact `total_clusters` and `clusters_truncated` (never capping reported total clusters at 24 when 30+ separated clusters exist), propagating `total_clusters` and `clusters_is_lower_bound` cleanly through `drc_run` payload/summary, `make_drc_clusters`, `dock.py`, Qt `timeline.py` headers, and Markdown exports.
+  - Hardened `parse_lyrdb_xml()` (`root.tag == "report-database"`) and `parse_klink_rdb_summary()` to fail closed on non-list `categories`/`items`/`children`, non-dict entries, explicit `ok=False`/`status="error"`/`exception`, conflicting multiple total fields (no early `break`), truncation flags at 0 violations (`truncated`/`items_truncated`/`categories_truncated`/node-level truncation), and explicit `subcategories_checked=False` / `recursive_categories=False`.
+
+### Added
+- **Round-7 Invariant-Complete Regression Suite & Final RC Closure Report (`tests/test_v5_2_redteam_fixes.py`, `docs/red-team-remediation-v0.5.8.md`)**:
+  - Added 4 comprehensive invariant test suites (`166` total pytest tests passing) plus live KLayout `0.30.13` native verification of concave `pya.Polygon` L-shape hierarchy ownership, lost-receipt `pya.Manager` redo reconciliation, and 30-cluster Qt `MainWindow` card rendering.
+
 ## [0.5.7] - 2026-12-30
 
 ### Fixed (Round-6 Stress-Test Closure against `docs/red-team-retest-v0.5.6.md`)
