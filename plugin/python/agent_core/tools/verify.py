@@ -237,6 +237,12 @@ def _build_quick_drc_code(rules: list[dict[str, Any]], ctx: Optional[ToolContext
 
 
 def _handle_drc_run(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    # Always sync live active cell/dbu BEFORE running DRC so mid-turn cell switches (TOP <-> ALT)
+    # never attribute one cell's DRC report to another cell!
+    try:
+        ctx.refresh_layout_meta()
+    except Exception:
+        pass
     code = str(args.get("code") or "").strip()
     drc_file = str(args.get("project_drc_file") or "").strip()
     rules = args.get("quick_rules")
@@ -382,21 +388,45 @@ def _handle_drc_run(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     total_clusters = int(parsed.get("total_clusters") if parsed.get("total_clusters") is not None else len(clusters))
     if total_clusters < len(clusters):
         total_clusters = len(clusters)
+    located_items = int(
+        parsed.get("located_items")
+        if parsed.get("located_items") is not None
+        else sum(int(c.get("count") or 0) for c in clusters)
+    )
     categories = parsed.get("categories") or []
     count_complete = parsed.get("count_complete", True) is not False
     count_is_lower_bound = bool(parsed.get("count_is_lower_bound", False))
     unverified_subcategories = bool(parsed.get("unverified_subcategories", not count_complete))
     items_truncated = bool(parsed.get("truncated"))
-    clusters_is_lower_bound = bool(items_truncated or count_is_lower_bound)
+    # If total_v > 0 and fewer items were geometrically located than total violations (e.g. unlocated items or
+    # truncated item list), `total_clusters` is strictly a lower bound!
+    unlocated_missing = bool(total_v > 0 and located_items < total_v)
+    clusters_is_lower_bound = bool(items_truncated or count_is_lower_bound or unlocated_missing)
+
+    # Determine the exact cell this DRC report belongs to (preventing cross-cell TOP <-> ALT leakage!)
+    top_cell_from_rdb = str(parsed.get("top_cell") or "").strip()
+    audited_cell_from_rpc = str(res.get("audited_cell") or "").strip() if isinstance(res, dict) else ""
+    cluster_cells = list(dict.fromkeys(str(c.get("cell") or "").strip() for c in clusters if isinstance(c, dict) and str(c.get("cell") or "").strip()))
+    report_cell = (
+        top_cell_from_rdb
+        or audited_cell_from_rpc
+        or str(ctx.active_cell or "").strip()
+        or (cluster_cells[0] if len(cluster_cells) == 1 else "")
+    )
 
     # Cache latest structured DRC report & full unclipped code in ToolContext for closed-loop DRC repair
     if not is_clipped:
         ctx.last_drc_code = patched_code
         ctx.last_drc_report = {
+            "cell": report_cell,
+            "active_cell": str(ctx.active_cell or "").strip(),
+            "top_cell": top_cell_from_rdb or audited_cell_from_rpc,
+            "audited_cell": report_cell,
             "total_violations": total_v,
             "categories": categories,
             "clusters": clusters,
             "total_clusters": total_clusters,
+            "located_items": located_items,
             "items": parsed.get("items") or [],
             "count_complete": count_complete,
             "count_is_lower_bound": count_is_lower_bound,
@@ -465,6 +495,7 @@ def _handle_drc_run(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     payload = {
         "ok": total_v == 0,
         "clipped": is_clipped,
+        "audited_cell": report_cell,
         "violations": total_v,
         "count_complete": count_complete,
         "count_is_lower_bound": count_is_lower_bound,
@@ -697,34 +728,41 @@ def capture_cell_geometry_fingerprint(
     }
 
 
-def _single_edit_step_changed(action: str, resp: Any) -> bool:
-    """Inspect a real KLink 0.7.0 `edit.undo`/`edit.redo` response (`before`/`after`) or mock response."""
-    if not isinstance(resp, dict):
-        return False
+def _classify_edit_step_receipt(action: str, resp: Any) -> str:
+    """Classify a single KLink `edit.undo`/`edit.redo` receipt as 'changed', 'noop', or 'malformed'.
+
+    Never treats empty `{}` / non-dict / `ok: false` / schema-less dicts as successful execution!
+    """
+    if not isinstance(resp, dict) or not resp:
+        return "malformed"
+    if resp.get("ok") is False or resp.get("error") or resp.get("exception"):
+        return "malformed"
     has_key = "has_undo" if action == "undo" else "has_redo"
+    done_flag = "undone" if action == "undo" else "redone"
     before = resp.get("before")
     after = resp.get("after")
     if isinstance(before, dict):
         if before.get(has_key) is False:
-            return False
-        if isinstance(after, dict):
-            # If before explicitly said True, an error-free edit.undo/redo popped 1 transaction.
-            if before.get(has_key) is True:
-                return True
-            # If before lacked has_key, verify at least one stack indicator actually changed
-            if after != before:
-                return True
-            return False
-        return bool(before.get(has_key, False))
-    # Legacy/mock response without before/after snapshots
-    done_flag = "undone" if action == "undo" else "redone"
+            return "noop"
+        if before.get(has_key) is True:
+            return "changed"
+        if isinstance(after, dict) and after != before:
+            return "changed"
+        return "malformed"
+    if "before" in resp and before is not None and not isinstance(before, dict):
+        return "malformed"
     if resp.get(done_flag) is False:
-        return False
-    if resp.get("ok") is False:
-        return False
+        return "noop"
     if resp.get(has_key) is False and resp.get(done_flag) is not True:
-        return False
-    return True
+        return "noop"
+    if resp.get(done_flag) is True or resp.get("ok") is True or resp.get(has_key) is True:
+        return "changed"
+    return "malformed"
+
+
+def _single_edit_step_changed(action: str, resp: Any) -> bool:
+    """Inspect a real KLink 0.7.0 `edit.undo`/`edit.redo` response (`before`/`after`) or mock response."""
+    return _classify_edit_step_receipt(action, resp) == "changed"
 
 
 def execute_verified_edit_steps(
@@ -736,7 +774,7 @@ def execute_verified_edit_steps(
 ) -> dict[str, Any]:
     """Execute `edit.undo` / `edit.redo` N times while verifying each step against KLink before/after state.
 
-    Never fabricates success on 0-step no-op, partial depletion, or timeout/RPC errors.
+    Never fabricates success on 0-step no-op, malformed receipts, partial depletion, or timeout/RPC errors.
     """
     act = "redo" if str(action).strip().lower() == "redo" else "undo"
     rpc = "edit.redo" if act == "redo" else "edit.undo"
@@ -768,7 +806,19 @@ def execute_verified_edit_steps(
                 "error": "执行 %s %s（已确认 %d/%d 步）：%s" % (rpc, "超时" if is_to else "失败", done, req, msg),
             }
         last_resp = r if isinstance(r, dict) else {}
-        if not _single_edit_step_changed(act, last_resp):
+        verdict = _classify_edit_step_receipt(act, r)
+        if verdict == "malformed":
+            return {
+                "ok": False,
+                "status": "error",
+                "receipt_anomalous": True,
+                "action": act,
+                "requested": req,
+                "done": done,
+                "last": last_resp,
+                "error": "收到异常或格式不完整的 %s 回执（已确认 %d/%d 步，画布状态待核实）" % (rpc, done, req),
+            }
+        if verdict != "changed":
             break
         done += 1
 

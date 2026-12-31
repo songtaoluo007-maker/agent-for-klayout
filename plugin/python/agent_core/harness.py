@@ -338,15 +338,52 @@ class AgentHarness:
         cur_rev = int(revs.get(doc_cache_key) or 0)
         drc_cache_map = self._session_state.setdefault("drc_cache", {})
 
+        def _get_doc_drc_bucket() -> dict[str, Any]:
+            rec = drc_cache_map.get(doc_cache_key)
+            if not isinstance(rec, dict):
+                rec = {"code": "", "by_cell": {}}
+                drc_cache_map[doc_cache_key] = rec
+            elif "by_cell" not in rec or not isinstance(rec.get("by_cell"), dict):
+                # Migrate legacy single-slot cache entry cleanly into `by_cell`
+                legacy_cell = str(rec.get("cell") or "")
+                by_c: dict[str, dict[str, Any]] = {}
+                if rec.get("report") is not None:
+                    by_c[legacy_cell] = dict(rec)
+                rec = {"code": str(rec.get("code") or ""), "by_cell": by_c}
+                drc_cache_map[doc_cache_key] = rec
+            return rec
+
+        def _invalidate_all_doc_drc_reports() -> None:
+            bucket = drc_cache_map.get(doc_cache_key)
+            if isinstance(bucket, dict):
+                if isinstance(bucket.get("by_cell"), dict):
+                    for crec in bucket["by_cell"].values():
+                        if isinstance(crec, dict):
+                            crec["report"] = None
+                            crec["stale"] = True
+                bucket["report"] = None
+                bucket["stale"] = True
+
+        def _sync_live_active_cell() -> str:
+            if not os.environ.get("AGENT_CHANNEL_SKIP_KLINK"):
+                ctx.refresh_layout_meta()
+            return str(ctx.active_cell or "").strip()
+
         def _check_drc_cache_fresh(cached_rec: dict[str, Any], active_cell: str) -> tuple[bool, bool]:
-            """Verify cached DRC report still matches live document revision, cell, geometry, and edit stack."""
-            cached_cell = str(cached_rec.get("cell") or "")
-            cur_c = str(active_cell or "")
-            cell_ok = (not cached_cell) or (not cur_c) or (cached_cell == cur_c)
+            """Verify cached DRC report still matches live document revision, exact active cell, geometry, and edit stack."""
+            cached_cell = str(cached_rec.get("cell") or "").strip()
+            cur_c = str(active_cell or "").strip()
+            rep = cached_rec.get("report")
+            rep_cell = str(rep.get("cell") or rep.get("top_cell") or "").strip() if isinstance(rep, dict) else ""
+            # Strict cross-cell isolation: when live cell is known, cached cell and report cell MUST match it!
+            if cur_c:
+                cell_ok = (cached_cell == cur_c) and (not rep_cell or rep_cell == cur_c)
+            else:
+                cell_ok = (not rep_cell) or (not cached_cell) or (rep_cell == cached_cell)
             rev_ok = int(cached_rec.get("revision") or 0) == cur_rev
             geom_ok = True
             edit_ok = True
-            if cached_rec.get("report") and rev_ok and cell_ok and not os.environ.get("AGENT_CHANNEL_SKIP_KLINK"):
+            if rep and rev_ok and cell_ok and not os.environ.get("AGENT_CHANNEL_SKIP_KLINK"):
                 cached_ghash = str(cached_rec.get("geom_hash") or "")
                 if cached_rec.get("geom_complete") and cached_ghash:
                     live_fp = capture_cell_geometry_fingerprint(self.klink_call, cur_c or cached_cell)
@@ -367,22 +404,29 @@ class AgentHarness:
                         edit_ok = False
             return bool(rev_ok and cell_ok and geom_ok and edit_ok), bool(geom_ok and edit_ok)
 
-        cached_drc = drc_cache_map.get(doc_cache_key)
+        doc_drc_bucket = _get_doc_drc_bucket()
+        if doc_drc_bucket.get("code"):
+            ctx.last_drc_code = str(doc_drc_bucket.get("code") or "")
+        init_cell_key = str(ctx.active_cell or "").strip()
+        cached_drc = doc_drc_bucket["by_cell"].get(init_cell_key)
+        if cached_drc is None and not init_cell_key and os.environ.get("AGENT_CHANNEL_SKIP_KLINK"):
+            cached_drc = doc_drc_bucket["by_cell"].get(str(doc_drc_bucket.get("cell") or "").strip())
         if isinstance(cached_drc, dict):
-            if cached_drc.get("code"):
+            if cached_drc.get("code") and not ctx.last_drc_code:
                 ctx.last_drc_code = str(cached_drc.get("code") or "")
-            is_fresh, live_ok = _check_drc_cache_fresh(cached_drc, ctx.active_cell)
+            is_fresh, live_ok = _check_drc_cache_fresh(cached_drc, init_cell_key)
             if cached_drc.get("report") and is_fresh:
                 ctx.last_drc_report = cached_drc.get("report")
                 ctx.drc_repair_history = list(cached_drc.get("history") or [])
             else:
-                # Document was edited, reverted, or modified out-of-band; keep script for auto-refresh, drop stale clusters!
+                # Document/cell was edited, reverted, or modified out-of-band; keep script for auto-refresh, drop stale clusters!
                 ctx.last_drc_report = None
                 if not live_ok:
                     cur_rev += 1
                     revs[doc_cache_key] = cur_rev
-                    cached_drc["report"] = None
-                    cached_drc["stale"] = True
+                    _invalidate_all_doc_drc_reports()
+        else:
+            ctx.last_drc_report = None
 
         # v4/v5 Three-Domain Glass-Box Memory + Automatic .lyp/.lyt/.drc Tech Ingest
         tech_info: dict[str, Any] = {}
@@ -762,19 +806,37 @@ class AgentHarness:
                     if pre_step_esig is None:
                         pre_step_esig = read_edit_status_sig(self.klink_call)
 
-                # Before consuming cached DRC report in the SAME turn (e.g. `drc_run` -> host manual edit -> `drc_repair_plan`),
-                # re-verify live geometry & undo-stack boundary against the snapshot captured when that DRC report was produced!
-                if tool_def.name in ("drc_repair_plan", "drc_apply_fix") and ctx.last_drc_report is not None:
-                    cur_cached_drc = drc_cache_map.get(doc_cache_key)
+                # Before consuming cached DRC report in the SAME turn (e.g. `drc_run` -> host manual edit or cell switch -> `drc_repair_plan`),
+                # ALWAYS sync live active cell from KLayout and re-verify live cell, geometry & undo-stack boundary!
+                if tool_def.name in ("drc_repair_plan", "drc_apply_fix"):
+                    live_cell_now = _sync_live_active_cell()
+                    req_cell_arg = str(exec_args.get("cell") or "").strip()
+                    check_cell_key = req_cell_arg or live_cell_now
+                    doc_bucket_now = _get_doc_drc_bucket()
+                    cur_cached_drc = doc_bucket_now["by_cell"].get(check_cell_key)
+                    if cur_cached_drc is None and not check_cell_key and os.environ.get("AGENT_CHANNEL_SKIP_KLINK"):
+                        cur_cached_drc = doc_bucket_now["by_cell"].get(str(doc_bucket_now.get("cell") or "").strip())
                     if isinstance(cur_cached_drc, dict) and cur_cached_drc.get("report"):
-                        is_fresh_now, live_ok_now = _check_drc_cache_fresh(cur_cached_drc, ctx.active_cell)
-                        if not is_fresh_now:
+                        is_fresh_now, live_ok_now = _check_drc_cache_fresh(cur_cached_drc, check_cell_key)
+                        if is_fresh_now:
+                            ctx.last_drc_report = cur_cached_drc.get("report")
+                            ctx.drc_repair_history = list(cur_cached_drc.get("history") or [])
+                        else:
                             ctx.last_drc_report = None
                             if not live_ok_now:
                                 cur_rev += 1
                                 revs[doc_cache_key] = cur_rev
-                            cur_cached_drc["report"] = None
-                            cur_cached_drc["stale"] = True
+                                _invalidate_all_doc_drc_reports()
+                            else:
+                                cur_cached_drc["report"] = None
+                                cur_cached_drc["stale"] = True
+                    else:
+                        # No cached report for this live cell (e.g. switched TOP <-> ALT mid-turn!):
+                        # NEVER reuse another cell's `ctx.last_drc_report`!
+                        if isinstance(ctx.last_drc_report, dict):
+                            rep_c = str(ctx.last_drc_report.get("cell") or ctx.last_drc_report.get("top_cell") or "").strip()
+                            if check_cell_key and rep_c != check_cell_key:
+                                ctx.last_drc_report = None
 
                 report_before_tool = ctx.last_drc_report
                 try:
@@ -865,9 +927,7 @@ class AgentHarness:
                         revs[doc_cache_key] = cur_rev
                         if tool_def.name != "drc_apply_fix":
                             ctx.last_drc_report = None
-                            if doc_cache_key in drc_cache_map and isinstance(drc_cache_map[doc_cache_key], dict):
-                                drc_cache_map[doc_cache_key]["report"] = None
-                                drc_cache_map[doc_cache_key]["stale"] = True
+                            _invalidate_all_doc_drc_reports()
                             retained: dict[str, dict[str, Any]] = {}
                             for prev_cat, prev_rec in checkpoint.verify_by_category.items():
                                 prev_st = str(prev_rec.get("status") or "none")
@@ -905,33 +965,34 @@ class AgentHarness:
                     }
                     _recompute_checkpoint_verification(checkpoint)
 
-                # Persist latest DRC report & code in session_state strictly bound to (project_id, cur_rev, cell, live geometry).
-                # INVARIANT: ONLY stamp live `(geom_hash, edit_sig, revision)` when `ctx.last_drc_report` was ACTUALLY
-                # replaced by a brand-new FULL-CHIP DRC report object! Clipped local `drc_run`, failed `drc_run`,
-                # rolled-back `drc_apply_fix`, or cached `drc_repair_plan` MUST NEVER re-stamp an old report with a newer canvas!
+                # Persist latest DRC report & code in session_state strictly bound to `(project_id, cell, cur_rev, live geometry)`.
+                # INVARIANT: ONLY stamp live `(geom_hash, edit_sig, revision)` under the EXACT live cell when
+                # `ctx.last_drc_report` was ACTUALLY replaced by a brand-new FULL-CHIP DRC report object!
                 if tool_def.name in ("drc_run", "drc_apply_fix", "drc_repair_plan"):
+                    live_cell_post = _sync_live_active_cell()
+                    doc_bucket_post = _get_doc_drc_bucket()
+                    if ctx.last_drc_code:
+                        doc_bucket_post["code"] = ctx.last_drc_code
                     if ctx.last_drc_report is None:
-                        if doc_cache_key in drc_cache_map and isinstance(drc_cache_map[doc_cache_key], dict):
-                            drc_cache_map[doc_cache_key]["report"] = None
-                            drc_cache_map[doc_cache_key]["stale"] = True
-                            if ctx.last_drc_code and not drc_cache_map[doc_cache_key].get("code"):
-                                drc_cache_map[doc_cache_key]["code"] = ctx.last_drc_code
-                        elif ctx.last_drc_code:
-                            drc_cache_map[doc_cache_key] = {
-                                "revision": cur_rev,
-                                "cell": str(ctx.active_cell or ""),
-                                "code": ctx.last_drc_code,
-                                "report": None,
-                                "history": list(ctx.drc_repair_history),
-                                "stale": True,
-                            }
+                        cell_rec = doc_bucket_post["by_cell"].get(live_cell_post)
+                        if isinstance(cell_rec, dict):
+                            cell_rec["report"] = None
+                            cell_rec["stale"] = True
+                        doc_bucket_post["report"] = None
+                        doc_bucket_post["stale"] = True
                     else:
                         new_full_report = (ctx.last_drc_report is not report_before_tool) and not (
                             tool_def.name == "drc_apply_fix" and int(res.writes or 0) == 0
                         )
+                        rep_cell_key = str(
+                            ctx.last_drc_report.get("cell")
+                            or ctx.last_drc_report.get("top_cell")
+                            or live_cell_post
+                            or ""
+                        ).strip()
                         if new_full_report:
                             drc_fp = (
-                                capture_cell_geometry_fingerprint(self.klink_call, ctx.active_cell)
+                                capture_cell_geometry_fingerprint(self.klink_call, rep_cell_key)
                                 if not os.environ.get("AGENT_CHANNEL_SKIP_KLINK")
                                 else {"available": False, "complete": False, "hash": ""}
                             )
@@ -940,9 +1001,9 @@ class AgentHarness:
                                 if not os.environ.get("AGENT_CHANNEL_SKIP_KLINK")
                                 else None
                             )
-                            drc_cache_map[doc_cache_key] = {
+                            cell_entry = {
                                 "revision": cur_rev,
-                                "cell": str(ctx.active_cell or ""),
+                                "cell": rep_cell_key,
                                 "code": ctx.last_drc_code,
                                 "report": ctx.last_drc_report,
                                 "history": list(ctx.drc_repair_history),
@@ -951,21 +1012,27 @@ class AgentHarness:
                                 "geom_available": bool(drc_fp.get("available")),
                                 "edit_sig": list(drc_esig) if drc_esig is not None else None,
                             }
+                            doc_bucket_post["by_cell"][rep_cell_key] = cell_entry
+                            # Keep top-level mirror for backward-compatible inspection while authoritative lookups use `by_cell`
+                            doc_bucket_post["report"] = ctx.last_drc_report
+                            doc_bucket_post["cell"] = rep_cell_key
                         else:
-                            cur_rec = drc_cache_map.get(doc_cache_key)
+                            cur_rec = doc_bucket_post["by_cell"].get(live_cell_post)
                             if isinstance(cur_rec, dict):
                                 cur_rec["history"] = list(ctx.drc_repair_history)
                                 if cur_rec.get("report") and tool_def.name == "drc_run":
                                     # Clipped or failed `drc_run` did NOT produce a new full-chip report:
                                     # verify whether the cached full-chip report is already stale on the live canvas!
-                                    is_fr, live_fr = _check_drc_cache_fresh(cur_rec, ctx.active_cell)
+                                    is_fr, live_fr = _check_drc_cache_fresh(cur_rec, live_cell_post)
                                     if not is_fr:
                                         ctx.last_drc_report = None
                                         if not live_fr:
                                             cur_rev += 1
                                             revs[doc_cache_key] = cur_rev
-                                        cur_rec["report"] = None
-                                        cur_rec["stale"] = True
+                                            _invalidate_all_doc_drc_reports()
+                                        else:
+                                            cur_rec["report"] = None
+                                            cur_rec["stale"] = True
 
                 status = "completed" if res.ok else "failed"
                 if not is_meta_silent:

@@ -201,22 +201,289 @@ def _extract_polygon_rings_um(sh: dict[str, Any], dbu: float) -> tuple[list[tupl
     return hull, holes
 
 
-def _extract_path_um(sh: dict[str, Any], dbu: float) -> tuple[list[tuple[float, float]], float]:
+def _extract_path_um(
+    sh: dict[str, Any],
+    dbu: float,
+) -> tuple[list[tuple[float, float]], float, Optional[float], Optional[float], bool]:
     scale = float(dbu or 0.001)
     pts_um = sh.get("points_um")
     pts_dbu = sh.get("points_dbu")
-    pts: list[tuple[float, float]] = []
+    raw_pts: list[tuple[float, float]] = []
     if isinstance(pts_um, (list, tuple)) and len(pts_um) >= 2:
-        pts = [(float(p[0]), float(p[1])) for p in pts_um if isinstance(p, (list, tuple)) and len(p) >= 2]
+        raw_pts = [(float(p[0]), float(p[1])) for p in pts_um if isinstance(p, (list, tuple)) and len(p) >= 2]
     elif isinstance(pts_dbu, (list, tuple)) and len(pts_dbu) >= 2:
-        pts = [(float(p[0]) * scale, float(p[1]) * scale) for p in pts_dbu if isinstance(p, (list, tuple)) and len(p) >= 2]
+        raw_pts = [(float(p[0]) * scale, float(p[1]) * scale) for p in pts_dbu if isinstance(p, (list, tuple)) and len(p) >= 2]
+    # Deduplicate zero-length consecutive spine points so tangent vectors never divide by zero
+    pts: list[tuple[float, float]] = []
+    for p in raw_pts:
+        if not pts or math.hypot(p[0] - pts[-1][0], p[1] - pts[-1][1]) > 1e-9:
+            pts.append(p)
     if sh.get("width_um") is not None:
         w = float(sh["width_um"])
     elif sh.get("width_dbu") is not None:
         w = float(sh["width_dbu"]) * scale
     else:
         w = 0.0
-    return pts, max(0.0, w)
+
+    bgn_ext: Optional[float] = None
+    if sh.get("bgn_ext_um") is not None:
+        bgn_ext = float(sh["bgn_ext_um"])
+    elif sh.get("bgn_ext_dbu") is not None:
+        bgn_ext = float(sh["bgn_ext_dbu"]) * scale
+
+    end_ext: Optional[float] = None
+    if sh.get("end_ext_um") is not None:
+        end_ext = float(sh["end_ext_um"])
+    elif sh.get("end_ext_dbu") is not None:
+        end_ext = float(sh["end_ext_dbu"]) * scale
+
+    is_round = bool(sh.get("round") is True)
+    return pts, max(0.0, w), bgn_ext, end_ext, is_round
+
+
+def _build_path_segment_polys(
+    pts: list[tuple[float, float]],
+    w: float,
+    bgn_ext: float,
+    end_ext: float,
+) -> list[list[tuple[float, float]]]:
+    """Decompose a KLayout `pya.Path` spine into exact 4-corner mitered segment polygons.
+
+    - Flush butt-caps (`bgn_ext=0, end_ext=0`) cut off razor-flat with ZERO fake round capsule bulge.
+    - Non-zero `bgn_ext`/`end_ext` extend strictly along `-u_0` / `+u_last`.
+    - Interior 90° and obtuse bends use exact miter trapezoids (bit-exact to `pya.Path.polygon()`);
+      acute bends (>90°) clamp the miter to bevel cleanly without overshooting.
+    """
+    n_pts = len(pts)
+    if n_pts < 2 or w <= 0.0:
+        return []
+    hw = w * 0.5
+    seg_dirs: list[tuple[float, float, float]] = []
+    for i in range(n_pts - 1):
+        dx = pts[i + 1][0] - pts[i][0]
+        dy = pts[i + 1][1] - pts[i][1]
+        seg_len = math.hypot(dx, dy)
+        if seg_len <= 1e-12:
+            continue
+        seg_dirs.append((dx / seg_len, dy / seg_len, seg_len))
+    n_segs = len(seg_dirs)
+    if n_segs == 0:
+        return []
+
+    # Per-segment left/right start and end longitudinal offsets (in direction of segment tangent `u_i`):
+    # Start corners: `p_i + s_off * u_i ± hw * n_i` (so positive `bgn_ext` means `s_off = -bgn_ext`).
+    # End corners:   `p_{i+1} + e_off * u_i ± hw * n_i` (so positive `end_ext` means `e_off = +end_ext`).
+    s_left = [0.0] * n_segs
+    s_right = [0.0] * n_segs
+    e_left = [0.0] * n_segs
+    e_right = [0.0] * n_segs
+    s_left[0] = s_right[0] = -float(bgn_ext)
+    e_left[-1] = e_right[-1] = float(end_ext)
+
+    for i in range(n_segs - 1):
+        ux1, uy1, l1 = seg_dirs[i]
+        ux2, uy2, l2 = seg_dirs[i + 1]
+        dot = max(-1.0, min(1.0, ux1 * ux2 + uy1 * uy2))
+        cross = ux1 * uy2 - uy1 * ux2
+        if abs(cross) <= 1e-9:
+            if dot < 0.0:
+                # 180° fold-back: square end fold
+                e_left[i] = e_right[i] = hw
+                s_left[i + 1] = s_right[i + 1] = -hw
+            continue
+        tan_half = abs(cross) / max(1e-9, 1.0 + dot)
+        m_outer = min(hw * tan_half, hw * 1.41421356)
+        m_inner_1 = min(m_outer, l1 * 0.49)
+        m_inner_2 = min(m_outer, l2 * 0.49)
+        if cross > 0.0:
+            # Left turn: left (+n) is inner, right (-n) is outer
+            e_left[i] = -m_inner_1
+            e_right[i] = m_outer
+            s_left[i + 1] = m_inner_2
+            s_right[i + 1] = -m_outer
+        else:
+            # Right turn: left (+n) is outer, right (-n) is inner
+            e_left[i] = m_outer
+            e_right[i] = -m_inner_1
+            s_left[i + 1] = -m_outer
+            s_right[i + 1] = m_inner_2
+
+    polys: list[list[tuple[float, float]]] = []
+    for i, (ux, uy, seg_len) in enumerate(seg_dirs):
+        nx, ny = -uy, ux
+        x0, y0 = pts[i]
+        x1, y1 = pts[i + 1]
+        # Clamp negative extensions so a degenerate segment never inverts
+        sl = min(s_left[i], seg_len * 0.49)
+        sr = min(s_right[i], seg_len * 0.49)
+        el = max(e_left[i], -seg_len * 0.49)
+        er = max(e_right[i], -seg_len * 0.49)
+        c_sl = (x0 + sl * ux + hw * nx, y0 + sl * uy + hw * ny)
+        c_el = (x1 + el * ux + hw * nx, y1 + el * uy + hw * ny)
+        c_er = (x1 + er * ux - hw * nx, y1 + er * uy - hw * ny)
+        c_sr = (x0 + sr * ux - hw * nx, y0 + sr * uy - hw * ny)
+        polys.append([c_sl, c_el, c_er, c_sr])
+    return polys
+
+
+def _infer_path_end_ext_from_bbox(
+    endpoint: tuple[float, float],
+    out_dir: tuple[float, float],
+    hw: float,
+    zero_bb: list[float],
+    actual_bb: list[float],
+    *,
+    allow_negative: bool = False,
+    max_neg: float = 0.0,
+) -> float:
+    """Infer KLayout `bgn_ext` or `end_ext` when KLink `shape.query` omitted them, using exact `bbox_um`.
+
+    `out_dir` is the unit outward normal of the cap (`-u_0` for start cap, `+u_last` for end cap).
+    """
+    ox, oy = out_dir
+    zl, zb, zr, zt = zero_bb
+    al, ab, ar, at = actual_bb
+    tol = 1e-5
+    # Zero-ext cap corners lie at `endpoint ± hw * (-oy, ox)`
+    cx_min = endpoint[0] - hw * abs(oy)
+    cx_max = endpoint[0] + hw * abs(oy)
+    cy_min = endpoint[1] - hw * abs(ox)
+    cy_max = endpoint[1] + hw * abs(ox)
+
+    cands: list[float] = []
+    if ox < -1e-6 and abs(cx_min - zl) <= tol:
+        delta = (zl - al) / (-ox)
+        if delta > tol or (allow_negative and delta < -tol):
+            cands.append(delta)
+    elif ox > 1e-6 and abs(cx_max - zr) <= tol:
+        delta = (ar - zr) / ox
+        if delta > tol or (allow_negative and delta < -tol):
+            cands.append(delta)
+    if oy < -1e-6 and abs(cy_min - zb) <= tol:
+        delta = (zb - ab) / (-oy)
+        if delta > tol or (allow_negative and delta < -tol):
+            cands.append(delta)
+    elif oy > 1e-6 and abs(cy_max - zt) <= tol:
+        delta = (at - zt) / oy
+        if delta > tol or (allow_negative and delta < -tol):
+            cands.append(delta)
+    if not cands:
+        return 0.0
+    val = min(cands) if all(c > 0 for c in cands) else cands[0]
+    if val < 0.0:
+        return max(-max_neg, val) if allow_negative else 0.0
+    return val
+
+
+def _path_to_segment_polys_um(
+    sh: dict[str, Any],
+    dbu: float,
+) -> tuple[list[list[tuple[float, float]]], list[tuple[float, float, float]], list[tuple[float, float]]]:
+    """Return `(segment_polys, round_cap_disks, spine_pts)` for a KLink `path` shape."""
+    pts, w, bgn_ext, end_ext, is_round = _extract_path_um(sh, dbu)
+    if len(pts) < 2:
+        return [], [], pts
+    if w <= 0.0:
+        return [], [], pts
+    hw = w * 0.5
+    if bgn_ext is None or end_ext is None:
+        sbb = _shape_bbox_um(sh, dbu)
+        zero_polys = _build_path_segment_polys(pts, w, 0.0, 0.0)
+        if sbb and zero_polys:
+            xs = [c[0] for poly in zero_polys for c in poly]
+            ys = [c[1] for poly in zero_polys for c in poly]
+            zbb = [min(xs), min(ys), max(xs), max(ys)]
+            d0x, d0y = pts[1][0] - pts[0][0], pts[1][1] - pts[0][1]
+            l0 = math.hypot(d0x, d0y)
+            u0 = (d0x / l0, d0y / l0) if l0 > 1e-12 else (1.0, 0.0)
+            dnx, dny = pts[-1][0] - pts[-2][0], pts[-1][1] - pts[-2][1]
+            ln = math.hypot(dnx, dny)
+            un = (dnx / ln, dny / ln) if ln > 1e-12 else (1.0, 0.0)
+            if bgn_ext is None:
+                bgn_ext = _infer_path_end_ext_from_bbox(
+                    pts[0],
+                    (-u0[0], -u0[1]),
+                    hw,
+                    zbb,
+                    sbb,
+                    allow_negative=(len(pts) == 2),
+                    max_neg=l0 * 0.49,
+                )
+            if end_ext is None:
+                end_ext = _infer_path_end_ext_from_bbox(
+                    pts[-1],
+                    (un[0], un[1]),
+                    hw,
+                    zbb,
+                    sbb,
+                    allow_negative=(len(pts) == 2),
+                    max_neg=ln * 0.49,
+                )
+        else:
+            bgn_ext = 0.0 if bgn_ext is None else bgn_ext
+            end_ext = 0.0 if end_ext is None else end_ext
+
+    if is_round:
+        # KLayout round-ended path places semicircular caps of radius `hw` at the ends of the straight body
+        # (retracted by `hw` from `bgn_ext`/`end_ext` so the circular cap never protrudes as a square corner!).
+        d0x, d0y = pts[1][0] - pts[0][0], pts[1][1] - pts[0][1]
+        l0 = math.hypot(d0x, d0y)
+        u0 = (d0x / l0, d0y / l0) if l0 > 1e-12 else (1.0, 0.0)
+        dnx, dny = pts[-1][0] - pts[-2][0], pts[-1][1] - pts[-2][1]
+        ln = math.hypot(dnx, dny)
+        un = (dnx / ln, dny / ln) if ln > 1e-12 else (1.0, 0.0)
+        b_body = max(0.0, float(bgn_ext) - hw)
+        e_body = max(0.0, float(end_ext) - hw)
+        polys = _build_path_segment_polys(pts, w, b_body, e_body)
+        round_caps = [
+            (pts[0][0] - b_body * u0[0], pts[0][1] - b_body * u0[1], hw),
+            (pts[-1][0] + e_body * un[0], pts[-1][1] + e_body * un[1], hw),
+        ]
+        return polys, round_caps, pts
+
+    polys = _build_path_segment_polys(pts, w, float(bgn_ext), float(end_ext))
+    return polys, [], pts
+
+
+def _poly_dist_to_point(px: float, py: float, ring: list[tuple[float, float]], tol: float) -> float:
+    if _point_in_ring(px, py, ring, tol=tol):
+        return 0.0
+    n = len(ring)
+    return min(
+        _point_to_seg_dist(px, py, ring[i][0], ring[i][1], ring[(i + 1) % n][0], ring[(i + 1) % n][1])
+        for i in range(n)
+    )
+
+
+def _poly_touches_box(ring: list[tuple[float, float]], box: list[float], tol: float) -> bool:
+    if len(ring) < 3:
+        return False
+    bx1, by1, bx2, by2 = box
+    for tx, ty in (
+        ((bx1 + bx2) * 0.5, (by1 + by2) * 0.5),
+        (bx1, by1),
+        (bx2, by1),
+        (bx2, by2),
+        (bx1, by2),
+    ):
+        if _point_in_ring(tx, ty, ring, tol=tol):
+            return True
+    for vx, vy in ring:
+        if bx1 - tol <= vx <= bx2 + tol and by1 - tol <= vy <= by2 + tol:
+            return True
+    box_edges = [
+        ((bx1, by1), (bx2, by1)),
+        ((bx2, by1), (bx2, by2)),
+        ((bx2, by2), (bx1, by2)),
+        ((bx1, by2), (bx1, by1)),
+    ]
+    rn = len(ring)
+    for i in range(rn):
+        e1, e2 = ring[i], ring[(i + 1) % rn]
+        for b1, b2 in box_edges:
+            if _seg_to_seg_dist(e1, e2, b1, b2) <= tol:
+                return True
+    return False
 
 
 def _shape_dist_to_point(sh: dict[str, Any], px: float, py: float, dbu: float, tol: float) -> float:
@@ -241,13 +508,17 @@ def _shape_dist_to_point(sh: dict[str, Any], px: float, py: float, dbu: float, t
                 )
             return best
     elif kind == "path":
-        pts, w = _extract_path_um(sh, dbu)
-        if len(pts) >= 2:
-            best = min(
-                _point_to_seg_dist(px, py, pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1])
-                for i in range(len(pts) - 1)
+        polys, round_caps, spine = _path_to_segment_polys_um(sh, dbu)
+        if polys:
+            best = min(_poly_dist_to_point(px, py, ring, tol) for ring in polys)
+            for cx, cy, r in round_caps:
+                best = min(best, max(0.0, math.hypot(px - cx, py - cy) - r))
+            return best
+        if len(spine) >= 2:
+            return min(
+                _point_to_seg_dist(px, py, spine[i][0], spine[i][1], spine[i + 1][0], spine[i + 1][1])
+                for i in range(len(spine) - 1)
             )
-            return max(0.0, best - w * 0.5)
     sbb = _shape_bbox_um(sh, dbu)
     if not sbb:
         return float("inf")
@@ -257,7 +528,7 @@ def _shape_dist_to_point(sh: dict[str, Any], px: float, py: float, dbu: float, t
 def _shape_touches_box_exact(sh: dict[str, Any], box: list[float], dbu: float, tol: float) -> bool:
     """Exact 2D test: does `sh` (`box`/`polygon` with holes/`path`) intersect or come within `tol` of `box`?
 
-    Eliminates AABB false positives from concave L/U-shapes, polygon holes, and bent paths!
+    Eliminates AABB false positives from concave L/U-shapes, polygon holes, and flush/bent/extended paths!
     """
     sbb = _shape_bbox_um(sh, dbu)
     if not sbb or _bbox_distance(sbb, box) > tol:
@@ -298,9 +569,16 @@ def _shape_touches_box_exact(sh: dict[str, Any], box: list[float], dbu: float, t
                             return True
             return False
     elif kind == "path":
-        pts, w = _extract_path_um(sh, dbu)
-        if len(pts) >= 2:
-            half_w = w * 0.5 + tol
+        polys, round_caps, spine = _path_to_segment_polys_um(sh, dbu)
+        if polys:
+            for ring in polys:
+                if _poly_touches_box(ring, box, tol):
+                    return True
+            for cx, cy, r in round_caps:
+                if _bbox_distance([cx, cy, cx, cy], box) <= r + tol:
+                    return True
+            return False
+        if len(spine) >= 2:
             bx1, by1, bx2, by2 = box
             box_edges = [
                 ((bx1, by1), (bx2, by1)),
@@ -308,15 +586,10 @@ def _shape_touches_box_exact(sh: dict[str, Any], box: list[float], dbu: float, t
                 ((bx2, by2), (bx1, by2)),
                 ((bx1, by2), (bx1, by1)),
             ]
-            for i in range(len(pts) - 1):
-                p1, p2 = pts[i], pts[i + 1]
-                if (
-                    _bbox_distance([p1[0], p1[1], p1[0], p1[1]], box) <= half_w
-                    or _bbox_distance([p2[0], p2[1], p2[0], p2[1]], box) <= half_w
-                ):
-                    return True
+            for i in range(len(spine) - 1):
+                p1, p2 = spine[i], spine[i + 1]
                 for b1, b2 in box_edges:
-                    if _seg_to_seg_dist(p1, p2, b1, b2) <= half_w:
+                    if _seg_to_seg_dist(p1, p2, b1, b2) <= tol:
                         return True
             return False
     # Plain box: already passed `_bbox_distance(sbb, box) <= tol`
@@ -358,6 +631,29 @@ def _cluster_violation_edges(cluster: dict[str, Any]) -> list[tuple[tuple[float,
     return edges
 
 
+def _shape_touched_edge_indices(
+    sh: dict[str, Any],
+    v_edges: list[tuple[tuple[float, float], tuple[float, float]]],
+    dbu: float,
+    tol: float,
+) -> set[int]:
+    """Return indices of violation edges whose interior is genuinely touched by `sh`."""
+    hit: set[int] = set()
+    for idx, ((x1, y1), (x2, y2)) in enumerate(v_edges):
+        seg_len = math.hypot(x2 - x1, y2 - y1)
+        if seg_len <= tol * 2.0:
+            if _shape_dist_to_point(sh, (x1 + x2) * 0.5, (y1 + y2) * 0.5, dbu, tol) <= tol:
+                hit.add(idx)
+        else:
+            for frac in (0.5, 0.25, 0.75):
+                mx = x1 + (x2 - x1) * frac
+                my = y1 + (y2 - y1) * frac
+                if _shape_dist_to_point(sh, mx, my, dbu, tol) <= tol:
+                    hit.add(idx)
+                    break
+    return hit
+
+
 def _shape_participates_in_violation(
     sh: dict[str, Any],
     cluster: dict[str, Any],
@@ -370,7 +666,7 @@ def _shape_participates_in_violation(
 
     - Rejects text labels and mismatched layers.
     - Uses tight manufacturing tolerance (`2 * dbu`, NOT 50 nm!) so nearby non-violating flat shapes don't match.
-    - Uses exact polygon/hole/path geometry so concave L/U-shapes and bent paths never match empty pockets.
+    - Uses exact polygon/hole/path geometry so concave L/U-shapes, flush butt-cap paths, and extended paths match truthfully.
     - When exact `edge-pair` edges are present, requires touching the edge interior (not merely kissing a single corner!).
     """
     if not isinstance(sh, dict):
@@ -386,25 +682,379 @@ def _shape_participates_in_violation(
     if not _shape_touches_box_exact(sh, vbb, dbu, tol):
         return False
 
-    # If exact edge-pair segments exist (e.g. min_space / separation), verify the shape actually
-    # touches the interior of at least one violation edge (rejecting corner-only kisses or parallel bystanders!).
     v_edges = _cluster_violation_edges(cluster)
     if v_edges:
-        for (x1, y1), (x2, y2) in v_edges:
-            seg_len = math.hypot(x2 - x1, y2 - y1)
-            if seg_len <= tol * 2.0:
-                if _shape_dist_to_point(sh, (x1 + x2) * 0.5, (y1 + y2) * 0.5, dbu, tol) <= tol:
-                    return True
-            else:
-                # Sample interior points (25%, 50%, 75%) along the violation edge so corner-only kisses fail!
-                for frac in (0.5, 0.25, 0.75):
-                    mx = x1 + (x2 - x1) * frac
-                    my = y1 + (y2 - y1) * frac
-                    if _shape_dist_to_point(sh, mx, my, dbu, tol) <= tol:
-                        return True
-        return False
+        return bool(_shape_touched_edge_indices(sh, v_edges, dbu, tol))
 
     return True
+
+
+def _inv_transform_point(
+    px: float,
+    py: float,
+    trans: dict[str, Any],
+    dbu: float,
+    offset_um: tuple[float, float] = (0.0, 0.0),
+) -> tuple[float, float]:
+    """Exact inverse of KLayout `pya.ICplxTrans(mag, rotation_deg, mirror, dx, dy)` (+ array offset)."""
+    scale = float(dbu or 0.001)
+    if trans.get("dx_um") is not None:
+        dx = float(trans["dx_um"])
+    else:
+        dx = float(trans.get("dx_dbu") or 0.0) * scale
+    if trans.get("dy_um") is not None:
+        dy = float(trans["dy_um"])
+    else:
+        dy = float(trans.get("dy_dbu") or 0.0) * scale
+    tx = dx + offset_um[0]
+    ty = dy + offset_um[1]
+    mag = float(trans.get("magnification") or trans.get("mag") or 1.0)
+    if abs(mag) < 1e-12:
+        mag = 1.0
+    rot_deg = float(trans.get("rotation_deg") if trans.get("rotation_deg") is not None else (trans.get("angle") or 0.0))
+    mirror = bool(trans.get("mirror", False))
+
+    ux = (px - tx) / mag
+    uy = (py - ty) / mag
+    rad = math.radians(rot_deg)
+    c = math.cos(rad)
+    s = math.sin(rad)
+    rx = ux * c + uy * s
+    ry = -ux * s + uy * c
+    if mirror:
+        ry = -ry
+    return (rx, ry)
+
+
+def _inv_transform_cluster_and_box(
+    cluster: dict[str, Any],
+    vbb: list[float],
+    trans: dict[str, Any],
+    dbu: float,
+    offset_um: tuple[float, float] = (0.0, 0.0),
+) -> tuple[dict[str, Any], list[float]]:
+    corners = [
+        _inv_transform_point(vbb[0], vbb[1], trans, dbu, offset_um),
+        _inv_transform_point(vbb[2], vbb[1], trans, dbu, offset_um),
+        _inv_transform_point(vbb[2], vbb[3], trans, dbu, offset_um),
+        _inv_transform_point(vbb[0], vbb[3], trans, dbu, offset_um),
+    ]
+    local_vbb = [
+        min(p[0] for p in corners),
+        min(p[1] for p in corners),
+        max(p[0] for p in corners),
+        max(p[1] for p in corners),
+    ]
+    v_edges = _cluster_violation_edges(cluster)
+    local_edges: list[list[float]] = []
+    for (x1, y1), (x2, y2) in v_edges:
+        lx1, ly1 = _inv_transform_point(x1, y1, trans, dbu, offset_um)
+        lx2, ly2 = _inv_transform_point(x2, y2, trans, dbu, offset_um)
+        local_edges.append([lx1, ly1, lx2, ly2])
+    local_cluster = dict(cluster)
+    local_cluster["bbox_um"] = local_vbb
+    if local_edges:
+        local_cluster["sample_items"] = [{"geometry": {"kind": "edge_pair", "edges": local_edges}}]
+    else:
+        local_cluster["sample_items"] = []
+    return local_cluster, local_vbb
+
+
+def _candidate_array_offsets_um(
+    inst: dict[str, Any],
+    vbb: list[float],
+    dbu: float,
+) -> list[tuple[float, float]]:
+    """Return O(1) candidate array translation offsets nearest to `vbb` (or `[(0, 0)]` for single instances)."""
+    arr = inst.get("array")
+    if not isinstance(arr, dict):
+        return [(0.0, 0.0)]
+    na = max(1, int(arr.get("na") or 1))
+    nb = max(1, int(arr.get("nb") or 1))
+    if na == 1 and nb == 1:
+        return [(0.0, 0.0)]
+    scale = float(dbu or 0.001)
+    a_raw = arr.get("a_um") or arr.get("a_dbu") or [0, 0]
+    b_raw = arr.get("b_um") or arr.get("b_dbu") or [0, 0]
+    a_scale = 1.0 if arr.get("a_um") is not None else scale
+    b_scale = 1.0 if arr.get("b_um") is not None else scale
+    ax, ay = float(a_raw[0]) * a_scale, float(a_raw[1]) * a_scale
+    bx, by = float(b_raw[0]) * b_scale, float(b_raw[1]) * b_scale
+
+    if na * nb <= 25:
+        return [(ia * ax + ib * bx, ia * ay + ib * by) for ia in range(na) for ib in range(nb)]
+
+    ibb = _shape_bbox_um(inst, dbu)
+    if ibb:
+        # Exact (ia=0, ib=0) element bbox center regardless of child cell local origin, rotation, mirror, or mag!
+        b0_cx = (ibb[0] + ibb[2]) * 0.5 - 0.5 * ((na - 1) * ax + (nb - 1) * bx)
+        b0_cy = (ibb[1] + ibb[3]) * 0.5 - 0.5 * ((na - 1) * ay + (nb - 1) * by)
+    else:
+        trans = inst.get("trans") if isinstance(inst.get("trans"), dict) else {}
+        b0_cx = float(trans["dx_um"]) if trans.get("dx_um") is not None else float(trans.get("dx_dbu") or 0.0) * scale
+        b0_cy = float(trans["dy_um"]) if trans.get("dy_um") is not None else float(trans.get("dy_dbu") or 0.0) * scale
+    vcx = (vbb[0] + vbb[2]) * 0.5 - b0_cx
+    vcy = (vbb[1] + vbb[3]) * 0.5 - b0_cy
+
+    det = ax * by - ay * bx
+    if abs(det) > 1e-12:
+        fa = (vcx * by - vcy * bx) / det
+        fb = (ax * vcy - ay * vcx) / det
+    else:
+        a2 = ax * ax + ay * ay
+        b2 = bx * bx + by * by
+        fa = ((vcx * ax + vcy * ay) / a2) if a2 > 1e-12 else 0.0
+        fb = ((vcx * bx + vcy * by) / b2) if b2 > 1e-12 else 0.0
+    ia0 = max(0, min(na - 1, int(round(fa))))
+    ib0 = max(0, min(nb - 1, int(round(fb))))
+    out: list[tuple[float, float]] = []
+    for ia in range(max(0, ia0 - 2), min(na, ia0 + 3)):
+        for ib in range(max(0, ib0 - 2), min(nb, ib0 + 3)):
+            out.append((ia * ax + ib * bx, ia * ay + ib * by))
+    return out or [(0.0, 0.0)]
+
+
+def _layer_index_map(ctx: ToolContext) -> dict[int, str]:
+    idx_to_ld: dict[int, str] = {}
+    try:
+        ll = ctx.call_klink("layer.list", {}) or {}
+        for it in (ll.get("layers") if isinstance(ll, dict) else []) or []:
+            if isinstance(it, dict) and it.get("layer_index") is not None and it.get("layer") is not None:
+                idx_to_ld[int(it["layer_index"])] = "%d/%d" % (int(it["layer"]), int(it.get("datatype", 0)))
+    except Exception:
+        pass
+    return idx_to_ld
+
+
+def _child_has_allowed_layer(inst: dict[str, Any], allowed_layers: Optional[set[str]]) -> Optional[bool]:
+    """Return True if `child_shapes_by_layer` lists non-text shapes on `allowed_layers`, False if disjoint, None if unknown."""
+    if not allowed_layers:
+        return None
+    csl = inst.get("child_shapes_by_layer")
+    if not isinstance(csl, dict):
+        return None
+    if not csl:
+        return False
+    for ly, stats in csl.items():
+        if str(ly).strip() not in allowed_layers:
+            continue
+        if isinstance(stats, dict):
+            nt = stats.get("non_text")
+            cnt = stats.get("count")
+            if (nt is not None and int(nt) > 0) or (nt is None and int(cnt or 0) > 0):
+                return True
+        elif int(stats or 0) > 0:
+            return True
+    return False
+
+
+def _find_participating_instances(
+    parent_cell: str,
+    cluster: dict[str, Any],
+    vbb: list[float],
+    ctx: ToolContext,
+    *,
+    allowed_layers: Optional[set[str]] = None,
+    idx_to_ld: Optional[dict[int, str]] = None,
+    depth: int = 0,
+    max_depth: int = 4,
+    visited_path: Optional[tuple[str, ...]] = None,
+) -> tuple[list[dict[str, Any]], bool, Optional[str]]:
+    """Disambiguate WHICH child instance(s) genuinely participate in a violation at `vbb`.
+
+    - Tight spatial tolerance (`max(2*dbu, 5nm)`) eliminates unrelated nearby sibling instances.
+    - Inverse-transforms `vbb` and violation edges through each instance's `trans` (+ array offsets)
+      and verifies actual metal participation in the child cell (recursing into nested wrappers `MID -> LEAF`),
+      eliminating hollow L/frame wrapper instances and wrong-layer sibling instances!
+    - Preserves fail-closed behavior on `instance.query` / `shape.query` errors or truncation.
+    """
+    dbu = float(ctx.dbu or 0.001)
+    inst_tol = max(dbu * 2.0, 0.005)
+    q_pad = max(dbu * 5.0, 0.01)
+    q_vbb = [vbb[0] - q_pad, vbb[1] - q_pad, vbb[2] + q_pad, vbb[3] + q_pad]
+    try:
+        iq = ctx.call_klink("instance.query", {"parent": parent_cell, "bbox_um": q_vbb, "limit": 5000})
+    except Exception as exc:
+        return [], False, str(exc)
+
+    insts = iq.get("instances") if isinstance(iq, dict) and isinstance(iq.get("instances"), list) else []
+    inst_truncated = bool(isinstance(iq, dict) and iq.get("truncated"))
+    if idx_to_ld is None:
+        idx_to_ld = _layer_index_map(ctx)
+    v_edges = _cluster_violation_edges(cluster)
+    path_prefix = visited_path or (parent_cell,)
+    participants: list[dict[str, Any]] = []
+
+    for inst in insts:
+        if not isinstance(inst, dict):
+            continue
+        ibb = _shape_bbox_um(inst, dbu)
+        child_name = str(inst.get("child") or inst.get("cell") or "").strip()
+        if not ibb or not child_name or not _boxes_overlap(ibb, vbb, pad=inst_tol):
+            continue
+        if child_name in path_prefix:
+            continue
+
+        trans = inst.get("trans") if isinstance(inst.get("trans"), dict) else None
+        has_allowed = _child_has_allowed_layer(inst, allowed_layers)
+
+        if trans is None:
+            # Minimal unit-test mock without `trans`: respect explicit `child_shapes_by_layer` if provided
+            if has_allowed is False and depth < max_depth:
+                # Check if child is an empty wrapper around deeper sub-instances
+                sub_parts, sub_trunc, sub_err = _find_participating_instances(
+                    child_name,
+                    cluster,
+                    vbb,
+                    ctx,
+                    allowed_layers=allowed_layers,
+                    idx_to_ld=idx_to_ld,
+                    depth=depth + 1,
+                    max_depth=max_depth,
+                    visited_path=path_prefix + (child_name,),
+                )
+                if sub_trunc:
+                    inst_truncated = True
+                if sub_parts:
+                    participants.extend(sub_parts)
+                elif sub_err is not None:
+                    # Could not inspect child sub-instances -> fail closed on this instance
+                    participants.append(
+                        {"child": child_name, "leaf_cell": child_name, "path": list(path_prefix) + [child_name], "touched_edges": set(), "verified": False}
+                    )
+                continue
+            participants.append(
+                {"child": child_name, "leaf_cell": child_name, "path": list(path_prefix) + [child_name], "touched_edges": set(), "verified": False}
+            )
+            continue
+
+        # Full KLink `trans` available: transform violation into child's local coordinates and verify actual geometry!
+        offsets = _candidate_array_offsets_um(inst, vbb, dbu)
+        matched_edges: set[int] = set()
+        direct_verified = False
+        direct_uncertain = False
+        sub_matches: list[dict[str, Any]] = []
+
+        for offset_um in offsets:
+            local_cluster, local_vbb = _inv_transform_cluster_and_box(cluster, vbb, trans, dbu, offset_um=offset_um)
+            local_tol = max(dbu * 2.0, 1e-4)
+            local_edges = _cluster_violation_edges(local_cluster)
+
+            # 1) Check direct shapes in `child_name` (skip RPC if `child_shapes_by_layer` proved 0 allowed-layer shapes)
+            if has_allowed is not False:
+                l_pad = max(dbu * 5.0, 0.02)
+                lq_params: dict[str, Any] = {
+                    "cell": child_name,
+                    "bbox_dbu": [
+                        int(math.floor((local_vbb[0] - l_pad) / dbu)),
+                        int(math.floor((local_vbb[1] - l_pad) / dbu)),
+                        int(math.ceil((local_vbb[2] + l_pad) / dbu)),
+                        int(math.ceil((local_vbb[3] + l_pad) / dbu)),
+                    ],
+                    "limit": 250,
+                }
+                if allowed_layers:
+                    lq_params["layers"] = sorted(allowed_layers)
+                try:
+                    sq = ctx.call_klink("shape.query", lq_params)
+                    if isinstance(sq, dict) and isinstance(sq.get("shapes"), list):
+                        if sq.get("truncated"):
+                            direct_uncertain = True
+                        for raw_sh in sq["shapes"]:
+                            if not isinstance(raw_sh, dict):
+                                continue
+                            sh_c = dict(raw_sh)
+                            if "layer" not in sh_c and sh_c.get("layer_index") is not None:
+                                mapped = idx_to_ld.get(int(sh_c["layer_index"]))
+                                if mapped:
+                                    sh_c["layer"] = mapped
+                            if _shape_participates_in_violation(
+                                sh_c, local_cluster, local_vbb, dbu, allowed_layers=allowed_layers
+                            ):
+                                direct_verified = True
+                                if local_edges:
+                                    matched_edges |= _shape_touched_edge_indices(sh_c, local_edges, dbu, local_tol)
+                    else:
+                        direct_uncertain = True
+                except Exception:
+                    direct_uncertain = True
+
+            # 2) Check nested sub-instances (`TOP -> WRAP -> LEAF`) if not already all-edges verified locally
+            need_sub_check = (depth + 1 < max_depth) and (
+                (not direct_verified) or (v_edges and len(matched_edges) < len(v_edges))
+            )
+            if need_sub_check:
+                sparts, strunc, _serr = _find_participating_instances(
+                    child_name,
+                    local_cluster,
+                    local_vbb,
+                    ctx,
+                    allowed_layers=allowed_layers,
+                    idx_to_ld=idx_to_ld,
+                    depth=depth + 1,
+                    max_depth=max_depth,
+                    visited_path=path_prefix + (child_name,),
+                )
+                if strunc:
+                    inst_truncated = True
+                if sparts:
+                    sub_matches.extend(sparts)
+
+        if direct_verified or direct_uncertain:
+            participants.append(
+                {
+                    "child": child_name,
+                    "leaf_cell": child_name,
+                    "path": list(path_prefix) + [child_name],
+                    "touched_edges": matched_edges,
+                    "verified": direct_verified,
+                }
+            )
+        if sub_matches:
+            participants.extend(sub_matches)
+
+    return participants, inst_truncated, None
+
+
+def _ensure_report_matches_live_cell(args: dict[str, Any], ctx: ToolContext) -> tuple[str, Optional[str]]:
+    """Sync active cell from KLayout and drop `ctx.last_drc_report` if it belongs to another cell (TOP <-> ALT).
+
+    Returns `(live_cell, dropped_stale_cell)`.
+    """
+    live_info: dict[str, Any] = {}
+    try:
+        live_info = ctx.refresh_layout_meta() or {}
+    except Exception:
+        live_info = {}
+    live_cell = str(args.get("cell") or ctx.active_cell or "").strip()
+    has_explicit_cluster = isinstance(args.get("cluster"), dict) and bool(args["cluster"].get("bbox_um"))
+    if has_explicit_cluster or not isinstance(ctx.last_drc_report, dict):
+        return live_cell, None
+
+    rep = ctx.last_drc_report
+    rep_cell = str(
+        rep.get("cell")
+        or rep.get("audited_cell")
+        or rep.get("active_cell")
+        or rep.get("top_cell")
+        or ""
+    ).strip()
+    if live_cell and rep_cell and rep_cell != live_cell:
+        ctx.last_drc_report = None
+        return live_cell, rep_cell
+
+    # Fallback when synthetic/legacy report omitted `cell`/`top_cell`: if all cluster cells are sibling top cells != live_cell
+    if live_cell and not rep_cell:
+        top_cells = {str(c).strip() for c in (live_info.get("top_cells") or []) if str(c).strip()}
+        c_cells = [
+            str(c.get("cell") or "").strip()
+            for c in (rep.get("clusters") or [])
+            if isinstance(c, dict) and str(c.get("cell") or "").strip()
+        ]
+        if c_cells and all(c != live_cell and c in top_cells for c in c_cells):
+            ctx.last_drc_report = None
+            return live_cell, c_cells[0]
+    return live_cell, None
 
 
 def _find_cluster(args: dict[str, Any], ctx: ToolContext) -> Optional[dict[str, Any]]:
@@ -774,21 +1424,40 @@ def _query_local_shapes(cluster: dict[str, Any], cell: str, ctx: ToolContext) ->
 def _handle_drc_repair_plan(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     from .verify import _handle_drc_run
 
-    ctx.refresh_layout_meta()
+    live_cell, dropped_cell = _ensure_report_matches_live_cell(args, ctx)
     cluster = _find_cluster(args, ctx)
     auto_refreshed = False
     if cluster is None and ctx.last_drc_report is None and ctx.last_drc_code:
-        # Cross-turn or same-turn post-edit cache was invalidated; auto-refresh DRC with last known script!
+        # Cross-turn, cell-switch, or same-turn post-edit cache was invalidated; auto-refresh DRC with last known script!
         ref_res = _handle_drc_run({"code": ctx.last_drc_code, "highlight_violations": False, "emit_ui_card": False}, ctx)
         auto_refreshed = True
         if ref_res.ok:
+            # Verify the refreshed report ACTUALLY audited `live_cell` (guards against standalone scripts hardcoding another cell!)
+            if isinstance(ctx.last_drc_report, dict) and live_cell:
+                ref_cell = str(
+                    ctx.last_drc_report.get("cell")
+                    or ctx.last_drc_report.get("audited_cell")
+                    or ctx.last_drc_report.get("top_cell")
+                    or ""
+                ).strip()
+                if ref_cell and ref_cell != live_cell:
+                    ctx.last_drc_report = None
+                    return ToolResult.failure(
+                        "当前活动单元为 %s，但自动复跑的 DRC 脚本实际审计的是单元 %s；为防止跨单元混用违规坐标，已拒绝生成修复候选，请先针对 %s 显式运行 drc_run。"
+                        % (live_cell, ref_cell, live_cell)
+                    )
             cluster = _find_cluster(args, ctx)
     if cluster is None:
         if auto_refreshed and isinstance(ctx.last_drc_report, dict) and int(ctx.last_drc_report.get("total_violations") or 0) == 0:
             return ToolResult.failure("最新 DRC 复查结果为 0 违例，当前已无待修复的违例簇。")
+        if dropped_cell:
+            return ToolResult.failure(
+                "当前活动单元已切换为 %s，先前缓存的 DRC 报告属于单元 %s（已自动丢弃以防跨单元混用坐标），请先针对 %s 运行 drc_run。"
+                % (live_cell or "当前单元", dropped_cell, live_cell or "当前单元")
+            )
         return ToolResult.failure("当前会话没有缓存的 DRC 违例簇，请先运行 drc_run 或显式传入 cluster。")
 
-    cell = str(cluster.get("cell") or ctx.resolve_cell(args.get("cell")) or "")
+    cell = str(cluster.get("cell") or live_cell or ctx.resolve_cell(args.get("cell")) or "")
     frozen_cells = [str(c) for c in (args.get("frozen_cells") or [])]
     if cell and cell in frozen_cells:
         return ToolResult.failure("违例所在单元 %s 已被标记为冻结上下文（frozen_cells），禁止自动修改。" % cell)
@@ -798,8 +1467,8 @@ def _handle_drc_repair_plan(args: dict[str, Any], ctx: ToolContext) -> ToolResul
     # Cell-First hierarchy guard:
     # Check whether ANY direct flat shape in `cell` ACTUALLY participates in the violation geometry
     # using exact 2D polygon/hole/path/edge-pair tests (NOT loose AABB or ±8 µm context window!).
-    # Also use KLink 0.7.0's spatial `bbox_um` filter + high `limit` on `instance.query`, and
-    # fail closed if instance enumeration is truncated (`truncated=true`)!
+    # When none participates locally, disambiguate EXACT participating child instance(s) using tight
+    # tolerance + inverse `trans` geometry verification (eliminating hollow/wrong-layer/nearby decoys!).
     if cell and isinstance(cluster.get("bbox_um"), list) and len(cluster["bbox_um"]) == 4:
         vbb = [float(v) for v in cluster["bbox_um"]]
         allowed_layers = {str(x).strip() for x in (cluster.get("layers") or []) if str(x).strip()}
@@ -812,28 +1481,35 @@ def _handle_drc_repair_plan(args: dict[str, Any], ctx: ToolContext) -> ToolResul
         ]
 
         if not direct_hit_shapes:
-            q_vbb = [vbb[0] - 0.5, vbb[1] - 0.5, vbb[2] + 0.5, vbb[3] + 0.5]
-            try:
-                iq = ctx.call_klink("instance.query", {"parent": cell, "bbox_um": q_vbb, "limit": 5000})
-            except Exception as exc:
+            participants, inst_truncated, iq_err = _find_participating_instances(
+                cell,
+                cluster,
+                vbb,
+                ctx,
+                allowed_layers=allowed_layers or None,
+            )
+            if iq_err is not None:
                 return ToolResult.failure(
                     "在顶层单元 %s 违例几何处未查到直接参与违例的扁平图形，且子实例查询（instance.query）失败（%s），无法确认违例归属；为防在错误单元层糊补丁，已拒绝生成顶层修复候选。"
-                    % (cell, exc)
+                    % (cell, iq_err)
                 )
-            insts = iq.get("instances") if isinstance(iq, dict) and isinstance(iq.get("instances"), list) else []
-            inst_truncated = bool(isinstance(iq, dict) and iq.get("truncated"))
-            hit_children: list[str] = []
-            for inst in insts:
-                if not isinstance(inst, dict):
-                    continue
-                ibb = _shape_bbox_um(inst, ctx.dbu)
-                child_name = str(inst.get("child") or inst.get("cell") or "")
-                if ibb and child_name and _boxes_overlap(ibb, vbb, pad=0.5) and child_name not in hit_children:
-                    hit_children.append(child_name)
-            if hit_children:
+            if participants:
+                v_edges = _cluster_violation_edges(cluster)
+                leaf_names = list(dict.fromkeys(str(p.get("leaf_cell") or p.get("child") or "") for p in participants if (p.get("leaf_cell") or p.get("child"))))
+                has_edge_split = (
+                    len(participants) >= 2
+                    and len(v_edges) >= 2
+                    and all(bool(p.get("touched_edges")) for p in participants)
+                    and not any(len(p["touched_edges"]) >= len(v_edges) for p in participants)
+                )
+                if has_edge_split:
+                    return ToolResult.failure(
+                        "违例簇 %s 位于单元 %s 中多个子实例之间（涉及子单元实例 %s；顶层在该处无直接参与的扁平图形）；为守住 Cell-First 层次化原则，禁止在顶层糊补丁，请在 %s 调整相关实例相对位置或检查对应子单元。"
+                        % (cluster.get("cluster_id") or "C01", cell, ", ".join(leaf_names[:4]), cell)
+                    )
                 return ToolResult.failure(
                     "违例簇 %s 位于子单元实例 %s 内部（顶层 %s 在违例几何处无直接参与的扁平图形）；为守住 Cell-First 层次化原则，禁止在顶层糊补丁，请先切入对应子单元再执行修复。"
-                    % (cluster.get("cluster_id") or "C01", ", ".join(hit_children[:4]), cell)
+                    % (cluster.get("cluster_id") or "C01", ", ".join(leaf_names[:4]), cell)
                 )
             if inst_truncated:
                 return ToolResult.failure(
@@ -994,11 +1670,25 @@ def _handle_drc_batch_auto_fix(args: dict[str, Any], ctx: ToolContext) -> ToolRe
     import json
     from .verify import _handle_drc_run
 
+    live_cell, _dropped_cell = _ensure_report_matches_live_cell(args, ctx)
     rep = ctx.last_drc_report
     recheck_code = str(args.get("drc_code") or ctx.last_drc_code or "").strip()
     if (not isinstance(rep, dict) or not (rep.get("clusters") or [])) and recheck_code:
         ref_res = _handle_drc_run({"code": recheck_code, "highlight_violations": False, "emit_ui_card": False}, ctx)
         if ref_res.ok:
+            if isinstance(ctx.last_drc_report, dict) and live_cell:
+                ref_cell = str(
+                    ctx.last_drc_report.get("cell")
+                    or ctx.last_drc_report.get("audited_cell")
+                    or ctx.last_drc_report.get("top_cell")
+                    or ""
+                ).strip()
+                if ref_cell and ref_cell != live_cell:
+                    ctx.last_drc_report = None
+                    return ToolResult.failure(
+                        "当前活动单元为 %s，但 DRC 脚本实际审计的是单元 %s；为防跨单元误修，已拒绝批量修复。"
+                        % (live_cell, ref_cell)
+                    )
             rep = ctx.last_drc_report
     if not isinstance(rep, dict) or not (rep.get("clusters") or []):
         return ToolResult.failure("当前没有待修复的 DRC 违例簇，请先运行 drc_run。")
@@ -1068,33 +1758,27 @@ def _handle_drc_batch_auto_fix(args: dict[str, Any], ctx: ToolContext) -> ToolRe
                 if _shape_participates_in_violation(sh, target_cluster, tvbb_f, ctx.dbu, allowed_layers=t_allowed_layers or None)
             ]
             if not direct_hits:
-                q_tbb = [tvbb_f[0] - 0.5, tvbb_f[1] - 0.5, tvbb_f[2] + 0.5, tvbb_f[3] + 0.5]
-                try:
-                    inst_res = ctx.call_klink(
-                        "instance.query",
-                        {"parent": cell, "bbox_um": q_tbb, "limit": 5000},
-                    ) or {}
-                    inst_list = inst_res.get("instances") if isinstance(inst_res, dict) and isinstance(inst_res.get("instances"), list) else []
-                    has_hit_child = any(
-                        isinstance(ins, dict)
-                        and _shape_bbox_um(ins, ctx.dbu)
-                        and _boxes_overlap(_shape_bbox_um(ins, ctx.dbu), tvbb_f, pad=0.5)
-                        for ins in inst_list
-                    )
-                    if has_hit_child or bool(isinstance(inst_res, dict) and inst_res.get("truncated")):
-                        skipped_keys.add(target_key)
-                        skipped_log.append(
-                            {
-                                "cluster_id": cid,
-                                "rule_id": target_cluster.get("rule_id"),
-                                "reason": "违例源自子单元实例内部或实例查询截断（已按 Cell-First 原则跳过顶层硬补）",
-                            }
-                        )
-                        continue
-                except Exception:
+                b_parts, b_trunc, b_err = _find_participating_instances(
+                    cell,
+                    target_cluster,
+                    tvbb_f,
+                    ctx,
+                    allowed_layers=t_allowed_layers or None,
+                )
+                if b_err is not None:
                     skipped_keys.add(target_key)
                     skipped_log.append(
                         {"cluster_id": cid, "rule_id": target_cluster.get("rule_id"), "reason": "子实例归属查询失败，已按 Cell-First 原则跳过顶层硬补"}
+                    )
+                    continue
+                if b_parts or b_trunc:
+                    skipped_keys.add(target_key)
+                    skipped_log.append(
+                        {
+                            "cluster_id": cid,
+                            "rule_id": target_cluster.get("rule_id"),
+                            "reason": "违例源自子单元实例内部/实例间交互或实例查询截断（已按 Cell-First 原则跳过顶层硬补）",
+                        }
                     )
                     continue
 
@@ -1251,11 +1935,16 @@ def _handle_drc_apply_fix(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     """Apply a bounded candidate repair action (or batch `cluster_id='ALL'`) with DRC verification & backtracking."""
     from .verify import _handle_drc_run
 
-    ctx.refresh_layout_meta()
+    live_cell, dropped_cell = _ensure_report_matches_live_cell(args, ctx)
     if str(args.get("cluster_id") or "").strip().upper() == "ALL":
         return _handle_drc_batch_auto_fix(args, ctx)
     cluster = _find_cluster(args, ctx)
     if cluster is None and not isinstance(args.get("edit_spec"), dict):
+        if dropped_cell:
+            return ToolResult.failure(
+                "当前活动单元已切换为 %s，先前缓存的 DRC 报告属于单元 %s（已自动丢弃以防跨单元误修），请先重新运行 drc_run + drc_repair_plan。"
+                % (live_cell or "当前单元", dropped_cell)
+            )
         return ToolResult.failure("缺少可修复的 DRC 违例簇，请先调用 drc_run + drc_repair_plan。")
 
     cell = str((cluster or {}).get("cell") or ctx.resolve_cell(args.get("cell")) or "")

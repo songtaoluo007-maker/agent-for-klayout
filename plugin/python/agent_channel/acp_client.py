@@ -12,7 +12,7 @@ from .backends import klink_mcp_server
 CLIENT_INFO = {
     "name": "klayout-agent-channel",
     "title": "KLayout Vertical Agent Dock",
-    "version": "0.5.8",
+    "version": "0.5.9",
 }
 
 EXTERNAL_SYSTEM_PROMPT = (

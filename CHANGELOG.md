@@ -4,6 +4,28 @@ All notable changes to **Agent Channel for KLayout (`agent-for-klayout`)** are d
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), aligned with `plugin/grain.xml` versions.
 
+## [0.5.9] - 2026-12-31
+
+### Fixed (Round-8 Red-Team Remediation — Cross-Cell Isolation, Path/Multi-Instance Geometry, Redo Anomalies & Lower-Bound Reporting)
+- **P1 — Strict Per-Cell DRC Cache & Report Isolation (`harness.py`, `tools/verify.py`, `tools/drc_repair.py`, `acp_server.py`)**:
+  - Synced live `layout.info` (`ctx.refresh_layout_meta()`) before `drc_run` and bound every full-chip DRC report to its exact audited cell (`<top-cell>` -> `drc.run.audited_cell` -> live `active_cell`).
+  - Upgraded `drc_cache[project_id]` from single-slot to per-cell `by_cell[cell_name]` isolation with strict `cached_cell == live_cell == rep_cell` verification at turn start, pre-tool, and post-tool (eliminating the `TOP ↔ ALT` 12 µm cross-cell coordinate leakage across consecutive turns and mid-turn switches), invalidating all cell buckets on write/revert.
+  - Added `_ensure_report_matches_live_cell()` in `drc_repair_plan`, `drc_apply_fix`, and `drc_batch_auto_fix`, plus post-auto-refresh audited-cell verification to reject mismatched standalone DRC scripts.
+- **P1 — Exact KLayout `pya.Path` Butt-Cap / End-Extension Geometry & Multi-Instance Hierarchy Disambiguation (`tools/drc_repair.py`)**:
+  - Replaced capsule path approximation with exact mitered 4-corner segment polygons (`_path_to_segment_polys_um`, `_build_path_segment_polys`): flush butt-caps (`bgn_ext=0, end_ext=0`) have zero false overhang; explicit `bgn_ext`/`end_ext`/`round` are honored directly, and missing KLink 0.7.0 extension fields are inferred accurately from `bbox_dbu`.
+  - Added `_find_participating_instances()` with tight `max(2*dbu, 5 nm)` spatial tolerance, `child_shapes_by_layer` filtering, exact inverse `pya.ICplxTrans` (rotation/mirror/mag + O(1) arbitrary-origin array lookup) child geometry verification, and recursive `TOP -> WRAP -> LEAF` traversal — eliminating nearby, hollow L/frame, and wrong-layer decoy instances while distinguishing internal child-cell violations from inter-instance placement violations.
+- **P1 — Exhaustive Redo Receipt Anomaly Reconciliation (`tools/verify.py`, `acp_server.py`)**:
+  - Added `_classify_edit_step_receipt()` so empty `{}`, non-dict, `ok=false`, and schema-less receipts return `status="error", receipt_anomalous=True` (never falsely counting as `done=1`).
+  - Recorded `step_chain_hashes` across multi-step undo chains and rebuilt `_auto_redo_and_reply()` into a complete 3-outcome state machine: reconciles live-verified recovery for ANY redo anomaly (`timeout`/`error`/`partial`/`noop`/malformed `{}`), reports proven exact `undone=m` only when live canvas hash uniquely matches `chain_hashes[m]`, and reports `undoneConfirmed=False, canvasState="unknown"` for every unconfirmed/contradictory case (including `redo_ok=True` with failed readback or stack-top mismatch).
+- **P2 — Unlocated Cluster Lower-Bound, Truthful Markdown Export & Extra RDB Anomaly Guards (`tools/rdb_parser.py`, `tools/verify.py`, `session_store.py`)**:
+  - Tracked `located_items` across XML and KLink summary parsers so unlocated or truncated items (`located_items < total_violations`) automatically flag `clusters_is_lower_bound=True`.
+  - Fixed `render_transcript_markdown()` for `drc_clusters` to fall back to `categories`/`primary_kind` (eliminating empty ``规则 `` ``), surface `clustersIsLowerBound` / unlocated lower bounds, and indicate `当前列出前 K 个` when truncated past 8 clusters.
+  - Hardened `parse_lyrdb_xml()` against empty structural `<report-database/>` and hardened `parse_klink_rdb_summary()` to traverse ALL present child-list keys (`sub_categories` + `children` without early `break`) and fail closed on `errors`, `incomplete`/`partial`/`timed_out`, bad `status`, non-bool flags, malformed `multiplicity`, and `subcategories_checked=False` alongside `rdb_num_items=0`.
+
+### Added
+- **Round-8 Regression Suite & Closure Report (`tests/test_v5_2_redteam_fixes.py`, `docs/red-team-remediation-v0.5.9.md`)**:
+  - Added 4 comprehensive Round-8 regression suites (`170` total pytest tests passing) plus live KLayout `0.30.13` native verification of `TOP ↔ ALT` cell switching across 2 turns, real `pya.Path` butt-cap/end-extension + `pya.ICplxTrans` multi-instance disambiguation, and real `pya.Manager` redo anomaly reconciliation.
+
 ## [0.5.8] - 2026-12-30
 
 ### Fixed (Round-7 Invariant-Complete Hardening — Final Release Candidate)

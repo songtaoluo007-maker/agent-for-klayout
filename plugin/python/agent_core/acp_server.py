@@ -1033,19 +1033,34 @@ class AcpAgentServer:
             revs = self._session_drc_cache.setdefault("revisions", {})
             revs[stack_key] = int(revs.get(stack_key) or 0) + 1
             drc_cache_map = self._session_drc_cache.setdefault("drc_cache", {})
-            if isinstance(drc_cache_map.get(stack_key), dict):
-                drc_cache_map[stack_key]["report"] = None
-                drc_cache_map[stack_key]["stale"] = True
+            bucket = drc_cache_map.get(stack_key)
+            if isinstance(bucket, dict):
+                if isinstance(bucket.get("by_cell"), dict):
+                    for crec in bucket["by_cell"].values():
+                        if isinstance(crec, dict):
+                            crec["report"] = None
+                            crec["stale"] = True
+                bucket["report"] = None
+                bucket["stale"] = True
 
-        def _auto_redo_and_reply(popped_n: int, cause_msg: str, *, pre_redo_hash: str = "") -> None:
+        def _auto_redo_and_reply(
+            popped_n: int,
+            cause_msg: str,
+            *,
+            pre_redo_hash: str = "",
+            chain_hashes: Optional[dict[int, str]] = None,
+        ) -> None:
             """Attempt lossless `edit.redo` recovery after a post-undo ownership mismatch.
 
-            Reconciles lost-receipt timeouts via live geometry + edit.status readback:
-            - If live readback proves the canvas & stack top returned identically to pre-click state
-              (even when `edit.redo`'s TCP receipt timed out!), report `restoredViaRedo=True, undone=0`!
-            - If live readback proves `edit.redo` had 0 effect (`chk_fp == pre_redo_hash`), report exact `undone=popped_n`!
-            - If redo timed out AND readback fails or shows an ambiguous intermediate state, NEVER fabricate an exact
-              `net_undone` count — report `canvasState="unknown", undoneConfirmed=False`!
+            Full 3-outcome reconciliation covering ALL redo receipt anomalies
+            (`timeout`, `error`, `partial`, `noop`, malformed `{}`, AND `completed` with failed readback):
+            1. Proven restored (`chk_hash == pre_rev_hash` AND `stack_top_matches`, regardless of redo receipt error/noop/timeout!)
+               -> `blocked_transaction_mismatch, undone=0, restoredViaRedo=True, undoneConfirmed=True`.
+            2. Proven exact non-zero net undone (`chk_hash` uniquely matches `chain_hashes[m]` for `1 <= m <= popped_n`)
+               -> `recovery_failed, undone=m, undoneConfirmed=True, canvasState="changed"`.
+            3. Every other case (readback failed/incomplete, stack mismatch, anomalous receipt without proof, or unknown hash)
+               -> `recovery_failed, undoneConfirmed=False, canvasState="unknown"`, NEVER fabricating an exact count or
+               contradicting `"实际净撤回 0 步，画布已发生变动"`!
             """
             from agent_core.tools.verify import read_edit_status_sig
 
@@ -1061,6 +1076,8 @@ class AcpAgentServer:
                         "requested": steps,
                         "requiresConfirm": True,
                         "restoredViaRedo": True,
+                        "undoneConfirmed": True,
+                        "canvasState": "restored",
                         "stackVerified": False,
                         "turnReverted": False,
                         "error": "%s；未执行任何撤回（净撤回 0 步，未标为已撤回）。" % cause_msg,
@@ -1078,13 +1095,24 @@ class AcpAgentServer:
                 if _pr_fp.get("available") and _pr_fp.get("complete"):
                     pre_redo_hash = str(_pr_fp.get("hash") or "")
 
+            known_hashes: dict[int, str] = {}
+            if pre_rev_hash:
+                known_hashes[0] = pre_rev_hash
+            if isinstance(chain_hashes, dict):
+                for k_step, h_val in chain_hashes.items():
+                    if isinstance(k_step, int) and 0 <= k_step <= popped_n and str(h_val or ""):
+                        known_hashes[k_step] = str(h_val)
+            if pre_redo_hash:
+                known_hashes[popped_n] = pre_redo_hash
+
             redo_res = execute_verified_edit_steps(call_klink, "redo", popped_n, timeout=10.0)
             redone = int(redo_res.get("done") or 0)
             redo_ok = bool(redo_res.get("ok")) and redone == popped_n
             redo_status = str(redo_res.get("status") or "error")
+            receipt_anomalous = bool(redo_res.get("receipt_anomalous"))
 
-            # ALWAYS perform live post-redo readback when pre_rev_hash is known (crucial when redo succeeded on host
-            # but its TCP receipt timed out / dropped!).
+            # ALWAYS perform live post-redo readback when pre_rev_hash is known (essential whenever redo succeeded
+            # on KLayout yet its receipt timed out, raised an error, or came back malformed/noop!).
             chk_fp = (
                 capture_cell_geometry_fingerprint(call_klink, req_cell, extra_cells=req_extra_cells)
                 if pre_rev_hash
@@ -1095,37 +1123,44 @@ class AcpAgentServer:
             chk_hash = str(chk_fp.get("hash") or "") if chk_complete else ""
 
             stack_top_matches = True
-            if pre_revert_esig is not None and chk_esig is not None:
-                # Restored pre-click state must match `(has_undo, undo_label)` and must not leave extra redo entries
-                # that were not present before clicking revert!
-                stack_top_matches = (
-                    bool(chk_esig[0]) == bool(pre_revert_esig[0])
-                    and str(chk_esig[2]) == str(pre_revert_esig[2])
-                    and bool(chk_esig[1]) == bool(pre_revert_esig[1])
-                )
+            if pre_revert_esig is not None:
+                if chk_esig is None:
+                    stack_top_matches = False
+                else:
+                    stack_top_matches = (
+                        bool(chk_esig[0]) == bool(pre_revert_esig[0])
+                        and str(chk_esig[2]) == str(pre_revert_esig[2])
+                        and bool(chk_esig[1]) == bool(pre_revert_esig[1])
+                    )
 
             restored = False
             receipt_lost_reconciled = False
             readback_reason = ""
             if pre_rev_hash:
                 if chk_complete and chk_hash == pre_rev_hash and stack_top_matches:
-                    if redo_ok:
-                        restored = True
-                    elif redo_status in ("timeout", "error", "partial"):
-                        # Lost-receipt reconciliation: host actually executed redo and restored exact canvas & stack!
-                        restored = True
-                        receipt_lost_reconciled = True
+                    restored = True
+                    receipt_lost_reconciled = not redo_ok
                 elif redo_ok:
-                    readback_reason = "重做后画布几何或撤销栈回读未通过核验"
-            elif redo_ok:
+                    if not chk_complete:
+                        readback_reason = "重做后画布几何回读失败或超时，无法确认恢复状态"
+                    elif chk_hash == pre_rev_hash and not stack_top_matches:
+                        readback_reason = "重做后画布几何虽接近原状，但撤销/重做栈顶状态与点击前不一致"
+                    else:
+                        readback_reason = "重做后画布几何与点击前状态不一致"
+                elif chk_complete and chk_hash == pre_rev_hash and not stack_top_matches:
+                    readback_reason = "重做后撤销/重做栈顶状态核验未通过"
+            elif redo_ok and stack_top_matches:
                 restored = True
+            elif redo_ok and not stack_top_matches:
+                readback_reason = "重做后撤销/重做栈顶状态核验未通过"
 
             if restored:
                 msg_restored = (
-                    "%s；自动重做回执虽发生超时/丢失，但经实时画布与撤销栈回读核实已恢复原状（净撤回 0 步，未标为已撤回）。"
+                    "%s；自动重做回执虽发生异常/超时（%s），但经实时画布与撤销栈回读核实已恢复原状（净撤回 0 步，未标为已撤回）。"
+                    % (cause_msg, redo_status)
                     if receipt_lost_reconciled
-                    else "%s；已自动重做并经画布读回核实恢复原状（净撤回 0 步，未标为已撤回）。"
-                ) % cause_msg
+                    else "%s；已自动重做并经画布读回核实恢复原状（净撤回 0 步，未标为已撤回）。" % cause_msg
+                )
                 self._send_result(
                     req_id,
                     {
@@ -1137,6 +1172,7 @@ class AcpAgentServer:
                         "restoredViaRedo": True,
                         "receiptLostReconciled": receipt_lost_reconciled,
                         "undoneConfirmed": True,
+                        "canvasState": "restored",
                         "stackVerified": False,
                         "turnReverted": False,
                         "error": msg_restored,
@@ -1150,43 +1186,60 @@ class AcpAgentServer:
                 tracked_entry["force_attempted"] = True
             redo_err = str(redo_res.get("error") or readback_reason or ("重做状态：%s" % redo_status))
 
-            # Distinguish proven zero-effect redo (`chk_hash == pre_redo_hash`) from uncertain timeout state!
-            if redo_status == "timeout" and not (chk_complete and pre_redo_hash and chk_hash == pre_redo_hash):
-                net_est = max(0, popped_n - redone)
+            # Outcome 2: Determine whether we have PROOF of exact non-zero net undone (`1 <= m <= popped_n`).
+            proven_net_undone: Optional[int] = None
+            if pre_rev_hash:
+                if chk_complete and chk_hash and chk_hash != pre_rev_hash:
+                    matched_steps = [
+                        m for m, h in known_hashes.items() if 1 <= m <= popped_n and h == chk_hash
+                    ]
+                    if len(matched_steps) == 1:
+                        proven_net_undone = matched_steps[0]
+            else:
+                # Legacy host without geometry fingerprints: only trust deterministic stack-empty `noop`/`partial`
+                if (
+                    redo_status in ("noop", "partial")
+                    and not receipt_anomalous
+                    and 0 <= redone < popped_n
+                ):
+                    proven_net_undone = popped_n - redone
+
+            if proven_net_undone is not None and 1 <= proven_net_undone <= popped_n:
+                actual_redone = popped_n - proven_net_undone
                 self._send_result(
                     req_id,
                     {
                         "ok": False,
                         "status": "recovery_failed",
-                        "undone": net_est,
+                        "undone": proven_net_undone,
                         "requested": steps,
                         "restoredViaRedo": False,
-                        "undoneConfirmed": False,
-                        "canvasState": "unknown",
+                        "undoneConfirmed": True,
+                        "canvasState": "changed",
                         "stackVerified": False,
                         "turnReverted": False,
-                        "error": "%s；自动重做回执超时且未能确认完整恢复（%s），当前实际净撤回步数未知（可能为 0 至 %d 步），未标为已撤回，请立即在 KLayout 中核对画布与撤销栈！"
-                        % (cause_msg, redo_err, popped_n),
+                        "error": "%s；尝试自动重做恢复失败（%s），当前实际净撤回 %d 步（已撤回 %d 步、重做恢复 %d 步），画布已发生变动且未标为已撤回，请立即在 KLayout 中核对画布与撤销栈！"
+                        % (cause_msg, redo_err, proven_net_undone, popped_n, actual_redone),
                     },
                 )
                 return
 
-            actual_redone = 0 if (chk_complete and pre_redo_hash and chk_hash == pre_redo_hash) else redone
-            net_undone = max(0, popped_n - actual_redone)
+            # Outcome 3: Unconfirmed / ambiguous / contradictory state — NEVER fabricate an exact confirmed count!
+            net_est = max(0, popped_n - redone)
             self._send_result(
                 req_id,
                 {
                     "ok": False,
                     "status": "recovery_failed",
-                    "undone": net_undone,
+                    "undone": net_est,
                     "requested": steps,
                     "restoredViaRedo": False,
-                    "undoneConfirmed": True,
-                    "canvasState": "changed",
+                    "undoneConfirmed": False,
+                    "canvasState": "unknown",
                     "stackVerified": False,
                     "turnReverted": False,
-                    "error": "%s；尝试自动重做恢复失败（%s），当前实际净撤回 %d 步（已撤回 %d 步、重做恢复 %d 步），画布已发生变动且未标为已撤回，请立即在 KLayout 中核对画布与撤销栈！"
-                    % (cause_msg, redo_err, net_undone, popped_n, actual_redone),
+                    "error": "%s；自动重做恢复未通过完整回读核验（%s），当前实际净撤回步数未知（可能为 0 至 %d 步），未标为已撤回，请立即在 KLayout 中核对画布与撤销栈！"
+                    % (cause_msg, redo_err, popped_n),
                 },
             )
 
@@ -1197,6 +1250,9 @@ class AcpAgentServer:
                 if (isinstance(pre_revert_fp, dict) and pre_revert_fp.get("available") and pre_revert_fp.get("complete"))
                 else expected_geom_hash
             )
+            step_chain_hashes: dict[int, str] = {}
+            if cur_chain_hash:
+                step_chain_hashes[0] = cur_chain_hash
             for step_idx in range(len(raw_write_steps) - 1, -1, -1):
                 ws = raw_write_steps[step_idx]
                 ws_steps = max(1, int(ws.get("undo_steps") or 1))
@@ -1219,6 +1275,7 @@ class AcpAgentServer:
                             popped_total,
                             "多步撤回中途撤销栈已空或不可读",
                             pre_redo_hash=cur_chain_hash,
+                            chain_hashes=step_chain_hashes,
                         )
                         return
                     mid_lbl = str(mid_st.get("undo_label") or "").strip()
@@ -1228,6 +1285,7 @@ class AcpAgentServer:
                             "多步撤回中途检测到栈顶事务不匹配（当前：「%s」，预期：「%s」）"
                             % (mid_lbl, ws_post_lbl),
                             pre_redo_hash=cur_chain_hash,
+                            chain_hashes=step_chain_hashes,
                         )
                         return
                     if ws_post_complete and ws_post_hash:
@@ -1237,6 +1295,7 @@ class AcpAgentServer:
                                 popped_total,
                                 "多步撤回中途检测到画布几何与预期中间态不符（可能存在穿插编辑或事务顺序变化）",
                                 pre_redo_hash=str(mid_fp.get("hash") or cur_chain_hash) if mid_fp.get("available") else cur_chain_hash,
+                                chain_hashes=step_chain_hashes,
                             )
                             return
                         cur_chain_hash = str(mid_fp.get("hash") or cur_chain_hash)
@@ -1276,6 +1335,7 @@ class AcpAgentServer:
                                     popped_total,
                                     "撤回回执超时且实时画布回读发现已弹出非预期事务（画布与本轮写入前状态不符）",
                                     pre_redo_hash=to_hash,
+                                    chain_hashes=step_chain_hashes,
                                 )
                                 return
                             else:
@@ -1346,6 +1406,7 @@ class AcpAgentServer:
                         _auto_redo_and_reply(
                             popped_total,
                             "撤回后读取画布几何快照失败或超时，无法确认撤回对象归属",
+                            chain_hashes=step_chain_hashes,
                         )
                         return
                     after_h = str(after_fp.get("hash") or "")
@@ -1354,9 +1415,11 @@ class AcpAgentServer:
                             popped_total,
                             "检测到撤回后画布与本轮写入前状态不符（事务顺序可能已改变、或原图形曾被删除重画）",
                             pre_redo_hash=after_h,
+                            chain_hashes=step_chain_hashes,
                         )
                         return
                     cur_chain_hash = after_h
+                    step_chain_hashes[popped_total] = after_h
 
             if tracked_entry is not None:
                 tracked_entry["order_mismatch_detected"] = False
@@ -1388,7 +1451,7 @@ class AcpAgentServer:
                     )
                     return
             elif str(res.get("status") or "") in ("timeout", "error") and before_raw_hash:
-                # Reconcile lost-receipt timeout on non-chain path too
+                # Reconcile lost-receipt timeout/error on non-chain path too
                 to_fp = capture_cell_geometry_fingerprint(call_klink, req_cell, extra_cells=req_extra_cells)
                 _invalidate_drc_cache()
                 if tracked_entry is not None:
@@ -1397,7 +1460,13 @@ class AcpAgentServer:
                     to_h = str(to_fp.get("hash") or "")
                     if top_pre_hash and to_h == top_pre_hash and to_h != before_raw_hash:
                         res["done"] = steps
-                        res["error"] = "撤回回执超时，但经实时画布回读确认实际已执行 %d/%d 步（画布已变动，请核对画布避免重复撤回）。" % (steps, steps)
+                        res["undoneConfirmed"] = True
+                        res["receiptLostReconciled"] = True
+                        res["canvasState"] = "changed"
+                        res["error"] = "撤回回执异常/超时，但经实时画布回读确认实际已执行 %d/%d 步（画布已变动，请核对画布避免重复撤回）。" % (steps, steps)
+                    elif to_h == before_raw_hash:
+                        res["undoneConfirmed"] = True
+                        res["canvasState"] = "unchanged"
                     elif to_h != before_raw_hash and top_pre_hash and to_h != top_pre_hash and stack_verified and not force:
                         _auto_redo_and_reply(
                             steps,
@@ -1405,6 +1474,12 @@ class AcpAgentServer:
                             pre_redo_hash=to_h,
                         )
                         return
+                    else:
+                        res["undoneConfirmed"] = False
+                        res["canvasState"] = "unknown"
+                else:
+                    res["undoneConfirmed"] = False
+                    res["canvasState"] = "unknown"
 
         done = int(res.get("done") or 0)
         status = str(res.get("status") or "error")
@@ -1467,10 +1542,20 @@ class AcpAgentServer:
                 err_msg = "未能撤回任何步骤（实际 0/%d 步，撤销栈为空或未变化）。" % steps
             else:
                 err_msg = "撤回未完成（状态：%s，已确认 %d/%d 步）。" % (status, done, steps)
-        self._send_result(
-            req_id,
-            {"ok": False, "status": status, "undone": done, "requested": steps, "error": err_msg},
-        )
+        fail_payload: dict[str, Any] = {
+            "ok": False,
+            "status": status,
+            "undone": done,
+            "requested": steps,
+            "error": err_msg,
+        }
+        if "undoneConfirmed" in res:
+            fail_payload["undoneConfirmed"] = bool(res["undoneConfirmed"])
+        if "canvasState" in res:
+            fail_payload["canvasState"] = str(res["canvasState"])
+        if "receiptLostReconciled" in res:
+            fail_payload["receiptLostReconciled"] = bool(res["receiptLostReconciled"])
+        self._send_result(req_id, fail_payload)
 
     def _handle_focus_bbox(self, req_id: Any, params: dict[str, Any]) -> None:
         bb = params.get("bbox_um")

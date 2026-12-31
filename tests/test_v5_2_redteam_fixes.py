@@ -3805,6 +3805,694 @@ def test_r7_over_24_clusters_true_total_and_exhaustive_rdb_summary_anomaly_guard
     assert p_exp_false["ok"] is False and p_exp_false.get("incomplete") is True
 
 
+# ---------------------------------------------------------------------------
+# Round-8 Adversarial Red-Team Remediation Regression Suite (v0.5.9)
+# Covers all 4 Round-8 groups:
+#   P1-1: Cross-cell TOP <-> ALT DRC cache/report isolation (mid-turn + multi-turn)
+#   P1-2: Exact KLayout Path butt-caps, bbox-inferred end extensions, round caps & multi-instance disambiguation
+#   P1-3: Exhaustive redo receipt anomaly reconciliation (ConnectionError, malformed {}, noop, readback timeout, partial chain)
+#   P2-4: Cluster lower-bound on unlocated items, Markdown export accuracy, & extra RDB summary/XML anomalies
+# ---------------------------------------------------------------------------
+
+
+def test_r8_cross_cell_drc_cache_isolation_top_alt_midturn_and_two_turns(tmp_path, monkeypatch):
+    """P1-1: Switching TOP <-> ALT must NEVER serve ALT's 12 um offset violation coordinates to TOP across turns or mid-turn."""
+    gds = tmp_path / "r8_cross_cell.gds"
+    gds.write_bytes(b"")
+    monkeypatch.setenv("AGENT_CHANNEL_HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("AGENT_CHANNEL_SKIP_KLINK", raising=False)
+
+    state: dict[str, Any] = {
+        "active_cell": "TOP",
+        "drc_calls": [],
+        "standalone_override_cell": "",
+        "shapes": {
+            "TOP": [
+                {"type": "box", "layer": "3/0", "bbox_dbu": [-1000, 0, 0, 4000]},
+                {"type": "box", "layer": "3/0", "bbox_dbu": [20, 0, 1020, 4000]},
+            ],
+            "ALT": [
+                {"type": "box", "layer": "3/0", "bbox_dbu": [11000, 0, 12000, 4000]},
+                {"type": "box", "layer": "3/0", "bbox_dbu": [12020, 0, 13020, 4000]},
+            ],
+        },
+    }
+
+    def _xml_for_cell(cname: str) -> str:
+        x0 = 0.0 if cname == "TOP" else 12.0
+        return (
+            '<?xml version="1.0" encoding="utf-8"?><report-database>'
+            f'<top-cell>{cname}</top-cell>'
+            '<categories><category><name>M3.S</name><description>Min space 0.03 um on 3/0</description></category></categories>'
+            f'<cells><cell><name>{cname}</name></cell></cells>'
+            '<items><item><category>M3.S</category>'
+            f'<cell>{cname}</cell>'
+            f'<values><value>edge-pair: ({x0:.2f},0;{x0:.2f},4)/({x0 + 0.02:.2f},0;{x0 + 0.02:.2f},4)</value></values>'
+            '</item></items></report-database>'
+        )
+
+    def fk(method: str, params=None, timeout: float = 10.0):
+        params = params or {}
+        if method == "layout.info":
+            return {
+                "has_view": True,
+                "file": str(gds),
+                "cell": state["active_cell"],
+                "top_cells": ["TOP", "ALT"],
+                "dbu": 0.001,
+                "layers": ["3/0"],
+            }
+        if method == "edit.status":
+            return {"has_undo": False, "has_redo": False, "undo_label": "", "redo_label": ""}
+        if method == "shape.query":
+            c = str(params.get("cell") or state["active_cell"])
+            return {"shapes": list(state["shapes"].get(c, [])), "truncated": False}
+        if method == "instance.query":
+            if "parent" not in params:
+                raise KeyError("parent")
+            return {"parent": params["parent"], "instances": [], "truncated": False}
+        if method == "view.show_cell":
+            state["active_cell"] = str(params.get("cell") or "TOP")
+            return {"ok": True, "cell": state["active_cell"]}
+        if method == "drc.run":
+            target_cell = state["standalone_override_cell"] or state["active_cell"]
+            state["drc_calls"].append(target_cell)
+            out_p = Path(params.get("output_rdb") or (tmp_path / f"{target_cell}.lyrdb"))
+            out_p.write_text(_xml_for_cell(target_cell), encoding="utf-8")
+            return {"ok": True, "output_rdb": str(out_p), "audited_cell": target_cell}
+        return {"ok": True}
+
+    reg = build_default_registry()
+    shared_state: dict[str, Any] = {}
+    store = SessionStore(str(gds), root=tmp_path / "mem")
+    drc_code = 'input(3,0).space(0.03.um).output("M3.S", "Min space 0.03 um on 3/0")'
+
+    # Turn 1: Starts on TOP, switches mid-turn to ALT, runs drc_run on ALT (gap at x=12.0)!
+    def _run_turn(calls: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        updates: list[dict[str, Any]] = []
+        AgentHarness(
+            provider=_ScriptedProvider([ProviderTurn(tool_calls=calls), ProviderTurn(content="ok")]),
+            registry=reg,
+            store=store,
+            klink_call=fk,
+            emit_update=lambda u: updates.append(u),
+            request_permission=lambda _p: "allow-once",
+            session_state=shared_state,
+        ).run_turn("drc", access_mode="local")
+        return updates
+
+    # Switch mid-turn via view.show_cell (through klink_raw or host callback) before drc_run
+    state["active_cell"] = "TOP"
+    orig_fk = fk
+
+    def _fk_switch_before_drc(method: str, params=None, timeout: float = 10.0):
+        if method == "drc.run" and len(state["drc_calls"]) == 0:
+            state["active_cell"] = "ALT"
+        return orig_fk(method, params, timeout)
+
+    # First run Turn 1 where active cell starts as TOP and switches to ALT right as DRC runs
+    AgentHarness(
+        provider=_ScriptedProvider([ProviderTurn(tool_calls=[_tc("c1", "drc_run", {"code": drc_code})]), ProviderTurn(content="ok")]),
+        registry=reg,
+        store=store,
+        klink_call=_fk_switch_before_drc,
+        emit_update=lambda _u: None,
+        request_permission=lambda _p: "allow-once",
+        session_state=shared_state,
+    ).run_turn("drc on ALT", access_mode="local")
+    assert state["drc_calls"] == ["ALT"]
+
+    # Now switch KLayout back to TOP!
+    state["active_cell"] = "TOP"
+
+    # Turn 2 AND Turn 3: Two consecutive drc_repair_plan calls on TOP MUST return TOP's x=0.00..0.02 (ZERO 12 um offset!)
+    for turn_no in (2, 3):
+        seen_plans: list[dict[str, Any]] = []
+        orig_plan_h = reg.get("drc_repair_plan").handler
+
+        def _capture_plan(a, c, _h=orig_plan_h, _out=seen_plans):
+            r = _h(a, c)
+            _out.append(json.loads(r.model_text))
+            return r
+
+        reg.get("drc_repair_plan").handler = _capture_plan
+        try:
+            _run_turn([_tc(f"p{turn_no}", "drc_repair_plan", {"cluster_id": "C01"})])
+        finally:
+            reg.get("drc_repair_plan").handler = orig_plan_h
+        assert len(seen_plans) == 1
+        assert seen_plans[0]["cell"] == "TOP"
+        assert abs(seen_plans[0]["bbox_um"][0] - 0.0) < 1e-3, f"Turn {turn_no} leaked ALT coords: {seen_plans[0]}"
+        assert abs(seen_plans[0]["bbox_um"][2] - 0.02) < 1e-3
+
+    # Turn 2 refreshed TOP once; Turn 3 reused TOP's own per-cell cache cleanly!
+    assert state["drc_calls"] == ["ALT", "TOP"]
+
+    # Turn 4: Switch back to ALT -> reuses ALT's own cached x=12.00..12.02 report without mixing TOP!
+    state["active_cell"] = "ALT"
+    alt_plans: list[dict[str, Any]] = []
+    orig_plan_h = reg.get("drc_repair_plan").handler
+    reg.get("drc_repair_plan").handler = lambda a, c: (alt_plans.append(json.loads((r := orig_plan_h(a, c)).model_text)) or r)
+    try:
+        _run_turn([_tc("p4", "drc_repair_plan", {"cluster_id": "C01"})])
+    finally:
+        reg.get("drc_repair_plan").handler = orig_plan_h
+    assert alt_plans[-1]["cell"] == "ALT" and abs(alt_plans[-1]["bbox_um"][0] - 12.0) < 1e-3
+
+    # Direct tool-level cross-cell guard: drc_apply_fix after switching ALT -> TOP refuses stale ALT report!
+    ctx_direct = ToolContext(klink_call=fk, active_cell="ALT", dbu=0.001)
+    ctx_direct.last_drc_code = drc_code
+    ctx_direct.last_drc_report = {
+        "cell": "ALT",
+        "top_cell": "ALT",
+        "total_violations": 1,
+        "clusters": [{"cluster_id": "C01", "cell": "ALT", "bbox_um": [12.0, 0.0, 12.02, 4.0], "layers": ["3/0"]}],
+    }
+    state["active_cell"] = "TOP"
+    r_fix = reg.get("drc_apply_fix").handler({"cluster_id": "C01"}, ctx_direct)
+    assert r_fix.ok is False and "ALT" in r_fix.ui_summary and "TOP" in r_fix.ui_summary
+
+    # Standalone script auditing ALT while live cell is TOP -> drc_repair_plan MUST refuse instead of leaking ALT coords!
+    state["active_cell"] = "TOP"
+    state["standalone_override_cell"] = "ALT"
+    ctx_sa = ToolContext(klink_call=fk, active_cell="TOP", dbu=0.001)
+    ctx_sa.last_drc_code = 'source("x.gds", "ALT")\n' + drc_code
+    ctx_sa.last_drc_report = None
+    r_sa = reg.get("drc_repair_plan").handler({"cluster_id": "C01"}, ctx_sa)
+    assert r_sa.ok is False and "ALT" in r_sa.ui_summary and "TOP" in r_sa.ui_summary
+
+
+def test_r8_path_end_extension_butt_cap_and_multi_instance_ownership_disambiguation():
+    """P1-2: Flush butt-cap paths, bbox-inferred end extensions, round caps, and multi-instance disambiguation."""
+    reg = build_default_registry()
+    plan_tool = reg.get("drc_repair_plan")
+    assert plan_tool is not None
+
+    cluster_v = {
+        "cluster_id": "C01",
+        "cell": "TOP",
+        "primary_kind": "min_space",
+        "layers": ["3/0"],
+        "categories": ["M3.S"],
+        "bbox_um": [4.00, 4.0, 4.02, 8.0],
+        "context_window_um": [-4.0, -4.0, 12.02, 16.0],
+        "worst_actual_um": 0.02,
+        "required_um": 0.03,
+        "count": 1,
+        "sample_items": [
+            {"geometry": {"kind": "edge_pair", "edges": [[4.00, 4.0, 4.00, 8.0], [4.02, 4.0, 4.02, 8.0]]}}
+        ],
+    }
+
+    # 1. Flush butt-cap horizontal L-path stopping 100 nm left of violation (x=3.90, w=2.0 -> old capsule bulged to x=4.90!)
+    #    Real KLink 0.7.0 schema: NO bgn_ext_dbu/end_ext_dbu, ONLY points_dbu + width_dbu + bbox_dbu!
+    flush_l_path = {
+        "type": "path",
+        "layer": "3/0",
+        "points_dbu": [[0, 1000], [0, 6000], [3900, 6000]],
+        "width_dbu": 2000,
+        "bbox_dbu": [-1000, 1000, 3900, 7000],
+    }
+    # 2. Extended-end path whose spine stops at x=2.00, width=2.0, end_ext=2.00 -> metal reaches x=4.00 (inferred from bbox_dbu!)
+    ext_path = {
+        "type": "path",
+        "layer": "3/0",
+        "points_dbu": [[0, 6000], [2000, 6000]],
+        "width_dbu": 2000,
+        "bbox_dbu": [0, 5000, 4000, 7000],
+    }
+    # 3. Round-ended path (`round=True, end_ext=1.0, w=2.0`): spine ends at x=3.1, y=7.1 -> corner (4.0, 8.0) is outside r=1 circle!
+    #    At (4.0, 6.0): dist to (3.1, 7.1) = hypot(0.9, -1.1) = 1.42 > 1.0!
+    round_path_miss = {
+        "type": "path",
+        "layer": "3/0",
+        "points_dbu": [[0, 7100], [3100, 7100]],
+        "width_dbu": 2000,
+        "bgn_ext_dbu": 1000,
+        "end_ext_dbu": 1000,
+        "round": True,
+        "bbox_dbu": [-1000, 6100, 4100, 8100],
+    }
+
+    def _run_path_case(top_shapes: list[dict[str, Any]]):
+        def fk(m, p=None, t=10.0):
+            p = p or {}
+            if m == "layout.info":
+                return {"has_view": True, "cell": "TOP", "dbu": 0.001, "layers": ["3/0"]}
+            if m == "shape.query":
+                return {"shapes": top_shapes if p.get("cell") == "TOP" else [], "truncated": False}
+            if m == "instance.query":
+                if "parent" not in p:
+                    raise KeyError("parent")
+                return {"parent": p["parent"], "instances": [{"child": "SUB_REAL", "bbox_dbu": [3000, 3000, 5020, 9000]}] if p["parent"] == "TOP" else [], "truncated": False}
+            return {"ok": True}
+
+        ctx = ToolContext(klink_call=fk, active_cell="TOP", dbu=0.001)
+        ctx.last_drc_report = {"cell": "TOP", "total_violations": 1, "clusters": [cluster_v], "categories": []}
+        return plan_tool.handler({"cluster_id": "C01"}, ctx)
+
+    r_flush = _run_path_case([flush_l_path])
+    assert r_flush.ok is False and "SUB_REAL" in r_flush.ui_summary, "Flush butt-cap path must NOT bulge past end point!"
+
+    r_ext = _run_path_case([ext_path])
+    assert r_ext.ok is True and len(json.loads(r_ext.model_text)["candidates"]) >= 2, "Extended-end path MUST be recognized via bbox inference!"
+
+    # Test round-ended path against a small cluster right in the square-vs-circle corner zone [3.95, 7.95, 4.05, 8.05]
+    # Center (3.1, 7.1), radius 1.0 -> dist to (3.95, 7.95) = hypot(0.85, 0.85) = 1.202 > 1.0 (outside circle, inside square AABB!)
+    cluster_corner = {
+        **cluster_v,
+        "bbox_um": [3.95, 7.95, 4.05, 8.05],
+        "sample_items": [{"geometry": {"kind": "edge_pair", "edges": [[3.95, 7.95, 3.95, 8.05], [4.05, 7.95, 4.05, 8.05]]}}],
+    }
+
+    def _fk_round(m, p=None, t=10.0):
+        p = p or {}
+        if m == "layout.info":
+            return {"has_view": True, "cell": "TOP", "dbu": 0.001, "layers": ["3/0"]}
+        if m == "shape.query":
+            return {"shapes": [round_path_miss], "truncated": False}
+        if m == "instance.query":
+            return {"parent": p["parent"], "instances": [{"child": "SUB_REAL", "bbox_dbu": [3900, 7900, 4100, 8100]}], "truncated": False}
+        return {"ok": True}
+
+    ctx_r = ToolContext(klink_call=_fk_round, active_cell="TOP", dbu=0.001)
+    ctx_r.last_drc_report = {"cell": "TOP", "total_violations": 1, "clusters": [cluster_corner], "categories": []}
+    r_round = plan_tool.handler({"cluster_id": "C01"}, ctx_r)
+    assert r_round.ok is False and "SUB_REAL" in r_round.ui_summary
+
+    # 4. Multi-instance disambiguation: 3 decoys (300nm nearby, hollow L-wrapper, wrong-layer 1/0) + 1 real mirrored/translated SUB_REAL!
+    #    SUB_REAL placed at dx=10, dy=0, mirror=True, rot=0 -> parent (4.00, 4.0..8.0) maps to local (-6.00, -8.0..-4.0)!
+    def _fk_multi(m, p=None, t=10.0):
+        p = p or {}
+        if m == "layout.info":
+            return {"has_view": True, "cell": "TOP", "dbu": 0.001, "layers": ["1/0", "3/0"]}
+        if m == "instance.query":
+            if "parent" not in p:
+                raise KeyError("parent")
+            if p["parent"] == "TOP":
+                return {
+                    "parent": "TOP",
+                    "truncated": False,
+                    "instances": [
+                        {
+                            "child": "DECOY_NEARBY",
+                            "bbox_dbu": [4320, 4000, 6000, 8000],  # 300 nm away from x=4.02!
+                            "trans": {"dx_dbu": 0, "dy_dbu": 0, "rotation_deg": 0.0, "mirror": False, "magnification": 1.0},
+                            "child_shapes_by_layer": {"3/0": {"count": 1, "non_text": 1}},
+                        },
+                        {
+                            "child": "DECOY_HOLLOW_WRAP",
+                            "bbox_dbu": [0, 0, 10000, 10000],  # Encloses vbb, but L-shape metal is away from [4..4.02, 4..8]!
+                            "trans": {"dx_dbu": 0, "dy_dbu": 0, "rotation_deg": 0.0, "mirror": False, "magnification": 1.0},
+                            "child_shapes_by_layer": {"3/0": {"count": 1, "non_text": 1}},
+                        },
+                        {
+                            "child": "DECOY_WRONG_LAYER",
+                            "bbox_dbu": [3000, 3000, 6000, 9000],
+                            "trans": {"dx_dbu": 0, "dy_dbu": 0, "rotation_deg": 0.0, "mirror": False, "magnification": 1.0},
+                            "child_shapes_by_layer": {"1/0": {"count": 2, "non_text": 2}},  # Only 1/0, NO 3/0!
+                        },
+                        {
+                            "child": "SUB_REAL",
+                            "bbox_dbu": [3000, 4000, 5020, 8000],
+                            "trans": {"dx_dbu": 10000, "dy_dbu": 0, "rotation_deg": 0.0, "mirror": True, "magnification": 1.0},
+                            "child_shapes_by_layer": {"3/0": {"count": 2, "non_text": 2}},
+                        },
+                    ],
+                }
+            return {"parent": p["parent"], "instances": [], "truncated": False}
+        if m == "shape.query":
+            c = str(p.get("cell") or "")
+            if c == "TOP":
+                return {"shapes": [], "truncated": False}
+            if c == "DECOY_HOLLOW_WRAP":
+                return {
+                    "shapes": [
+                        {
+                            "type": "polygon",
+                            "layer": "3/0",
+                            "bbox_dbu": [0, 0, 10000, 10000],
+                            "points_dbu": [[0, 0], [10000, 0], [10000, 1500], [1500, 1500], [1500, 10000], [0, 10000]],
+                        }
+                    ],
+                    "truncated": False,
+                }
+            if c == "SUB_REAL":
+                # Local coords under inv(dx=10, mirror=True): x_local = x - 10 = -6.00/-5.98, y_local = -y = -8..-4
+                return {
+                    "shapes": [
+                        {"type": "box", "layer": "3/0", "bbox_dbu": [-7000, -8000, -6000, -4000]},
+                        {"type": "box", "layer": "3/0", "bbox_dbu": [-5980, -8000, -4980, -4000]},
+                    ],
+                    "truncated": False,
+                }
+            return {"shapes": [], "truncated": False}
+        return {"ok": True}
+
+    ctx_m = ToolContext(klink_call=_fk_multi, active_cell="TOP", dbu=0.001)
+    ctx_m.last_drc_report = {"cell": "TOP", "total_violations": 1, "clusters": [cluster_v], "categories": []}
+    r_m = plan_tool.handler({"cluster_id": "C01"}, ctx_m)
+    assert r_m.ok is False
+    assert "SUB_REAL" in r_m.ui_summary
+    assert "DECOY_NEARBY" not in r_m.ui_summary
+    assert "DECOY_HOLLOW_WRAP" not in r_m.ui_summary
+    assert "DECOY_WRONG_LAYER" not in r_m.ui_summary
+
+    # 5. Nested wrapper TOP -> MID_WRAP -> LEAF_BAD + hollow DECOY -> pinpoints LEAF_BAD only!
+    def _fk_nested(m, p=None, t=10.0):
+        p = p or {}
+        if m == "layout.info":
+            return {"has_view": True, "cell": "TOP", "dbu": 0.001, "layers": ["3/0"]}
+        if m == "instance.query":
+            if p.get("parent") == "TOP":
+                return {
+                    "parent": "TOP",
+                    "truncated": False,
+                    "instances": [
+                        {
+                            "child": "MID_WRAP",
+                            "bbox_dbu": [3000, 4000, 5020, 8000],
+                            "trans": {"dx_dbu": 0, "dy_dbu": 0, "rotation_deg": 0.0, "mirror": False, "magnification": 1.0},
+                            "child_shapes_by_layer": {},
+                        }
+                    ],
+                }
+            if p.get("parent") == "MID_WRAP":
+                return {
+                    "parent": "MID_WRAP",
+                    "truncated": False,
+                    "instances": [
+                        {
+                            "child": "LEAF_BAD",
+                            "bbox_dbu": [3000, 4000, 5020, 8000],
+                            "trans": {"dx_dbu": 0, "dy_dbu": 0, "rotation_deg": 0.0, "mirror": False, "magnification": 1.0},
+                            "child_shapes_by_layer": {"3/0": {"count": 2, "non_text": 2}},
+                        }
+                    ],
+                }
+            return {"parent": p.get("parent"), "instances": [], "truncated": False}
+        if m == "shape.query":
+            if p.get("cell") == "LEAF_BAD":
+                return {
+                    "shapes": [
+                        {"type": "box", "layer": "3/0", "bbox_dbu": [3000, 4000, 4000, 8000]},
+                        {"type": "box", "layer": "3/0", "bbox_dbu": [4020, 4000, 5020, 8000]},
+                    ],
+                    "truncated": False,
+                }
+            return {"shapes": [], "truncated": False}
+        return {"ok": True}
+
+    ctx_n = ToolContext(klink_call=_fk_nested, active_cell="TOP", dbu=0.001)
+    ctx_n.last_drc_report = {"cell": "TOP", "total_violations": 1, "clusters": [cluster_v], "categories": []}
+    r_n = plan_tool.handler({"cluster_id": "C01"}, ctx_n)
+    assert r_n.ok is False and "LEAF_BAD" in r_n.ui_summary
+
+    # 6. Inter-instance spacing violation between two individually clean cells PAD_L and PAD_R placed too close in TOP!
+    def _fk_inter(m, p=None, t=10.0):
+        p = p or {}
+        if m == "layout.info":
+            return {"has_view": True, "cell": "TOP", "dbu": 0.001, "layers": ["3/0"]}
+        if m == "instance.query":
+            if p.get("parent") == "TOP":
+                return {
+                    "parent": "TOP",
+                    "truncated": False,
+                    "instances": [
+                        {
+                            "child": "PAD_L",
+                            "bbox_dbu": [3000, 4000, 4000, 8000],
+                            "trans": {"dx_dbu": 3000, "dy_dbu": 4000, "rotation_deg": 0.0, "mirror": False, "magnification": 1.0},
+                            "child_shapes_by_layer": {"3/0": {"count": 1, "non_text": 1}},
+                        },
+                        {
+                            "child": "PAD_R",
+                            "bbox_dbu": [4020, 4000, 5020, 8000],
+                            "trans": {"dx_dbu": 4020, "dy_dbu": 4000, "rotation_deg": 0.0, "mirror": False, "magnification": 1.0},
+                            "child_shapes_by_layer": {"3/0": {"count": 1, "non_text": 1}},
+                        },
+                    ],
+                }
+            return {"parent": p.get("parent"), "instances": [], "truncated": False}
+        if m == "shape.query":
+            if p.get("cell") in ("PAD_L", "PAD_R"):
+                return {"shapes": [{"type": "box", "layer": "3/0", "bbox_dbu": [0, 0, 1000, 4000]}], "truncated": False}
+            return {"shapes": [], "truncated": False}
+        return {"ok": True}
+
+    ctx_i = ToolContext(klink_call=_fk_inter, active_cell="TOP", dbu=0.001)
+    ctx_i.last_drc_report = {"cell": "TOP", "total_violations": 1, "clusters": [cluster_v], "categories": []}
+    r_i = plan_tool.handler({"cluster_id": "C01"}, ctx_i)
+    assert r_i.ok is False and "多个子实例之间" in r_i.ui_summary
+    assert "PAD_L" in r_i.ui_summary and "PAD_R" in r_i.ui_summary
+
+    # 7. Large 100x100 array instance with shifted local origin [100, 0, 102, 2] -> O(1) lookup hits exact element!
+    from agent_core.tools.drc_repair import _candidate_array_offsets_um
+
+    arr_inst = {
+        "child": "ARR_PAD",
+        "bbox_dbu": [100000, 0, 597000, 497000],  # B0=[100,0,102,2], na=100, nb=100, pitch=(5,5)
+        "trans": {"dx_dbu": 0, "dy_dbu": 0, "rotation_deg": 0.0, "mirror": False, "magnification": 1.0},
+        "array": {"na": 100, "nb": 100, "a_dbu": [5000, 0], "b_dbu": [0, 5000]},
+    }
+    offs = _candidate_array_offsets_um(arr_inst, [111.0, 10.5, 111.2, 11.5], 0.001)
+    assert (10.0, 10.0) in offs and len(offs) <= 25
+
+
+def test_r8_redo_receipt_anomalies_error_malformed_noop_readback_timeout_and_partial_chain(tmp_path, monkeypatch):
+    """P1-3: Exhaustive redo receipt anomaly reconciliation (ConnectionError, {}, noop, readback timeout, stack mismatch, partial 1/2)."""
+    gds = tmp_path / "r8_redo_anomalies.gds"
+    gds.write_bytes(b"")
+    monkeypatch.setenv("AGENT_CHANNEL_HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("AGENT_CHANNEL_SKIP_KLINK", raising=False)
+    import agent_core.acp_server as acp_mod
+
+    # 0. execute_verified_edit_steps MUST reject empty {}, None, and {ok: False} as anomalous error (NEVER done=1!)
+    for bad_r in ({}, None, {"ok": False}, {"garbage": 123}):
+        ev = execute_verified_edit_steps(lambda _m, _p=None, _t=10.0, _br=bad_r: _br, "redo", 1)
+        assert ev["ok"] is False and ev["status"] == "error" and ev.get("receipt_anomalous") is True and ev["done"] == 0
+
+    reg = build_default_registry()
+
+    def _run_scenario(mode: str, *, two_step: bool = False):
+        st, base_fk, add_box, del_tag, native_undo, native_redo = _make_stateful_klink_env(gds)
+        ctl: dict[str, Any] = {"redo_calls": 0, "fail_sq_after_redo": False, "corrupt_esig_after_redo": False}
+
+        def fk(method: str, params=None, timeout: float = 10.0):
+            if method == "shape.query" and ctl["fail_sq_after_redo"]:
+                raise TimeoutError("post-redo shape.query timeout")
+            if method == "edit.status" and ctl["corrupt_esig_after_redo"]:
+                return {"has_undo": True, "has_redo": True, "undo_label": "WRONG_TOP", "redo_label": "EXTRA"}
+            if method == "edit.redo":
+                ctl["redo_calls"] += 1
+                if mode == "error_after_exec":
+                    native_redo()
+                    raise ConnectionError("socket reset after redo succeeded")
+                if mode == "malformed_after_exec":
+                    native_redo()
+                    return {}
+                if mode == "noop_after_exec":
+                    native_redo()
+                    return {"before": {"has_redo": False}, "after": {"has_redo": False}}
+                if mode == "ok_but_readback_timeout":
+                    r = base_fk(method, params, timeout)
+                    ctl["fail_sq_after_redo"] = True
+                    return r
+                if mode == "ok_but_stack_mismatch":
+                    r = base_fk(method, params, timeout)
+                    ctl["corrupt_esig_after_redo"] = True
+                    return r
+                if mode == "error_and_readback_timeout":
+                    ctl["fail_sq_after_redo"] = True
+                    raise ConnectionError("socket reset before redo + readback dead")
+                if mode == "partial_1_of_2_then_error":
+                    if ctl["redo_calls"] == 1:
+                        return base_fk(method, params, timeout)
+                    raise ConnectionError("2nd redo dropped")
+            return base_fk(method, params, timeout)
+
+        monkeypatch.setattr(acp_mod, "call_klink", fk)
+        srv = AcpAgentServer()
+        srv.store = srv.store.rebind(str(gds))
+        replies: list[dict[str, Any]] = []
+        srv._send_result = lambda rid, res: replies.append(res)  # type: ignore[method-assign]
+
+        def _turn(tcs):
+            cp = AgentHarness(
+                provider=_ScriptedProvider([ProviderTurn(tool_calls=[tc]) for tc in tcs] + [ProviderTurn(content="ok")]),
+                registry=reg,
+                store=srv.store,
+                klink_call=fk,
+                emit_update=lambda _u: None,
+                request_permission=lambda _p: "allow-once",
+                session_state=srv._session_drc_cache,
+            ).run_turn("draw", access_mode="local")["checkpoint"]
+            _push_checkpoint_to_server(srv, cp, gds)
+            return cp
+
+        if not two_step:
+            _turn([_tc("a1", "draw_shapes", {"cell": "TOP", "layer": "3/0", "bbox_um": [0, 0, 5, 5]})])
+            cp_b = _turn([_tc("b1", "draw_shapes", {"cell": "TOP", "layer": "3/0", "bbox_um": [10, 0, 15, 5]})])
+            del_tag("S1")
+            add_box("REDRAW_A", 0.0, layer="3/0")
+            srv._handle_revert_turn(1, {"turnId": cp_b["turn_id"], "steps": 1, "layoutPath": str(gds)})
+        else:
+            # 2-step turn where 1st step (S2) was swapped with Z0 behind S3:
+            # Step 1 undo pops S3 cleanly -> matches ws2 pre_geom_hash (`chain_hashes[1]`).
+            # Step 2 undo pops Z0 instead of S2 -> mismatches ws1 pre_geom_hash after popped_total == 2 -> triggers redo(2)!
+            _turn([_tc("z0", "draw_shapes", {"cell": "TOP", "layer": "3/0", "bbox_um": [0, 0, 2, 2]})])
+            cp_2 = _turn(
+                [
+                    _tc("s1", "draw_shapes", {"cell": "TOP", "layer": "3/0", "bbox_um": [10, 0, 12, 2]}),
+                    _tc("s2", "draw_shapes", {"cell": "TOP", "layer": "3/0", "bbox_um": [20, 0, 22, 2]}),
+                ]
+            )
+            lbl_same = st["undo"][-1][0]
+            s_z0, s_1, s_2 = st["shapes"][0], st["shapes"][1], st["shapes"][2]
+            st["redo"] = []
+            # Topmost undo restores [s_z0, s_1] (valid chain_hashes[1]!), 2nd undo restores [s_1] (WRONG — popped Z0 instead of S2!)
+            st["undo"] = [
+                (lbl_same, [s_1]),
+                (lbl_same, [s_z0, s_1]),
+            ]
+            srv._handle_revert_turn(1, {"turnId": cp_2["turn_id"], "steps": 2, "layoutPath": str(gds)})
+        return replies[-1], st
+
+    # A/B/C: Redo succeeded on host, then ConnectionError / malformed {} / noop -> ALL reconcile to restoredViaRedo=True, undone=0!
+    for ok_mode in ("error_after_exec", "malformed_after_exec", "noop_after_exec"):
+        rep, st = _run_scenario(ok_mode)
+        assert rep["status"] == "blocked_transaction_mismatch", f"{ok_mode}: {rep}"
+        assert rep["undone"] == 0 and rep["restoredViaRedo"] is True and rep["receiptLostReconciled"] is True
+        assert rep["undoneConfirmed"] is True and [t for t, _, _ in st["shapes"]] == ["S2", "REDRAW_A"]
+
+    # D/E/F: Redo ok + readback timeout, redo ok + stack mismatch, error + readback timeout -> NEVER claim confirmed/contradictory!
+    for unk_mode in ("ok_but_readback_timeout", "ok_but_stack_mismatch", "error_and_readback_timeout"):
+        rep, _ = _run_scenario(unk_mode)
+        assert rep["status"] == "recovery_failed", f"{unk_mode}: {rep}"
+        assert rep["undoneConfirmed"] is False and rep["canvasState"] == "unknown"
+        assert "步数未知" in str(rep.get("error") or "")
+        assert "净撤回 0 步" not in str(rep.get("error") or "")
+
+    # G: 2-step popped_total=2 -> redo recovers ONLY 1 of 2 then errors -> live readback matches chain_hashes[1] -> EXACT undone=1!
+    rep_g, _ = _run_scenario("partial_1_of_2_then_error", two_step=True)
+    assert rep_g["status"] == "recovery_failed" and rep_g["undone"] == 1 and rep_g["undoneConfirmed"] is True
+    assert rep_g["canvasState"] == "changed" and "净撤回 1 步" in str(rep_g.get("error") or "")
+
+
+def test_r8_cluster_lower_bound_markdown_export_and_extra_rdb_anomalies(tmp_path):
+    """P2-4: Unlocated items lower-bound clusters, truthful Markdown export, & extra RDB XML/JSON anomaly guards."""
+    from agent_core.session_store import render_transcript_markdown
+    from agent_core.tools.rdb_parser import parse_klink_rdb_summary, parse_lyrdb_xml
+
+    reg = build_default_registry()
+    drc_tool = reg.get("drc_run")
+    assert drc_tool is not None
+
+    # 1. 5 violations where only 2 carry geometry -> clusters_is_lower_bound MUST be True!
+    xml_unlocated = (
+        '<?xml version="1.0" encoding="utf-8"?><report-database>'
+        '<top-cell>TOP</top-cell>'
+        '<categories><category><name>M3.S</name><description>Min space 0.03 um</description></category></categories>'
+        '<cells><cell><name>TOP</name></cell></cells>'
+        '<items>'
+        '<item><category>M3.S</category><cell>TOP</cell><values><value>edge-pair: (0,0;0,4)/(0.02,0;0.02,4)</value></values></item>'
+        '<item><category>M3.S</category><cell>TOP</cell><values><value>edge-pair: (30,0;30,4)/(30.02,0;30.02,4)</value></values></item>'
+        '<item><category>M3.S</category><cell>TOP</cell><values><value>unlocated marker A</value></values></item>'
+        '<item><category>M3.S</category><cell>TOP</cell><values><value>unlocated marker B</value></values></item>'
+        '<item><category>M3.S</category><cell>TOP</cell><values/></item>'
+        '</items></report-database>'
+    )
+    px = parse_lyrdb_xml(xml_unlocated)
+    assert px["ok"] is True and px["total_violations"] == 5 and px["located_items"] == 2 and px["total_clusters"] == 2
+
+    out_u = tmp_path / "unlocated.lyrdb"
+
+    def _fk_u(m, p=None, t=10.0):
+        if m == "layout.info":
+            return {"has_view": True, "cell": "TOP", "dbu": 0.001}
+        if m == "drc.run":
+            target = Path((p or {}).get("output_rdb") or out_u)
+            target.write_text(xml_unlocated, encoding="utf-8")
+            return {"ok": True, "output_rdb": str(target), "audited_cell": "TOP"}
+        return {"ok": True}
+
+    emitted_u: list[dict[str, Any]] = []
+    r_u = drc_tool.handler(
+        {"code": "input(3,0).space(0.03.um).output('M3.S')", "output_rdb": str(out_u)},
+        ToolContext(klink_call=_fk_u, active_cell="TOP", emit_update=lambda u: emitted_u.append(u)),
+    )
+    assert r_u.ok is True
+    du = json.loads(r_u.model_text)
+    assert du["violations"] == 5 and du["clusters_is_lower_bound"] is True
+    assert "至少 2 个违例簇" in r_u.ui_summary
+    card_u = [e for e in emitted_u if e.get("sessionUpdate") == "drc_clusters"][-1]
+    assert card_u["clustersIsLowerBound"] is True
+
+    # 2. Markdown export for drc_clusters: lower-bound, >8 truncated, and non-empty rule label from categories/primary_kind!
+    md_30 = render_transcript_markdown(
+        [
+            {
+                "kind": "drc_clusters",
+                "totalViolations": 30,
+                "totalClusters": 30,
+                "countIsLowerBound": False,
+                "clustersIsLowerBound": False,
+                "clusters": [
+                    {"cluster_id": f"C{i+1:02d}", "categories": ["M3.S"], "primary_kind": "min_space", "layers": ["3/0"], "count": 1}
+                    for i in range(8)
+                ],
+            }
+        ]
+    )
+    assert "共 30 处，共 30 个违例簇，当前列出前 8 个" in md_30
+    assert "规则 `M3.S`" in md_30 and "规则 ``" not in md_30
+
+    md_lb = render_transcript_markdown(
+        [
+            {
+                "kind": "drc_clusters",
+                "totalViolations": 5,
+                "totalClusters": 2,
+                "countIsLowerBound": False,
+                "clustersIsLowerBound": True,
+                "clusters": [
+                    {"cluster_id": "C01", "primary_kind": "min_space", "layers": ["3/0"], "count": 1},
+                    {"cluster_id": "C02", "categories": ["M3.S"], "layers": ["3/0"], "count": 1},
+                ],
+            }
+        ]
+    )
+    assert "共 5 处，至少 2 个违例簇" in md_lb
+    assert "规则 `min_space`" in md_lb and "规则 `M3.S`" in md_lb
+
+    # 3. Structural empty <report-database/> XML MUST fail closed!
+    assert parse_lyrdb_xml('<?xml version="1.0"?><report-database/>')["ok"] is False
+
+    # 4. Multi-key node (`sub_categories: []` + `children: [{count: 1}]`) MUST NOT break early!
+    p_multi = parse_klink_rdb_summary(
+        {
+            "total_items": 0,
+            "categories": [
+                {"name": "M", "count": 0, "sub_categories": [], "children": [{"name": "S", "count": 1, "children": []}]}
+            ],
+        }
+    )
+    assert p_multi["ok"] is True and p_multi["total_violations"] == 1
+
+    # 5. Extra summary anomaly guards: errors (plural), incomplete/partial/timed_out, non-bool flags, bad multiplicity, explicit False + rdb_num_items=0!
+    assert parse_klink_rdb_summary({"total_items": 0, "categories": [], "errors": ["boom"]})["ok"] is False
+    assert parse_klink_rdb_summary({"total_items": 0, "categories": [], "incomplete": True})["ok"] is False
+    assert parse_klink_rdb_summary({"total_items": 0, "categories": [], "partial": True})["ok"] is False
+    assert parse_klink_rdb_summary({"total_items": 0, "categories": [], "timed_out": True})["ok"] is False
+    assert parse_klink_rdb_summary({"total_items": 0, "categories": [], "truncated": "yes"})["ok"] is False
+    assert parse_klink_rdb_summary({"total_items": 0, "categories": [], "subcategories_checked": "false"})["ok"] is False
+    assert parse_klink_rdb_summary({"total_items": 0, "rdb_num_items": 0, "subcategories_checked": False, "categories": []})["ok"] is False
+    assert parse_klink_rdb_summary({"total_items": 1, "categories": [{"name": "M", "count": 1, "children": []}], "items": [{"category": "M", "multiplicity": "bad"}]})["ok"] is False
+    assert parse_klink_rdb_summary({"total_items": 1, "categories": [{"name": "M", "count": 1, "children": []}], "items": [{"category": "M", "multiplicity": 0}]})["ok"] is False
+    assert parse_klink_rdb_summary({"total_items": 1, "categories": [{"name": "M", "count": 1, "children": []}], "items": [{"category": "M", "errors": ["e"]}]})["ok"] is False
+
+
+
 
 
 

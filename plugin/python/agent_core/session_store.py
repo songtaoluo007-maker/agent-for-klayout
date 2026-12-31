@@ -456,22 +456,32 @@ def render_transcript_markdown(
                     lines.append("- %s **%s**：%s" % (st, title, summ) if summ else "- %s **%s**" % (st, title))
                 lines.append("")
         elif kind == "drc_clusters":
-            clusters = blk.get("clusters") or []
+            clusters = [c for c in (blk.get("clusters") or []) if isinstance(c, dict)]
             tot = int(blk.get("totalViolations") or len(clusters))
             tot_c = int(blk.get("totalClusters") or len(clusters))
+            if tot_c < len(clusters):
+                tot_c = len(clusters)
             is_lb = bool(blk.get("countIsLowerBound") or blk.get("unverifiedSubcategories"))
-            if is_lb:
-                lines.append("### DRC 违例聚簇摘要（至少 %d 处，总数待核实；%d 个簇）" % (tot, tot_c))
-            else:
-                lines.append("### DRC 违例聚簇摘要（共 %d 处，共 %d 个违例簇）" % (tot, tot_c))
+            located_sum = sum(int(c.get("count") or 0) for c in clusters)
+            unlocated_lb = bool(tot > 0 and tot_c == len(clusters) and located_sum < tot)
+            clusters_lb = bool(blk.get("clustersIsLowerBound") or is_lb or unlocated_lb)
+            viol_part = ("至少 %d 处（总数待核实）" % tot) if is_lb else ("共 %d 处" % tot)
+            c_part = ("至少 %d 个违例簇" % tot_c) if clusters_lb else ("共 %d 个违例簇" % tot_c)
+            if tot_c > len(clusters) and clusters:
+                c_part = "%s，当前列出前 %d 个" % (c_part, len(clusters))
+            lines.append("### DRC 违例聚簇摘要（%s，%s）" % (viol_part, c_part))
             for c in clusters:
-                if not isinstance(c, dict):
-                    continue
+                rule_lbl = str(
+                    c.get("rule_id")
+                    or "/".join(str(x) for x in (c.get("categories") or []) if x)
+                    or c.get("primary_kind")
+                    or "DRC"
+                )
                 lines.append(
                     "- `%s` · 规则 `%s` · 层 `%s` · %d 处"
                     % (
                         str(c.get("cluster_id") or ""),
-                        str(c.get("rule_id") or ""),
+                        rule_lbl,
                         ",".join(str(x) for x in (c.get("layers") or [])),
                         int(c.get("count") or 1),
                     )
