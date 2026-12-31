@@ -807,11 +807,12 @@ class AgentHarness:
                         pre_step_esig = read_edit_status_sig(self.klink_call)
 
                 # Before consuming cached DRC report in the SAME turn (e.g. `drc_run` -> host manual edit or cell switch -> `drc_repair_plan`),
-                # ALWAYS sync live active cell from KLayout and re-verify live cell, geometry & undo-stack boundary!
+                # ALWAYS sync live active view cell from KLayout and re-verify live view cell, geometry & undo-stack boundary!
+                # Note: `exec_args["cell"]` may legitimately name a child subcell `SUB` inside active view `TOP`, so
+                # `by_cell` lookup MUST always key on `live_cell_now` (the audited view cell), never `exec_args["cell"]`.
                 if tool_def.name in ("drc_repair_plan", "drc_apply_fix"):
                     live_cell_now = _sync_live_active_cell()
-                    req_cell_arg = str(exec_args.get("cell") or "").strip()
-                    check_cell_key = req_cell_arg or live_cell_now
+                    check_cell_key = live_cell_now
                     doc_bucket_now = _get_doc_drc_bucket()
                     cur_cached_drc = doc_bucket_now["by_cell"].get(check_cell_key)
                     if cur_cached_drc is None and not check_cell_key and os.environ.get("AGENT_CHANNEL_SKIP_KLINK"):

@@ -280,49 +280,90 @@ def _build_path_segment_polys(
     s_left[0] = s_right[0] = -float(bgn_ext)
     e_left[-1] = e_right[-1] = float(end_ext)
 
+    # Record acute-bend (`dot < 0`) joints so we can emit the exact `[inner_corner, outer_end_i, outer_start_{i+1}]`
+    # bevel wedge triangle AFTER per-segment clamping!
+    acute_joints: list[tuple[int, bool]] = []
     for i in range(n_segs - 1):
-        ux1, uy1, l1 = seg_dirs[i]
-        ux2, uy2, l2 = seg_dirs[i + 1]
+        ux1, uy1, _l1 = seg_dirs[i]
+        ux2, uy2, _l2 = seg_dirs[i + 1]
         dot = max(-1.0, min(1.0, ux1 * ux2 + uy1 * uy2))
         cross = ux1 * uy2 - uy1 * ux2
         if abs(cross) <= 1e-9:
             if dot < 0.0:
-                # 180° fold-back: square end fold
+                # 180° fold-back: square end fold matching KLayout `db::Path::polygon()`
                 e_left[i] = e_right[i] = hw
                 s_left[i + 1] = s_right[i + 1] = -hw
             continue
         tan_half = abs(cross) / max(1e-9, 1.0 + dot)
-        m_outer = min(hw * tan_half, hw * 1.41421356)
-        m_inner_1 = min(m_outer, l1 * 0.49)
-        m_inner_2 = min(m_outer, l2 * 0.49)
+        m_inner = hw * tan_half
+        if dot >= 0.0:
+            # Turn <= 90°: exact miter join on both inner and outer edges
+            m_outer = m_inner
+        else:
+            # Acute turn > 90°: KLayout extends each outer corner by `hw` and connects them with a bevel edge
+            m_outer = hw
+            acute_joints.append((i, cross > 0.0))
+
         if cross > 0.0:
             # Left turn: left (+n) is inner, right (-n) is outer
-            e_left[i] = -m_inner_1
+            e_left[i] = -m_inner
             e_right[i] = m_outer
-            s_left[i + 1] = m_inner_2
+            s_left[i + 1] = m_inner
             s_right[i + 1] = -m_outer
         else:
             # Right turn: left (+n) is outer, right (-n) is inner
             e_left[i] = m_outer
-            e_right[i] = -m_inner_1
+            e_right[i] = -m_inner
             s_left[i + 1] = -m_outer
-            s_right[i + 1] = m_inner_2
+            s_right[i + 1] = m_inner
 
     polys: list[list[tuple[float, float]]] = []
+    seg_quads: list[tuple[tuple[float, float], tuple[float, float], tuple[float, float], tuple[float, float]]] = []
     for i, (ux, uy, seg_len) in enumerate(seg_dirs):
         nx, ny = -uy, ux
         x0, y0 = pts[i]
         x1, y1 = pts[i + 1]
-        # Clamp negative extensions so a degenerate segment never inverts
-        sl = min(s_left[i], seg_len * 0.49)
-        sr = min(s_right[i], seg_len * 0.49)
-        el = max(e_left[i], -seg_len * 0.49)
-        er = max(e_right[i], -seg_len * 0.49)
+        # Prevent self-inversion only when sum of inward retractions exceeds segment length
+        sl, el = s_left[i], e_left[i]
+        if sl - el > seg_len * 0.98:
+            if sl > 0 and el < 0:
+                scale_l = (seg_len * 0.98) / (sl - el)
+                sl *= scale_l
+                el *= scale_l
+            elif sl > 0:
+                sl = min(sl, seg_len * 0.98 + el)
+            else:
+                el = max(el, sl - seg_len * 0.98)
+        sr, er = s_right[i], e_right[i]
+        if sr - er > seg_len * 0.98:
+            if sr > 0 and er < 0:
+                scale_r = (seg_len * 0.98) / (sr - er)
+                sr *= scale_r
+                er *= scale_r
+            elif sr > 0:
+                sr = min(sr, seg_len * 0.98 + er)
+            else:
+                er = max(er, sr - seg_len * 0.98)
         c_sl = (x0 + sl * ux + hw * nx, y0 + sl * uy + hw * ny)
         c_el = (x1 + el * ux + hw * nx, y1 + el * uy + hw * ny)
         c_er = (x1 + er * ux - hw * nx, y1 + er * uy - hw * ny)
         c_sr = (x0 + sr * ux - hw * nx, y0 + sr * uy - hw * ny)
         polys.append([c_sl, c_el, c_er, c_sr])
+        seg_quads.append((c_sl, c_el, c_er, c_sr))
+
+    for idx_j, is_left_turn in acute_joints:
+        _sl1, el1, er1, _sr1 = seg_quads[idx_j]
+        sl2, _el2, _er2, sr2 = seg_quads[idx_j + 1]
+        if is_left_turn:
+            # Left (+n) is inner (`el1` / `sl2`), right (-n) is outer (`er1` / `sr2`)
+            polys.append([el1, er1, sr2])
+            if math.hypot(el1[0] - sl2[0], el1[1] - sl2[1]) > 1e-6:
+                polys.append([el1, sr2, sl2])
+        else:
+            # Right (-n) is inner (`er1` / `sr2`), left (+n) is outer (`el1` / `sl2`)
+            polys.append([er1, el1, sl2])
+            if math.hypot(er1[0] - sr2[0], er1[1] - sr2[1]) > 1e-6:
+                polys.append([er1, sl2, sr2])
     return polys
 
 
@@ -424,22 +465,41 @@ def _path_to_segment_polys_um(
             end_ext = 0.0 if end_ext is None else end_ext
 
     if is_round:
-        # KLayout round-ended path places semicircular caps of radius `hw` at the ends of the straight body
-        # (retracted by `hw` from `bgn_ext`/`end_ext` so the circular cap never protrudes as a square corner!).
+        # KLayout `db::Path::polygon()` models round ends as circumscribed 32-gon semi-ellipses centered
+        # at `pts[0]` / `pts[-1]` with longitudinal semi-axis `bgn_ext` / `end_ext` and transverse semi-axis `hw`!
         d0x, d0y = pts[1][0] - pts[0][0], pts[1][1] - pts[0][1]
         l0 = math.hypot(d0x, d0y)
         u0 = (d0x / l0, d0y / l0) if l0 > 1e-12 else (1.0, 0.0)
         dnx, dny = pts[-1][0] - pts[-2][0], pts[-1][1] - pts[-2][1]
         ln = math.hypot(dnx, dny)
         un = (dnx / ln, dny / ln) if ln > 1e-12 else (1.0, 0.0)
-        b_body = max(0.0, float(bgn_ext) - hw)
-        e_body = max(0.0, float(end_ext) - hw)
-        polys = _build_path_segment_polys(pts, w, b_body, e_body)
-        round_caps = [
-            (pts[0][0] - b_body * u0[0], pts[0][1] - b_body * u0[1], hw),
-            (pts[-1][0] + e_body * un[0], pts[-1][1] + e_body * un[1], hw),
-        ]
-        return polys, round_caps, pts
+        b_ext_f = float(bgn_ext)
+        e_ext_f = float(end_ext)
+        polys = _build_path_segment_polys(
+            pts,
+            w,
+            min(0.0, b_ext_f),
+            min(0.0, e_ext_f),
+        )
+        circum_scale = 1.0 / math.cos(math.pi / 32.0)
+
+        def _semi_ellipse_cap(center: tuple[float, float], out_u: tuple[float, float], ext_a: float) -> list[tuple[float, float]]:
+            ox, oy = out_u
+            nx_c, ny_c = -oy, ox
+            ring: list[tuple[float, float]] = [(center[0] - hw * nx_c, center[1] - hw * ny_c)]
+            for k in range(16):
+                th = math.pi * (k + 0.5) / 16.0
+                ca = ext_a * math.sin(th) * circum_scale
+                cb = -hw * math.cos(th) * circum_scale
+                ring.append((center[0] + ca * ox + cb * nx_c, center[1] + ca * oy + cb * ny_c))
+            ring.append((center[0] + hw * nx_c, center[1] + hw * ny_c))
+            return ring
+
+        if b_ext_f > 1e-9:
+            polys.append(_semi_ellipse_cap(pts[0], (-u0[0], -u0[1]), b_ext_f))
+        if e_ext_f > 1e-9:
+            polys.append(_semi_ellipse_cap(pts[-1], (un[0], un[1]), e_ext_f))
+        return polys, [], pts
 
     polys = _build_path_segment_polys(pts, w, float(bgn_ext), float(end_ext))
     return polys, [], pts
@@ -857,16 +917,19 @@ def _find_participating_instances(
     allowed_layers: Optional[set[str]] = None,
     idx_to_ld: Optional[dict[int, str]] = None,
     depth: int = 0,
-    max_depth: int = 4,
+    max_depth: int = 12,
     visited_path: Optional[tuple[str, ...]] = None,
 ) -> tuple[list[dict[str, Any]], bool, Optional[str]]:
     """Disambiguate WHICH child instance(s) genuinely participate in a violation at `vbb`.
 
     - Tight spatial tolerance (`max(2*dbu, 5nm)`) eliminates unrelated nearby sibling instances.
     - Inverse-transforms `vbb` and violation edges through each instance's `trans` (+ array offsets)
-      and verifies actual metal participation in the child cell (recursing into nested wrappers `MID -> LEAF`),
-      eliminating hollow L/frame wrapper instances and wrong-layer sibling instances!
-    - Preserves fail-closed behavior on `instance.query` / `shape.query` errors or truncation.
+      and verifies actual metal participation in the child cell (recursing up to `max_depth=12`),
+      eliminating hollow L/frame wrapper instances and wrong-layer sibling instances ONLY when at least
+      one real participating instance is positively verified!
+    - STRICT FAIL-CLOSED INVARIANT: Any child `instance.query` / `shape.query` error, truncation,
+      `max_depth` cutoff, or unverified overlapping instance (when 0 instances were positively verified)
+      is retained as an unverified candidate so `TOP` NEVER falls open to blind top-level patching!
     """
     dbu = float(ctx.dbu or 0.001)
     inst_tol = max(dbu * 2.0, 0.005)
@@ -884,6 +947,7 @@ def _find_participating_instances(
     v_edges = _cluster_violation_edges(cluster)
     path_prefix = visited_path or (parent_cell,)
     participants: list[dict[str, Any]] = []
+    raw_overlapping: list[dict[str, Any]] = []
 
     for inst in insts:
         if not isinstance(inst, dict):
@@ -897,34 +961,70 @@ def _find_participating_instances(
 
         trans = inst.get("trans") if isinstance(inst.get("trans"), dict) else None
         has_allowed = _child_has_allowed_layer(inst, allowed_layers)
+        raw_overlapping.append(
+            {
+                "child": child_name,
+                "leaf_cell": child_name,
+                "path": list(path_prefix) + [child_name],
+                "touched_edges": set(),
+                "verified": False,
+                "uncertain": True,
+                "has_allowed": has_allowed,
+            }
+        )
 
         if trans is None:
             # Minimal unit-test mock without `trans`: respect explicit `child_shapes_by_layer` if provided
-            if has_allowed is False and depth < max_depth:
-                # Check if child is an empty wrapper around deeper sub-instances
-                sub_parts, sub_trunc, sub_err = _find_participating_instances(
-                    child_name,
-                    cluster,
-                    vbb,
-                    ctx,
-                    allowed_layers=allowed_layers,
-                    idx_to_ld=idx_to_ld,
-                    depth=depth + 1,
-                    max_depth=max_depth,
-                    visited_path=path_prefix + (child_name,),
-                )
-                if sub_trunc:
-                    inst_truncated = True
-                if sub_parts:
-                    participants.extend(sub_parts)
-                elif sub_err is not None:
-                    # Could not inspect child sub-instances -> fail closed on this instance
+            if has_allowed is False:
+                if depth + 1 < max_depth:
+                    sub_parts, sub_trunc, sub_err = _find_participating_instances(
+                        child_name,
+                        cluster,
+                        vbb,
+                        ctx,
+                        allowed_layers=allowed_layers,
+                        idx_to_ld=idx_to_ld,
+                        depth=depth + 1,
+                        max_depth=max_depth,
+                        visited_path=path_prefix + (child_name,),
+                    )
+                    if sub_trunc:
+                        inst_truncated = True
+                    if sub_parts:
+                        participants.extend(sub_parts)
+                    elif sub_err is not None:
+                        participants.append(
+                            {
+                                "child": child_name,
+                                "leaf_cell": child_name,
+                                "path": list(path_prefix) + [child_name],
+                                "touched_edges": set(),
+                                "verified": False,
+                                "uncertain": True,
+                            }
+                        )
+                else:
+                    # Hit depth limit without verifying -> fail closed!
                     participants.append(
-                        {"child": child_name, "leaf_cell": child_name, "path": list(path_prefix) + [child_name], "touched_edges": set(), "verified": False}
+                        {
+                            "child": child_name,
+                            "leaf_cell": child_name,
+                            "path": list(path_prefix) + [child_name],
+                            "touched_edges": set(),
+                            "verified": False,
+                            "uncertain": True,
+                        }
                     )
                 continue
             participants.append(
-                {"child": child_name, "leaf_cell": child_name, "path": list(path_prefix) + [child_name], "touched_edges": set(), "verified": False}
+                {
+                    "child": child_name,
+                    "leaf_cell": child_name,
+                    "path": list(path_prefix) + [child_name],
+                    "touched_edges": set(),
+                    "verified": False,
+                    "uncertain": True,
+                }
             )
             continue
 
@@ -968,6 +1068,10 @@ def _find_participating_instances(
                                 mapped = idx_to_ld.get(int(sh_c["layer_index"]))
                                 if mapped:
                                     sh_c["layer"] = mapped
+                            elif isinstance(sh_c.get("layer"), str) and "/" not in sh_c["layer"]:
+                                l_num, d_num = resolve_layer_spec(sh_c["layer"], ctx=ctx, default=(-1, -1))
+                                if l_num >= 0:
+                                    sh_c["layer"] = "%d/%d" % (l_num, d_num)
                             if _shape_participates_in_violation(
                                 sh_c, local_cluster, local_vbb, dbu, allowed_layers=allowed_layers
                             ):
@@ -979,26 +1083,33 @@ def _find_participating_instances(
                 except Exception:
                     direct_uncertain = True
 
-            # 2) Check nested sub-instances (`TOP -> WRAP -> LEAF`) if not already all-edges verified locally
-            need_sub_check = (depth + 1 < max_depth) and (
-                (not direct_verified) or (v_edges and len(matched_edges) < len(v_edges))
-            )
+            # 2) Check nested sub-instances (`TOP -> ... -> LEAF`) whenever local shapes did not already cover all edges
+            need_sub_check = (not direct_verified) or (v_edges and len(matched_edges) < len(v_edges))
             if need_sub_check:
-                sparts, strunc, _serr = _find_participating_instances(
-                    child_name,
-                    local_cluster,
-                    local_vbb,
-                    ctx,
-                    allowed_layers=allowed_layers,
-                    idx_to_ld=idx_to_ld,
-                    depth=depth + 1,
-                    max_depth=max_depth,
-                    visited_path=path_prefix + (child_name,),
-                )
-                if strunc:
-                    inst_truncated = True
-                if sparts:
-                    sub_matches.extend(sparts)
+                if depth + 1 < max_depth:
+                    sparts, strunc, serr = _find_participating_instances(
+                        child_name,
+                        local_cluster,
+                        local_vbb,
+                        ctx,
+                        allowed_layers=allowed_layers,
+                        idx_to_ld=idx_to_ld,
+                        depth=depth + 1,
+                        max_depth=max_depth,
+                        visited_path=path_prefix + (child_name,),
+                    )
+                    if strunc:
+                        inst_truncated = True
+                        if not sparts and not direct_verified:
+                            direct_uncertain = True
+                    if serr is not None:
+                        # Sub-instance RPC failed/timed out -> NEVER silently drop this branch!
+                        direct_uncertain = True
+                    if sparts:
+                        sub_matches.extend(sparts)
+                elif not direct_verified:
+                    # Reached `max_depth` without verifying local geometry -> fail closed on deepest reached cell!
+                    direct_uncertain = True
 
         if direct_verified or direct_uncertain:
             participants.append(
@@ -1008,28 +1119,53 @@ def _find_participating_instances(
                     "path": list(path_prefix) + [child_name],
                     "touched_edges": matched_edges,
                     "verified": direct_verified,
+                    "uncertain": direct_uncertain and not direct_verified,
                 }
             )
         if sub_matches:
             participants.extend(sub_matches)
 
+    # FAIL-CLOSED INVARIANT AT ROOT (`depth == 0`):
+    # Decoy elimination (dropping hollow frames / wrong-layer siblings) is ONLY permitted when AT LEAST ONE
+    # real participating instance was positively verified (or retained as uncertain). If `raw_overlapping`
+    # is non-empty yet 0 instances were verified/retained (e.g., layer naming drift or unqueried geometry in child),
+    # retain overlapping candidates so `TOP` NEVER falls open to blind top-level patching!
+    if depth == 0 and not participants and raw_overlapping:
+        allowed_cands = [r for r in raw_overlapping if r.get("has_allowed") is not False]
+        participants = allowed_cands if allowed_cands else raw_overlapping
+
     return participants, inst_truncated, None
 
 
-def _ensure_report_matches_live_cell(args: dict[str, Any], ctx: ToolContext) -> tuple[str, Optional[str]]:
-    """Sync active cell from KLayout and drop `ctx.last_drc_report` if it belongs to another cell (TOP <-> ALT).
+def _ensure_report_matches_live_cell(args: dict[str, Any], ctx: ToolContext) -> tuple[str, Optional[str], Optional[str]]:
+    """Sync active view cell from KLayout and drop `ctx.last_drc_report` ONLY if the audited view cell switched.
 
-    Returns `(live_cell, dropped_stale_cell)`.
+    Crucially, `args['cell']` is the repair TARGET cell (which may legitimately be a child sub-cell `SUB` under
+    active view `TOP` in hierarchical DRC or batch repair!), so `rep_cell` is compared strictly against KLayout's
+    live `view_cell`, while rejecting `args['cell']` only when it names a foreign sibling top-level cell!
+
+    Returns `(view_cell, dropped_stale_cell, foreign_top_cell_error)`.
     """
     live_info: dict[str, Any] = {}
     try:
         live_info = ctx.refresh_layout_meta() or {}
     except Exception:
         live_info = {}
-    live_cell = str(args.get("cell") or ctx.active_cell or "").strip()
+    view_cell = str(ctx.active_cell or "").strip()
+    arg_cell = str(args.get("cell") or "").strip()
+    top_cells = {str(c).strip() for c in (live_info.get("top_cells") or []) if str(c).strip()}
+
+    if arg_cell and view_cell and arg_cell != view_cell and arg_cell in top_cells:
+        return (
+            view_cell,
+            None,
+            "请求修复的目标单元 %s 为另一独立顶层单元，与当前 KLayout 活动单元 %s 不一致；请先切换至 %s 并运行 drc_run，严禁跨顶层单元混用报告或坐标。"
+            % (arg_cell, view_cell, arg_cell),
+        )
+
     has_explicit_cluster = isinstance(args.get("cluster"), dict) and bool(args["cluster"].get("bbox_um"))
     if has_explicit_cluster or not isinstance(ctx.last_drc_report, dict):
-        return live_cell, None
+        return view_cell, None, None
 
     rep = ctx.last_drc_report
     rep_cell = str(
@@ -1039,22 +1175,21 @@ def _ensure_report_matches_live_cell(args: dict[str, Any], ctx: ToolContext) -> 
         or rep.get("top_cell")
         or ""
     ).strip()
-    if live_cell and rep_cell and rep_cell != live_cell:
+    if view_cell and rep_cell and rep_cell != view_cell:
         ctx.last_drc_report = None
-        return live_cell, rep_cell
+        return view_cell, rep_cell, None
 
-    # Fallback when synthetic/legacy report omitted `cell`/`top_cell`: if all cluster cells are sibling top cells != live_cell
-    if live_cell and not rep_cell:
-        top_cells = {str(c).strip() for c in (live_info.get("top_cells") or []) if str(c).strip()}
+    # Fallback when synthetic/legacy report omitted `cell`/`top_cell`: if all cluster cells are sibling top cells != view_cell
+    if view_cell and not rep_cell:
         c_cells = [
             str(c.get("cell") or "").strip()
             for c in (rep.get("clusters") or [])
             if isinstance(c, dict) and str(c.get("cell") or "").strip()
         ]
-        if c_cells and all(c != live_cell and c in top_cells for c in c_cells):
+        if c_cells and all(c != view_cell and c in top_cells for c in c_cells):
             ctx.last_drc_report = None
-            return live_cell, c_cells[0]
-    return live_cell, None
+            return view_cell, c_cells[0], None
+    return view_cell, None, None
 
 
 def _find_cluster(args: dict[str, Any], ctx: ToolContext) -> Optional[dict[str, Any]]:
@@ -1424,7 +1559,9 @@ def _query_local_shapes(cluster: dict[str, Any], cell: str, ctx: ToolContext) ->
 def _handle_drc_repair_plan(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     from .verify import _handle_drc_run
 
-    live_cell, dropped_cell = _ensure_report_matches_live_cell(args, ctx)
+    live_cell, dropped_cell, foreign_top_err = _ensure_report_matches_live_cell(args, ctx)
+    if foreign_top_err:
+        return ToolResult.failure(foreign_top_err)
     cluster = _find_cluster(args, ctx)
     auto_refreshed = False
     if cluster is None and ctx.last_drc_report is None and ctx.last_drc_code:
@@ -1457,7 +1594,8 @@ def _handle_drc_repair_plan(args: dict[str, Any], ctx: ToolContext) -> ToolResul
             )
         return ToolResult.failure("当前会话没有缓存的 DRC 违例簇，请先运行 drc_run 或显式传入 cluster。")
 
-    cell = str(cluster.get("cell") or live_cell or ctx.resolve_cell(args.get("cell")) or "")
+    explicit_cell = str(args.get("cell") or "").strip()
+    cell = str(explicit_cell or cluster.get("cell") or live_cell or ctx.resolve_cell(None) or "")
     frozen_cells = [str(c) for c in (args.get("frozen_cells") or [])]
     if cell and cell in frozen_cells:
         return ToolResult.failure("违例所在单元 %s 已被标记为冻结上下文（frozen_cells），禁止自动修改。" % cell)
@@ -1670,7 +1808,9 @@ def _handle_drc_batch_auto_fix(args: dict[str, Any], ctx: ToolContext) -> ToolRe
     import json
     from .verify import _handle_drc_run
 
-    live_cell, _dropped_cell = _ensure_report_matches_live_cell(args, ctx)
+    live_cell, _dropped_cell, foreign_top_err = _ensure_report_matches_live_cell(args, ctx)
+    if foreign_top_err:
+        return ToolResult.failure(foreign_top_err)
     rep = ctx.last_drc_report
     recheck_code = str(args.get("drc_code") or ctx.last_drc_code or "").strip()
     if (not isinstance(rep, dict) or not (rep.get("clusters") or [])) and recheck_code:
@@ -1935,7 +2075,9 @@ def _handle_drc_apply_fix(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     """Apply a bounded candidate repair action (or batch `cluster_id='ALL'`) with DRC verification & backtracking."""
     from .verify import _handle_drc_run
 
-    live_cell, dropped_cell = _ensure_report_matches_live_cell(args, ctx)
+    live_cell, dropped_cell, foreign_top_err = _ensure_report_matches_live_cell(args, ctx)
+    if foreign_top_err:
+        return ToolResult.failure(foreign_top_err)
     if str(args.get("cluster_id") or "").strip().upper() == "ALL":
         return _handle_drc_batch_auto_fix(args, ctx)
     cluster = _find_cluster(args, ctx)
@@ -1947,7 +2089,8 @@ def _handle_drc_apply_fix(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
             )
         return ToolResult.failure("缺少可修复的 DRC 违例簇，请先调用 drc_run + drc_repair_plan。")
 
-    cell = str((cluster or {}).get("cell") or ctx.resolve_cell(args.get("cell")) or "")
+    explicit_cell = str(args.get("cell") or "").strip()
+    cell = str(explicit_cell or (cluster or {}).get("cell") or ctx.resolve_cell(None) or "")
     if not cell:
         return ToolResult.failure("无法确定修复目标单元。")
 

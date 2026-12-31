@@ -4492,6 +4492,286 @@ def test_r8_cluster_lower_bound_markdown_export_and_extra_rdb_anomalies(tmp_path
     assert parse_klink_rdb_summary({"total_items": 1, "categories": [{"name": "M", "count": 1, "children": []}], "items": [{"category": "M", "errors": ["e"]}]})["ok"] is False
 
 
+# ---------------------------------------------------------------------------
+# Round-9 Independent Opus Red-Team Remediation Regression Suite (v0.5.10)
+# Covers all 5 Opus audit findings:
+#   P1-1: Fail-closed hierarchy guard on child RPC timeout, deep (>4 & >12) hierarchies, and unverifiable overlapping instances
+#   P2-2: Explicit child sub-cell `cell="SUB"` target preserves `TOP` report (in plan, harness, and batch) while rejecting sibling top cell `ALT`
+#   P2-3 & P3-4: Exact KLayout acute-hairpin bevel polygon & circumscribed semi-ellipse round caps (`bgn_ext != hw`)
+#   P3-5: Child-node non-boolean truncation/status flags & zero-cluster lower-bound Markdown phrasing
+# ---------------------------------------------------------------------------
+
+
+def test_r9_hierarchy_fail_closed_on_child_timeout_deep_levels_and_unverifiable_instance():
+    """P1-1: Never fall open to blind TOP patching when child instance.query fails, hierarchy is deep, or child geometry is unverifiable."""
+    reg = build_default_registry()
+    plan_tool = reg.get("drc_repair_plan")
+    fix_tool = reg.get("drc_apply_fix")
+    assert plan_tool is not None and fix_tool is not None
+
+    idt = {"dx_dbu": 0, "dy_dbu": 0, "rotation_deg": 0.0, "mirror": False, "magnification": 1.0}
+    cluster = {
+        "cluster_id": "C01",
+        "cell": "TOP",
+        "primary_kind": "min_space",
+        "layers": ["3/0"],
+        "categories": ["M3.S"],
+        "bbox_um": [4.00, 4.0, 4.02, 8.0],
+        "context_window_um": [-4.0, -4.0, 12.02, 16.0],
+        "worst_actual_um": 0.02,
+        "required_um": 0.03,
+        "count": 1,
+        "sample_items": [{"geometry": {"kind": "edge_pair", "edges": [[4.00, 4.0, 4.00, 8.0], [4.02, 4.0, 4.02, 8.0]]}}],
+    }
+    leaf_shapes = [
+        {"type": "box", "layer": "3/0", "bbox_dbu": [3000, 4000, 4000, 8000]},
+        {"type": "box", "layer": "3/0", "bbox_dbu": [4020, 4000, 5020, 8000]},
+    ]
+
+    def _inst(child: str, csl: dict[str, Any]) -> dict[str, Any]:
+        return {"child": child, "bbox_dbu": [3000, 4000, 5020, 8000], "trans": dict(idt), "child_shapes_by_layer": csl}
+
+    # A. Child instance.query(MID) raises TimeoutError inside full-trans branch -> MUST fail closed (both plan & batch)!
+    writes_a: list[str] = []
+
+    def fk_a(m: str, p=None, t: float = 10.0):
+        p = p or {}
+        if m == "layout.info":
+            return {"has_view": True, "cell": "TOP", "dbu": 0.001, "top_cells": ["TOP"]}
+        if m == "shape.query":
+            return {"shapes": [], "truncated": False}
+        if m == "instance.query":
+            if p["parent"] == "TOP":
+                return {"parent": "TOP", "instances": [_inst("MID", {})], "truncated": False}
+            raise TimeoutError("instance.query(MID) timed out")
+        if m in ("shape.insert_many", "shape.transform", "shape.delete"):
+            writes_a.append(m)
+        return {"ok": True}
+
+    ctx_a = ToolContext(klink_call=fk_a, active_cell="TOP", dbu=0.001)
+    ctx_a.last_drc_code = 'input(3,0).space(0.03.um).output("M3.S")'
+    ctx_a.last_drc_report = {"cell": "TOP", "total_violations": 1, "categories": [], "clusters": [cluster]}
+    ra = plan_tool.handler({"cluster_id": "C01"}, ctx_a)
+    assert ra.ok is False and "MID" in ra.ui_summary
+    ba = fix_tool.handler({"cluster_id": "ALL"}, ctx_a)
+    assert ba.ok is True and json.loads(ba.model_text)["fixed_count"] == 0 and writes_a == []
+
+    # B1. 6-level realistic hierarchy TOP->L1->L2->L3->L4->L5->LEAF -> traverses to LEAF and fails closed naming LEAF!
+    chain_6 = {"TOP": "L1", "L1": "L2", "L2": "L3", "L3": "L4", "L4": "L5", "L5": "LEAF"}
+
+    def fk_b6(m: str, p=None, t: float = 10.0):
+        p = p or {}
+        if m == "layout.info":
+            return {"has_view": True, "cell": "TOP", "dbu": 0.001, "top_cells": ["TOP"]}
+        if m == "shape.query":
+            return {"shapes": leaf_shapes if p.get("cell") == "LEAF" else [], "truncated": False}
+        if m == "instance.query":
+            ch = chain_6.get(p["parent"])
+            if not ch:
+                return {"parent": p["parent"], "instances": [], "truncated": False}
+            csl = {"3/0": {"count": 2, "non_text": 2}} if ch == "LEAF" else {}
+            return {"parent": p["parent"], "instances": [_inst(ch, csl)], "truncated": False}
+        return {"ok": True}
+
+    ctx_b6 = ToolContext(klink_call=fk_b6, active_cell="TOP", dbu=0.001)
+    ctx_b6.last_drc_report = {"cell": "TOP", "total_violations": 1, "categories": [], "clusters": [cluster]}
+    rb6 = plan_tool.handler({"cluster_id": "C01"}, ctx_b6)
+    assert rb6.ok is False and "LEAF" in rb6.ui_summary
+
+    # B2. 15-level hierarchy exceeding max_depth=12 -> hits depth cap and STILL fails closed (0 top candidates)!
+    chain_15 = {("TOP" if i == 0 else f"D{i}"): (f"D{i+1}" if i < 14 else "DEEP_LEAF") for i in range(15)}
+
+    def fk_b15(m: str, p=None, t: float = 10.0):
+        p = p or {}
+        if m == "layout.info":
+            return {"has_view": True, "cell": "TOP", "dbu": 0.001, "top_cells": ["TOP"]}
+        if m == "shape.query":
+            return {"shapes": leaf_shapes if p.get("cell") == "DEEP_LEAF" else [], "truncated": False}
+        if m == "instance.query":
+            ch = chain_15.get(p["parent"])
+            if not ch:
+                return {"parent": p["parent"], "instances": [], "truncated": False}
+            csl = {"3/0": {"count": 2, "non_text": 2}} if ch == "DEEP_LEAF" else {}
+            return {"parent": p["parent"], "instances": [_inst(ch, csl)], "truncated": False}
+        return {"ok": True}
+
+    ctx_b15 = ToolContext(klink_call=fk_b15, active_cell="TOP", dbu=0.001)
+    ctx_b15.last_drc_report = {"cell": "TOP", "total_violations": 1, "categories": [], "clusters": [cluster]}
+    rb15 = plan_tool.handler({"cluster_id": "C01"}, ctx_b15)
+    assert rb15.ok is False
+
+    # C. Overlapping instance SUB whose shapes carry an unresolvable layer alias ("CUSTOM_M3") alongside wrong-layer decoy ->
+    #    fails closed naming SUB while STILL excluding DECOY_M1!
+    def fk_c(m: str, p=None, t: float = 10.0):
+        p = p or {}
+        if m == "layout.info":
+            return {"has_view": True, "cell": "TOP", "dbu": 0.001, "top_cells": ["TOP"]}
+        if m == "shape.query":
+            if p.get("cell") == "SUB":
+                return {"shapes": [dict(s, layer="CUSTOM_M3") for s in leaf_shapes], "truncated": False}
+            return {"shapes": [], "truncated": False}
+        if m == "instance.query":
+            if p["parent"] == "TOP":
+                return {
+                    "parent": "TOP",
+                    "instances": [
+                        _inst("DECOY_M1", {"1/0": {"count": 1, "non_text": 1}}),
+                        _inst("SUB", {"3/0": {"count": 2, "non_text": 2}}),
+                    ],
+                    "truncated": False,
+                }
+            return {"parent": p["parent"], "instances": [], "truncated": False}
+        return {"ok": True}
+
+    ctx_c = ToolContext(klink_call=fk_c, active_cell="TOP", dbu=0.001)
+    ctx_c.last_drc_report = {"cell": "TOP", "total_violations": 1, "categories": [], "clusters": [cluster]}
+    rc = plan_tool.handler({"cluster_id": "C01"}, ctx_c)
+    assert rc.ok is False and "SUB" in rc.ui_summary and "DECOY_M1" not in rc.ui_summary
+
+
+def test_r9_explicit_subcell_target_preserves_top_drc_report_while_foreign_top_cell_rejected(tmp_path, monkeypatch):
+    """P2-2: Passing cell='SUB' (a child cell under active view TOP) must preserve TOP's DRC report in plan, harness, and batch fix."""
+    gds = tmp_path / "r9_subcell.gds"
+    gds.write_bytes(b"")
+    monkeypatch.setenv("AGENT_CHANNEL_HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("AGENT_CHANNEL_SKIP_KLINK", raising=False)
+
+    reg = build_default_registry()
+    plan_tool = reg.get("drc_repair_plan")
+    fix_tool = reg.get("drc_apply_fix")
+
+    sub_shapes = [
+        {"type": "box", "layer": "3/0", "bbox_dbu": [3000, 4000, 4000, 8000]},
+        {"type": "box", "layer": "3/0", "bbox_dbu": [4020, 4000, 5020, 8000]},
+    ]
+    fixed_flag = [False]
+
+    def fk(m: str, p=None, t: float = 10.0):
+        p = p or {}
+        if m == "layout.info":
+            return {"has_view": True, "file": str(gds), "cell": "TOP", "top_cells": ["TOP", "ALT"], "dbu": 0.001, "layers": ["3/0"]}
+        if m == "edit.status":
+            return {"has_undo": False, "has_redo": False, "undo_label": "", "redo_label": ""}
+        if m == "shape.query":
+            return {"shapes": list(sub_shapes) if p.get("cell") == "SUB" else [], "truncated": False}
+        if m == "instance.query":
+            if p.get("parent") == "TOP":
+                return {"parent": "TOP", "instances": [{"child": "SUB", "bbox_dbu": [3000, 4000, 5020, 8000]}], "truncated": False}
+            return {"parent": p.get("parent"), "instances": [], "truncated": False}
+        if m == "shape.transform":
+            if p.get("cell") == "SUB":
+                fixed_flag[0] = True
+            return {"ok": True, "transformed": 1}
+        if m == "drc.run":
+            n_v = 0 if fixed_flag[0] else 1
+            items = (
+                [{"category": "M3.S", "cell": "SUB", "text": "edge-pair: (4.00,4.0;4.00,8.0)/(4.02,4.0;4.02,8.0)"}]
+                if n_v
+                else []
+            )
+            return {
+                "ok": True,
+                "audited_cell": "TOP",
+                "rdb_summary": {
+                    "total_items": n_v,
+                    "subcategories_checked": True,
+                    "categories": [{"name": "M3.S", "description": "Min space 0.03 um on 3/0", "count": n_v, "children": []}],
+                    "items": items,
+                },
+            }
+        return {"ok": True}
+
+    # 1. Through full AgentHarness: Turn 1 runs DRC on TOP (cluster cell='SUB') -> Turn 2 passes explicit cell='SUB' to drc_repair_plan!
+    shared: dict[str, Any] = {}
+    store = SessionStore(str(gds), root=tmp_path / "mem")
+    code = 'input(3,0).space(0.03.um).output("M3.S", "Min space 0.03 um on 3/0")'
+    AgentHarness(
+        provider=_ScriptedProvider([ProviderTurn(tool_calls=[_tc("d1", "drc_run", {"code": code})]), ProviderTurn(content="ok")]),
+        registry=reg,
+        store=store,
+        klink_call=fk,
+        emit_update=lambda _u: None,
+        request_permission=lambda _p: "allow-once",
+        session_state=shared,
+    ).run_turn("drc", access_mode="local")
+
+    captured_plan: list[ToolResult] = []
+    orig_ph = plan_tool.handler
+    plan_tool.handler = lambda a, c: (captured_plan.append((r := orig_ph(a, c))) or r)
+    try:
+        AgentHarness(
+            provider=_ScriptedProvider([ProviderTurn(tool_calls=[_tc("p1", "drc_repair_plan", {"cluster_id": "C01", "cell": "SUB"})]), ProviderTurn(content="ok")]),
+            registry=reg,
+            store=store,
+            klink_call=fk,
+            emit_update=lambda _u: None,
+            request_permission=lambda _p: "allow-once",
+            session_state=shared,
+        ).run_turn("plan sub", access_mode="local")
+    finally:
+        plan_tool.handler = orig_ph
+    assert captured_plan[-1].ok is True
+    pd = json.loads(captured_plan[-1].model_text)
+    assert pd["cell"] == "SUB" and len(pd["candidates"]) >= 2
+
+    # 2. Batch auto-fix (`cluster_id='ALL'`) on TOP report containing a SUB cluster repairs SUB cleanly without dropping TOP's report!
+    ctx_b = ToolContext(klink_call=fk, active_cell="TOP", dbu=0.001)
+    ctx_b.last_drc_code = code
+    reg.get("drc_run").handler({"code": code}, ctx_b)
+    rb = fix_tool.handler({"cluster_id": "ALL"}, ctx_b)
+    assert rb.ok is True and json.loads(rb.model_text)["fixed_count"] == 1 and fixed_flag[0] is True
+
+    # 3. Control: Explicitly requesting sibling top-level cell `ALT` while active view is `TOP` MUST be rejected!
+    ctx_alt = ToolContext(klink_call=fk, active_cell="TOP", dbu=0.001)
+    ctx_alt.last_drc_report = {"cell": "TOP", "total_violations": 1, "categories": [], "clusters": [pd]}
+    r_alt = plan_tool.handler({"cluster_id": "C01", "cell": "ALT"}, ctx_alt)
+    assert r_alt.ok is False and "ALT" in r_alt.ui_summary and "TOP" in r_alt.ui_summary
+
+
+def test_r9_acute_hairpin_bevel_semi_ellipse_round_caps_child_rdb_flags_and_zero_cluster_md():
+    """P2-3, P3-4, P3-5: Exact acute-hairpin bevel, semi-ellipse round cap, child non-bool flags, and zero-cluster MD."""
+    from agent_core.session_store import render_transcript_markdown
+    from agent_core.tools.drc_repair import _shape_dist_to_point
+    from agent_core.tools.rdb_parser import parse_klink_rdb_summary
+
+    # 1. Acute hairpin path [(0,0), (6000,0), (1000,3000)], w=2000, bgn_ext=0, end_ext=0 (exact KLayout bbox [0,-1000,7372,3857])
+    hairpin = {
+        "type": "path",
+        "points_dbu": [[0, 0], [6000, 0], [1000, 3000]],
+        "width_dbu": 2000,
+        "bbox_dbu": [0, -1000, 7372, 3857],
+    }
+    # Both interior wedge points must be inside solid metal (dist == 0), while clipped outer miter corner (7.133, -0.948) is outside!
+    assert _shape_dist_to_point(hairpin, 6.163, -0.075, 0.001, 0.0) <= 1e-9
+    assert _shape_dist_to_point(hairpin, 2.671, 0.895, 0.001, 0.0) <= 1e-9
+    assert _shape_dist_to_point(hairpin, 7.133, -0.948, 0.001, 0.0) > 0.05
+
+    # 2. Semi-ellipse round cap (`bgn_ext=2000 != hw=1000, round=True`): (-1.657, 0.701) lies outside semi-ellipse, (-1.90, 0.0) inside!
+    round_ell = {
+        "type": "path",
+        "points_dbu": [[0, 0], [4000, 0]],
+        "width_dbu": 2000,
+        "bgn_ext_dbu": 2000,
+        "end_ext_dbu": 2000,
+        "round": True,
+        "bbox_dbu": [-2000, -1000, 6000, 1000],
+    }
+    assert _shape_dist_to_point(round_ell, -1.90, 0.0, 0.001, 0.0) <= 1e-9
+    assert _shape_dist_to_point(round_ell, -1.657, 0.701, 0.001, 0.0) > 0.02
+
+    # 3. Child category node non-boolean truncation flags & abnormal status MUST fail closed!
+    assert parse_klink_rdb_summary({"total_items": 0, "categories": [{"name": "M", "count": 0, "children": [], "truncated": "yes"}]})["ok"] is False
+    assert parse_klink_rdb_summary({"total_items": 0, "categories": [{"name": "M", "count": 0, "children": [], "incomplete": 1}]})["ok"] is False
+    assert parse_klink_rdb_summary({"total_items": 0, "categories": [{"name": "M", "count": 0, "children": [], "status": "error"}]})["ok"] is False
+
+    # 4. Zero-cluster lower-bound Markdown export uses natural phrasing ("违例簇数待定位") instead of "至少 0 个违例簇"
+    md = render_transcript_markdown(
+        [{"kind": "drc_clusters", "totalViolations": 5, "totalClusters": 0, "clustersIsLowerBound": True, "clusters": []}]
+    )
+    assert "共 5 处，违例簇数待定位" in md and "至少 0 个" not in md
+
+
+
 
 
 

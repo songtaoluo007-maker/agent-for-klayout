@@ -466,7 +466,12 @@ def render_transcript_markdown(
             unlocated_lb = bool(tot > 0 and tot_c == len(clusters) and located_sum < tot)
             clusters_lb = bool(blk.get("clustersIsLowerBound") or is_lb or unlocated_lb)
             viol_part = ("至少 %d 处（总数待核实）" % tot) if is_lb else ("共 %d 处" % tot)
-            c_part = ("至少 %d 个违例簇" % tot_c) if clusters_lb else ("共 %d 个违例簇" % tot_c)
+            if clusters_lb and tot_c == 0:
+                c_part = "违例簇数待定位"
+            elif clusters_lb:
+                c_part = "至少 %d 个违例簇" % tot_c
+            else:
+                c_part = "共 %d 个违例簇" % tot_c
             if tot_c > len(clusters) and clusters:
                 c_part = "%s，当前列出前 %d 个" % (c_part, len(clusters))
             lines.append("### DRC 违例聚簇摘要（%s，%s）" % (viol_part, c_part))

@@ -4,6 +4,24 @@ All notable changes to **Agent Channel for KLayout (`agent-for-klayout`)** are d
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), aligned with `plugin/grain.xml` versions.
 
+## [0.5.10] - 2026-12-31
+
+### Fixed (Round-9 Independent Red-Team Closure — Fail-Closed Deep Hierarchy, Subcell Target Preservation & Bit-Exact Native Path Polygons)
+- **P1 — Fail-Closed Multi-Instance Hierarchy Guard on Child Errors, Deep Hierarchies & Unverifiable Overlaps (`tools/drc_repair.py`)**:
+  - Propagated child `instance.query` errors/timeouts (`serr is not None`) and truncations (`strunc`) inside `_find_participating_instances()` as `direct_uncertain=True` instead of dropping the branch.
+  - Raised default hierarchy traversal depth from `4` to `12` (`TOP -> L1 -> ... -> LEAF`), marking `max_depth`-cutoff branches as `direct_uncertain=True` so ultra-deep hierarchies never fall open to top-level patching.
+  - Enforced root-level fail-closed invariant: decoy elimination only narrows instances when at least one real participant is verified/retained; when `TOP` has zero direct flat participating shapes and overlapping instances exist within `5 nm` yet zero shapes could be verified (e.g., unmapped layer aliases, plus added `resolve_layer_spec` normalization), overlapping candidates are retained so `drc_repair_plan` and `drc_batch_auto_fix` never blind-patch `TOP`.
+- **P2 — Decouple Audited Active View Cell from Explicit Child Target `args['cell']` (`tools/drc_repair.py`, `harness.py`)**:
+  - Keyed `harness.py` `by_cell` lookups and `_ensure_report_matches_live_cell()` strictly on KLayout's live active view cell (`ctx.active_cell`) rather than `args['cell']`, preserving `TOP`'s DRC report when targeting a child sub-cell `cell="SUB"` (in `drc_repair_plan`, `drc_apply_fix`, and `drc_batch_auto_fix`) while explicitly rejecting sibling top-level cells (`ALT in top_cells`).
+- **P2 & P3 — KLayout-Exact Acute-Hairpin Bevel (`>90°`) & Circumscribed Semi-Ellipse Round Caps (`tools/drc_repair.py`)**:
+  - Aligned `_build_path_segment_polys()` for acute bends (`dot < 0`) with KLayout `db::Path::polygon()` (`m_outer = hw`, exact `m_inner = hw * tan(theta/2)` with non-inversion guard, plus exact `[inner_corner, outer_end_i, outer_start_{i+1}]` bevel wedge triangles) and modeled `round=True` end-caps as circumscribed 32-gon semi-ellipses (`bgn_ext`/`end_ext` × `hw`), achieving `0` false-metal and `0` missed-metal across 57,185 native KLayout `0.30.13` sample points.
+- **P3 — Child-Node Boolean Flag Validation & Natural Zero-Cluster Lower-Bound Markdown (`tools/rdb_parser.py`, `session_store.py`)**:
+  - Validated strict boolean types on child category truncation/incomplete flags and abnormal child `status` values in `parse_klink_rdb_summary()`, and rendered `违例簇数待定位` instead of `至少 0 个违例簇` in `render_transcript_markdown()` when `totalClusters == 0` under lower-bound flags.
+
+### Added
+- **Round-9 Regression Suite & Closure Report (`tests/test_v5_2_redteam_fixes.py`, `docs/red-team-remediation-v0.5.10.md`)**:
+  - Added 3 comprehensive Round-9 regression test suites (`173` total pytest tests passing) plus live KLayout `0.30.13` native `pya.Path.polygon()` verification.
+
 ## [0.5.9] - 2026-12-31
 
 ### Fixed (Round-8 Red-Team Remediation — Cross-Cell Isolation, Path/Multi-Instance Geometry, Redo Anomalies & Lower-Bound Reporting)

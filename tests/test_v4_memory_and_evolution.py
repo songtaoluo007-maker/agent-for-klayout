@@ -561,7 +561,7 @@ def test_acp_stdio_memory_rpc_e2e(tmp_path: Path):
                     return msg
 
         init = rpc(1, "initialize", {"protocolVersion": 1})
-        assert init["result"]["agentInfo"]["version"] == "0.5.9"
+        assert init["result"]["agentInfo"]["version"] == "0.5.10"
         assert init["result"]["agentCapabilities"]["memory"] is True
 
         up = rpc(

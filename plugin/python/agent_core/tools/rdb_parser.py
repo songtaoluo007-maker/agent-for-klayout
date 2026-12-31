@@ -584,6 +584,33 @@ def parse_klink_rdb_summary(rdb_summary: Any, *, max_items: int = 200) -> dict[s
                 },
                 False,
             )
+        node_status = str(node.get("status") or "").strip().lower()
+        if node_status in ("error", "failed", "fail", "timeout", "timed_out", "incomplete", "partial", "aborted", "cancelled"):
+            return (
+                {
+                    "ok": False,
+                    "error": "rdb_summary 分类 '%s' 报告异常 status=%s" % (full_name or "未命名分类", node_status),
+                    "total_violations": 0,
+                    "categories": [],
+                    "items": [],
+                    "clusters": [],
+                },
+                False,
+            )
+        for nb_flag in ("incomplete", "partial", "timed_out", "truncated", "items_truncated", "categories_truncated", "subcategories_truncated"):
+            if nb_flag in node and node.get(nb_flag) is not None and not isinstance(node.get(nb_flag), bool):
+                return (
+                    {
+                        "ok": False,
+                        "error": "rdb_summary 分类 '%s' 的 %s 格式非法（预期布尔值，实际 %r）"
+                        % (full_name or "未命名分类", nb_flag, node.get(nb_flag)),
+                        "total_violations": 0,
+                        "categories": [],
+                        "items": [],
+                        "clusters": [],
+                    },
+                    False,
+                )
         if node.get("incomplete") is True or node.get("partial") is True or node.get("timed_out") is True:
             any_node_truncated = True
         node_trunc = bool(
